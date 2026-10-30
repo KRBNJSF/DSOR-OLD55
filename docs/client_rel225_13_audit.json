@@ -1,0 +1,3053 @@
+{
+  "sha256": "ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f",
+  "revision": "release225_13",
+  "recovered": 317,
+  "unresolved_creators": {
+    "Remote::SequencerCommand": {},
+    "Db::Sqlite3Command": {}
+  },
+  "layout_compatibility_verified": false,
+  "id_changes": {
+    "Achievements::AchievementInfoCommand": {
+      "rel225_13": 275,
+      "rel261_1024": 276
+    },
+    "Achievements::ClearDungeonInfoCommand": {
+      "rel225_13": 277,
+      "rel261_1024": 278
+    },
+    "ChatClientLoggedInCommand": {
+      "rel225_13": 225,
+      "rel261_1024": 226
+    },
+    "ChatErrorReportCommand": {
+      "rel225_13": 226,
+      "rel261_1024": 227
+    },
+    "ChatServiceStartedCommand": {
+      "rel225_13": 229,
+      "rel261_1024": 230
+    },
+    "Commands::AcceptedTierSpenderChallengesCommand": {
+      "rel225_13": 310,
+      "rel261_1024": 313
+    },
+    "Commands::ActivateGodModeCommand": {
+      "rel225_13": 255,
+      "rel261_1024": 256
+    },
+    "Commands::ActorStatsUpdateCommand": {
+      "rel225_13": 122,
+      "rel261_1024": 123
+    },
+    "Commands::ActorsEnterVicinityCommand": {
+      "rel225_13": 115,
+      "rel261_1024": 116
+    },
+    "Commands::ActorsLeftVicinityCommand": {
+      "rel225_13": 114,
+      "rel261_1024": 115
+    },
+    "Commands::AddStickerbookFromInventoryCommand": {
+      "rel225_13": 304,
+      "rel261_1024": 307
+    },
+    "Commands::ApplyItemCustomizationChangesCommand": {
+      "rel225_13": 319,
+      "rel261_1024": 322
+    },
+    "Commands::BeginAutoplayCommand": {
+      "rel225_13": 287,
+      "rel261_1024": 289
+    },
+    "Commands::ChapterProgressCommand": {
+      "rel225_13": 146,
+      "rel261_1024": 147
+    },
+    "Commands::ChapterUnlockedCommand": {
+      "rel225_13": 145,
+      "rel261_1024": 146
+    },
+    "Commands::ConversionStoryInfoCommand": {
+      "rel225_13": 132,
+      "rel261_1024": 133
+    },
+    "Commands::CraftingCommand": {
+      "rel225_13": 91,
+      "rel261_1024": 92
+    },
+    "Commands::CraftingResultAcceptanceCommand": {
+      "rel225_13": 93,
+      "rel261_1024": 94
+    },
+    "Commands::CraftingResultCommand": {
+      "rel225_13": 92,
+      "rel261_1024": 93
+    },
+    "Commands::CurrencyChangedCommand": {
+      "rel225_13": 127,
+      "rel261_1024": 128
+    },
+    "Commands::CurrencyConversionCommand": {
+      "rel225_13": 86,
+      "rel261_1024": 87
+    },
+    "Commands::DailyChallengeProgressCommand": {
+      "rel225_13": 148,
+      "rel261_1024": 149
+    },
+    "Commands::DailyChallengeSelectionCommand": {
+      "rel225_13": 147,
+      "rel261_1024": 148
+    },
+    "Commands::DebugDamageComputationEffectCommand": {
+      "rel225_13": 264,
+      "rel261_1024": 265
+    },
+    "Commands::DebugDamageComputationSkillCommand": {
+      "rel225_13": 263,
+      "rel261_1024": 264
+    },
+    "Commands::DebugMonsterInfoCommand": {
+      "rel225_13": 260,
+      "rel261_1024": 261
+    },
+    "Commands::DebugMonsterRequestCommand": {
+      "rel225_13": 261,
+      "rel261_1024": 262
+    },
+    "Commands::DefendCommand": {
+      "rel225_13": 105,
+      "rel261_1024": 106
+    },
+    "Commands::DeliverCommand": {
+      "rel225_13": 103,
+      "rel261_1024": 104
+    },
+    "Commands::DestroyablePropUpdateCommand": {
+      "rel225_13": 58,
+      "rel261_1024": 59
+    },
+    "Commands::DiscardPropCommand": {
+      "rel225_13": 52,
+      "rel261_1024": 53
+    },
+    "Commands::EncounterCommand": {
+      "rel225_13": 101,
+      "rel261_1024": 102
+    },
+    "Commands::EndAutoplayCommand": {
+      "rel225_13": 288,
+      "rel261_1024": 290
+    },
+    "Commands::EventParticipationInfoCommand": {
+      "rel225_13": 222,
+      "rel261_1024": 223
+    },
+    "Commands::EventProgressChangedCommand": {
+      "rel225_13": 224,
+      "rel261_1024": 225
+    },
+    "Commands::EventProgressInfoCommand": {
+      "rel225_13": 223,
+      "rel261_1024": 224
+    },
+    "Commands::ExitInfoCommand": {
+      "rel225_13": 67,
+      "rel261_1024": 68
+    },
+    "Commands::FactionInfoCommand": {
+      "rel225_13": 121,
+      "rel261_1024": 122
+    },
+    "Commands::FastPayPurchaseSuccessfulCommand": {
+      "rel225_13": 299,
+      "rel261_1024": 301
+    },
+    "Commands::ForceTransformCommand": {
+      "rel225_13": 112,
+      "rel261_1024": 113
+    },
+    "Commands::GameCurrencyChangedCommand": {
+      "rel225_13": 307,
+      "rel261_1024": 310
+    },
+    "Commands::GauntletAbortionCommand": {
+      "rel225_13": 294,
+      "rel261_1024": 296
+    },
+    "Commands::GauntletConversionCommand": {
+      "rel225_13": 295,
+      "rel261_1024": 297
+    },
+    "Commands::GauntletInfoCommand": {
+      "rel225_13": 292,
+      "rel261_1024": 294
+    },
+    "Commands::GauntletNotificationInfoCommand": {
+      "rel225_13": 297,
+      "rel261_1024": 299
+    },
+    "Commands::GauntletNotificationResponseCommand": {
+      "rel225_13": 298,
+      "rel261_1024": 300
+    },
+    "Commands::GauntletResultCommand": {
+      "rel225_13": 293,
+      "rel261_1024": 295
+    },
+    "Commands::GauntletStartCommand": {
+      "rel225_13": 296,
+      "rel261_1024": 298
+    },
+    "Commands::GemRemovalResponseCommand": {
+      "rel225_13": 85,
+      "rel261_1024": 86
+    },
+    "Commands::GlyphRemovalCommand": {
+      "rel225_13": 50,
+      "rel261_1024": 51
+    },
+    "Commands::GodModeCreateItemCommand": {
+      "rel225_13": 258,
+      "rel261_1024": 259
+    },
+    "Commands::GodModeKillCommand": {
+      "rel225_13": 256,
+      "rel261_1024": 257
+    },
+    "Commands::GodModeTeleportCommand": {
+      "rel225_13": 257,
+      "rel261_1024": 258
+    },
+    "Commands::GodModeToggleLootDropCommand": {
+      "rel225_13": 259,
+      "rel261_1024": 260
+    },
+    "Commands::GroupXPChangedCommand": {
+      "rel225_13": 125,
+      "rel261_1024": 126
+    },
+    "Commands::GroupXPFactorChangeCommand": {
+      "rel225_13": 314,
+      "rel261_1024": 317
+    },
+    "Commands::HitCommand": {
+      "rel225_13": 106,
+      "rel261_1024": 107
+    },
+    "Commands::HonorPointsChangedCommand": {
+      "rel225_13": 126,
+      "rel261_1024": 127
+    },
+    "Commands::InventoryCommand": {
+      "rel225_13": 84,
+      "rel261_1024": 85
+    },
+    "Commands::InventoryInfoCommand": {
+      "rel225_13": 83,
+      "rel261_1024": 84
+    },
+    "Commands::ItemCustomizationInfoCommand": {
+      "rel225_13": 317,
+      "rel261_1024": 320
+    },
+    "Commands::ItemCustomizationUpdateCommand": {
+      "rel225_13": 318,
+      "rel261_1024": 321
+    },
+    "Commands::KillCommand": {
+      "rel225_13": 107,
+      "rel261_1024": 108
+    },
+    "Commands::LockQuickbarCommand": {
+      "rel225_13": 82,
+      "rel261_1024": 83
+    },
+    "Commands::LogoutCommand": {
+      "rel225_13": 98,
+      "rel261_1024": 99
+    },
+    "Commands::MapAccessLockedCommand": {
+      "rel225_13": 312,
+      "rel261_1024": 315
+    },
+    "Commands::MessageCommand": {
+      "rel225_13": 136,
+      "rel261_1024": 137
+    },
+    "Commands::NewDestroyableCommand": {
+      "rel225_13": 57,
+      "rel261_1024": 58
+    },
+    "Commands::NewPropCommand": {
+      "rel225_13": 51,
+      "rel261_1024": 52
+    },
+    "Commands::OCPBookingCommand": {
+      "rel225_13": 270,
+      "rel261_1024": 271
+    },
+    "Commands::OCPMethodsCommand": {
+      "rel225_13": 267,
+      "rel261_1024": 268
+    },
+    "Commands::OCPOfferRequestCommand": {
+      "rel225_13": 266,
+      "rel261_1024": 267
+    },
+    "Commands::OCPOfferResponseCommand": {
+      "rel225_13": 269,
+      "rel261_1024": 270
+    },
+    "Commands::OCPOffersChangedCommand": {
+      "rel225_13": 268,
+      "rel261_1024": 269
+    },
+    "Commands::ObstacleUpdateCommand": {
+      "rel225_13": 113,
+      "rel261_1024": 114
+    },
+    "Commands::OfferCommand": {
+      "rel225_13": 89,
+      "rel261_1024": 90
+    },
+    "Commands::OpenPaymentDeeplinkCommand": {
+      "rel225_13": 273,
+      "rel261_1024": 274
+    },
+    "Commands::PayCommand": {
+      "rel225_13": 104,
+      "rel261_1024": 105
+    },
+    "Commands::PickupInfoCommand": {
+      "rel225_13": 100,
+      "rel261_1024": 101
+    },
+    "Commands::PickupItemCommand": {
+      "rel225_13": 99,
+      "rel261_1024": 100
+    },
+    "Commands::PlayerLevelUpdateCommand": {
+      "rel225_13": 123,
+      "rel261_1024": 124
+    },
+    "Commands::PositionMarkerInfoCommand": {
+      "rel225_13": 68,
+      "rel261_1024": 69
+    },
+    "Commands::PreloadRessourceCommand": {
+      "rel225_13": 230,
+      "rel261_1024": 231
+    },
+    "Commands::PropInfoCommand": {
+      "rel225_13": 53,
+      "rel261_1024": 54
+    },
+    "Commands::PropInteractionCommand": {
+      "rel225_13": 56,
+      "rel261_1024": 57
+    },
+    "Commands::PropRequestCommand": {
+      "rel225_13": 55,
+      "rel261_1024": 56
+    },
+    "Commands::PropUpdateCommand": {
+      "rel225_13": 54,
+      "rel261_1024": 55
+    },
+    "Commands::QuestCommand": {
+      "rel225_13": 137,
+      "rel261_1024": 138
+    },
+    "Commands::QuestDisableCommand": {
+      "rel225_13": 144,
+      "rel261_1024": 145
+    },
+    "Commands::QuestLogInfoCommand": {
+      "rel225_13": 139,
+      "rel261_1024": 140
+    },
+    "Commands::QuestMonsterIndicationInfoCommand": {
+      "rel225_13": 141,
+      "rel261_1024": 142
+    },
+    "Commands::QuestMonsterIndicationRequestCommand": {
+      "rel225_13": 140,
+      "rel261_1024": 141
+    },
+    "Commands::QuestTriggerIndicationInfoCommand": {
+      "rel225_13": 143,
+      "rel261_1024": 144
+    },
+    "Commands::QuestTriggerIndicationRequestCommand": {
+      "rel225_13": 142,
+      "rel261_1024": 143
+    },
+    "Commands::QuestTriggerSignalCommand": {
+      "rel225_13": 291,
+      "rel261_1024": 293
+    },
+    "Commands::QuestUpdateCommand": {
+      "rel225_13": 138,
+      "rel261_1024": 139
+    },
+    "Commands::QuickResurrectGroupMemberCommand": {
+      "rel225_13": 289,
+      "rel261_1024": 291
+    },
+    "Commands::QuickSlotsCommand": {
+      "rel225_13": 80,
+      "rel261_1024": 81
+    },
+    "Commands::QuickSlotsInfoCommand": {
+      "rel225_13": 79,
+      "rel261_1024": 80
+    },
+    "Commands::QuickbarInfoCommand": {
+      "rel225_13": 81,
+      "rel261_1024": 82
+    },
+    "Commands::RecipeBookInfoCommand": {
+      "rel225_13": 308,
+      "rel261_1024": 311
+    },
+    "Commands::RecipeUpdateCommand": {
+      "rel225_13": 309,
+      "rel261_1024": 312
+    },
+    "Commands::RedeemVoucherCommand": {
+      "rel225_13": 271,
+      "rel261_1024": 272
+    },
+    "Commands::RedeemVoucherResponseCommand": {
+      "rel225_13": 272,
+      "rel261_1024": 273
+    },
+    "Commands::RequestFindRandomMonsterCommand": {
+      "rel225_13": 286,
+      "rel261_1024": 288
+    },
+    "Commands::RequestOfferCommand": {
+      "rel225_13": 88,
+      "rel261_1024": 89
+    },
+    "Commands::RespawnCommand": {
+      "rel225_13": 97,
+      "rel261_1024": 98
+    },
+    "Commands::ResurrectCommand": {
+      "rel225_13": 109,
+      "rel261_1024": 110
+    },
+    "Commands::ReviveCommand": {
+      "rel225_13": 108,
+      "rel261_1024": 109
+    },
+    "Commands::SetEventParticipationCommand": {
+      "rel225_13": 119,
+      "rel261_1024": 120
+    },
+    "Commands::SetTitleCommand": {
+      "rel225_13": 276,
+      "rel261_1024": 277
+    },
+    "Commands::ShowDeathDialogCommand": {
+      "rel225_13": 128,
+      "rel261_1024": 129
+    },
+    "Commands::SkinPurchaseResponseCommand": {
+      "rel225_13": 320,
+      "rel261_1024": 323
+    },
+    "Commands::SpectateActorCommand": {
+      "rel225_13": 117,
+      "rel261_1024": 118
+    },
+    "Commands::SpectatorCameraCommand": {
+      "rel225_13": 116,
+      "rel261_1024": 117
+    },
+    "Commands::StagingSignalCommand": {
+      "rel225_13": 274,
+      "rel261_1024": 275
+    },
+    "Commands::StickerbookInfoCommand": {
+      "rel225_13": 301,
+      "rel261_1024": 303
+    },
+    "Commands::StickerbookItemInfoCommand": {
+      "rel225_13": 302,
+      "rel261_1024": 304
+    },
+    "Commands::StillAliveCommand": {
+      "rel225_13": 110,
+      "rel261_1024": 111
+    },
+    "Commands::TalkCommand": {
+      "rel225_13": 102,
+      "rel261_1024": 103
+    },
+    "Commands::TimedChallengesInfoCommand": {
+      "rel225_13": 130,
+      "rel261_1024": 131
+    },
+    "Commands::TimedOffersInfoCommand": {
+      "rel225_13": 129,
+      "rel261_1024": 130
+    },
+    "Commands::TravelCommand": {
+      "rel225_13": 96,
+      "rel261_1024": 97
+    },
+    "Commands::UnlockMapCommand": {
+      "rel225_13": 95,
+      "rel261_1024": 96
+    },
+    "Commands::UpdateProgressTierSpenderChallengesCommand": {
+      "rel225_13": 311,
+      "rel261_1024": 314
+    },
+    "Commands::UpdateSpectatorCameraCommand": {
+      "rel225_13": 118,
+      "rel261_1024": 119
+    },
+    "Commands::UpdateStickerbookFavoriteCommand": {
+      "rel225_13": 303,
+      "rel261_1024": 305
+    },
+    "Commands::UpgradeStickerbookItemCommand": {
+      "rel225_13": 305,
+      "rel261_1024": 308
+    },
+    "Commands::UseStickerBookItemCommand": {
+      "rel225_13": 306,
+      "rel261_1024": 309
+    },
+    "Commands::UseTravelItemCommand": {
+      "rel225_13": 120,
+      "rel261_1024": 121
+    },
+    "Commands::VariationInfoCommand": {
+      "rel225_13": 66,
+      "rel261_1024": 67
+    },
+    "Commands::XPChangedCommand": {
+      "rel225_13": 124,
+      "rel261_1024": 125
+    },
+    "Commands::ActiveEventsCommand": {
+      "rel225_13": 221,
+      "rel261_1024": 222
+    },
+    "Commands::CharacterServiceAccountLogoutCommand": {
+      "rel225_13": 290,
+      "rel261_1024": 292
+    },
+    "Commands::ClientAverageFrameInfoTrackingCommand": {
+      "rel225_13": 231,
+      "rel261_1024": 232
+    },
+    "Commands::ClientCurrentPositionFrameInfoTrackingCommand": {
+      "rel225_13": 232,
+      "rel261_1024": 233
+    },
+    "Commands::ClientLogEventCommand": {
+      "rel225_13": 233,
+      "rel261_1024": 234
+    },
+    "Commands::DiscardEventCommand": {
+      "rel225_13": 219,
+      "rel261_1024": 220
+    },
+    "Commands::EventUpdateCommand": {
+      "rel225_13": 220,
+      "rel261_1024": 221
+    },
+    "Commands::NewEventCommand": {
+      "rel225_13": 218,
+      "rel261_1024": 219
+    },
+    "Commands::PaymentForceLogoutCommand": {
+      "rel225_13": 265,
+      "rel261_1024": 16
+    },
+    "Commands::ResumeMasterServerCommand": {
+      "rel225_13": 10,
+      "rel261_1024": 319
+    },
+    "Commands::RevenueRecognitionCommand": {
+      "rel225_13": 316,
+      "rel261_1024": 319
+    },
+    "Commands::SendQuickbarsCommand": {
+      "rel225_13": 300,
+      "rel261_1024": 302
+    },
+    "Commands::SwitchMapCommand": {
+      "rel225_13": 111,
+      "rel261_1024": 112
+    },
+    "Commands::TransactionCommand": {
+      "rel225_13": 90,
+      "rel261_1024": 91
+    },
+    "MoveCommand": {
+      "rel225_13": 94,
+      "rel261_1024": 95
+    },
+    "Commands::BuddyListCommand": {
+      "rel225_13": 175,
+      "rel261_1024": 176
+    },
+    "Commands::BuddyStatusCommand": {
+      "rel225_13": 176,
+      "rel261_1024": 177
+    },
+    "Commands::GroupCandidatesRequestCommand": {
+      "rel225_13": 163,
+      "rel261_1024": 164
+    },
+    "Commands::GroupCandidatesResponseCommand": {
+      "rel225_13": 164,
+      "rel261_1024": 165
+    },
+    "Commands::GroupEditCommand": {
+      "rel225_13": 160,
+      "rel261_1024": 161
+    },
+    "Commands::GroupEditResponseCommand": {
+      "rel225_13": 161,
+      "rel261_1024": 162
+    },
+    "Commands::GroupFoundationCommand": {
+      "rel225_13": 151,
+      "rel261_1024": 152
+    },
+    "Commands::GroupFoundationResponseCommand": {
+      "rel225_13": 152,
+      "rel261_1024": 153
+    },
+    "Commands::GroupInvitationResponseCommand": {
+      "rel225_13": 155,
+      "rel261_1024": 156
+    },
+    "Commands::GroupInviteCommand": {
+      "rel225_13": 153,
+      "rel261_1024": 154
+    },
+    "Commands::GroupJoinRequestCommand": {
+      "rel225_13": 156,
+      "rel261_1024": 157
+    },
+    "Commands::GroupJoinRequestResponseCommand": {
+      "rel225_13": 157,
+      "rel261_1024": 158
+    },
+    "Commands::GroupKickCommand": {
+      "rel225_13": 158,
+      "rel261_1024": 159
+    },
+    "Commands::GroupLeaveCommand": {
+      "rel225_13": 159,
+      "rel261_1024": 160
+    },
+    "Commands::GroupListCommand": {
+      "rel225_13": 149,
+      "rel261_1024": 150
+    },
+    "Commands::GroupMemberQueryCommand": {
+      "rel225_13": 183,
+      "rel261_1024": 184
+    },
+    "Commands::GroupMemberQueryResultCommand": {
+      "rel225_13": 184,
+      "rel261_1024": 185
+    },
+    "Commands::GroupMultipleInviteCommand": {
+      "rel225_13": 154,
+      "rel261_1024": 155
+    },
+    "Commands::GroupQueryCommand": {
+      "rel225_13": 181,
+      "rel261_1024": 182
+    },
+    "Commands::GroupQueryResultCommand": {
+      "rel225_13": 182,
+      "rel261_1024": 183
+    },
+    "Commands::GroupStatusCommand": {
+      "rel225_13": 150,
+      "rel261_1024": 151
+    },
+    "Commands::GroupingFailedCommand": {
+      "rel225_13": 162,
+      "rel261_1024": 163
+    },
+    "Commands::GuildFoundationCommand": {
+      "rel225_13": 167,
+      "rel261_1024": 168
+    },
+    "Commands::GuildFoundationResponseCommand": {
+      "rel225_13": 168,
+      "rel261_1024": 169
+    },
+    "Commands::GuildInvitationResponseCommand": {
+      "rel225_13": 170,
+      "rel261_1024": 171
+    },
+    "Commands::GuildInviteCommand": {
+      "rel225_13": 169,
+      "rel261_1024": 170
+    },
+    "Commands::GuildKickCommand": {
+      "rel225_13": 171,
+      "rel261_1024": 172
+    },
+    "Commands::GuildLeaveCommand": {
+      "rel225_13": 172,
+      "rel261_1024": 173
+    },
+    "Commands::GuildListCommand": {
+      "rel225_13": 165,
+      "rel261_1024": 166
+    },
+    "Commands::GuildMessageOfTheDayChangeCommand": {
+      "rel225_13": 187,
+      "rel261_1024": 188
+    },
+    "Commands::GuildMessageOfTheDayCommand": {
+      "rel225_13": 185,
+      "rel261_1024": 186
+    },
+    "Commands::GuildMessageOfTheDayRequestCommand": {
+      "rel225_13": 186,
+      "rel261_1024": 187
+    },
+    "Commands::GuildNameEditCommand": {
+      "rel225_13": 173,
+      "rel261_1024": 174
+    },
+    "Commands::GuildNameEditResponseCommand": {
+      "rel225_13": 174,
+      "rel261_1024": 175
+    },
+    "Commands::GuildStatusCommand": {
+      "rel225_13": 166,
+      "rel261_1024": 167
+    },
+    "Commands::IgnoredListCommand": {
+      "rel225_13": 177,
+      "rel261_1024": 178
+    },
+    "Commands::IgnoredStatusCommand": {
+      "rel225_13": 178,
+      "rel261_1024": 179
+    },
+    "Commands::PlayerQueryCommand": {
+      "rel225_13": 179,
+      "rel261_1024": 180
+    },
+    "Commands::PlayerQueryResultCommand": {
+      "rel225_13": 180,
+      "rel261_1024": 181
+    },
+    "Commands::SocialRenamePlayerCommand": {
+      "rel225_13": 189,
+      "rel261_1024": 190
+    },
+    "Commands::SocialUpdateLevelCommand": {
+      "rel225_13": 188,
+      "rel261_1024": 189
+    },
+    "Commands::TeamStatusCommand": {
+      "rel225_13": 190,
+      "rel261_1024": 191
+    },
+    "PVP::AbortMatchQueueCommand": {
+      "rel225_13": 208,
+      "rel261_1024": 209
+    },
+    "PVP::AutoBalanceRequestCommand": {
+      "rel225_13": 215,
+      "rel261_1024": 216
+    },
+    "PVP::BattlegroundEventCommand": {
+      "rel225_13": 213,
+      "rel261_1024": 214
+    },
+    "PVP::BattlegroundInviteCommand": {
+      "rel225_13": 211,
+      "rel261_1024": 212
+    },
+    "PVP::BattlegroundInviteResponseCommand": {
+      "rel225_13": 212,
+      "rel261_1024": 213
+    },
+    "PVP::BattlegroundRegistrationResultCommand": {
+      "rel225_13": 217,
+      "rel261_1024": 218
+    },
+    "PVP::EnableAutoBalanceCommand": {
+      "rel225_13": 216,
+      "rel261_1024": 217
+    },
+    "PVP::JoinBattleGroundCommand": {
+      "rel225_13": 209,
+      "rel261_1024": 210
+    },
+    "PVP::JoinBattlegroundResponseCommand": {
+      "rel225_13": 210,
+      "rel261_1024": 211
+    },
+    "PVP::JoinMatchQueueCommand": {
+      "rel225_13": 205,
+      "rel261_1024": 206
+    },
+    "PVP::JoinMatchQueueInfoCommand": {
+      "rel225_13": 207,
+      "rel261_1024": 208
+    },
+    "PVP::JoinMatchQueueResponseCommand": {
+      "rel225_13": 206,
+      "rel261_1024": 207
+    },
+    "PVP::LeavePVPCommand": {
+      "rel225_13": 198,
+      "rel261_1024": 199
+    },
+    "PVP::MatchMakingInfoCommand": {
+      "rel225_13": 214,
+      "rel261_1024": 215
+    },
+    "PVP::PVPEventCommand": {
+      "rel225_13": 196,
+      "rel261_1024": 197
+    },
+    "PVP::PVPEventProgressUpdateCommand": {
+      "rel225_13": 204,
+      "rel261_1024": 205
+    },
+    "PVP::PVPFlagCommand": {
+      "rel225_13": 191,
+      "rel261_1024": 192
+    },
+    "PVP::PVPMatchCountdownCommand": {
+      "rel225_13": 194,
+      "rel261_1024": 195
+    },
+    "PVP::PVPMatchDescriptionCommand": {
+      "rel225_13": 201,
+      "rel261_1024": 202
+    },
+    "PVP::PVPMatchInfoCommand": {
+      "rel225_13": 195,
+      "rel261_1024": 196
+    },
+    "PVP::PVPMatchOverCommand": {
+      "rel225_13": 192,
+      "rel261_1024": 193
+    },
+    "PVP::PVPMatchStartCommand": {
+      "rel225_13": 193,
+      "rel261_1024": 194
+    },
+    "PVP::PVPStateCommand": {
+      "rel225_13": 197,
+      "rel261_1024": 198
+    },
+    "PVP::RefillPVPServerCommand": {
+      "rel225_13": 199,
+      "rel261_1024": 200
+    },
+    "PVP::ResetMatchQueuesCommand": {
+      "rel225_13": 313,
+      "rel261_1024": 316
+    },
+    "PVP::SetBattlegroundIdCommand": {
+      "rel225_13": 202,
+      "rel261_1024": 203
+    },
+    "PVP::ShowPVPDeathDialogCommand": {
+      "rel225_13": 203,
+      "rel261_1024": 204
+    },
+    "PVP::StageInfoCommand": {
+      "rel225_13": 200,
+      "rel261_1024": 201
+    },
+    "SkillCommand": {
+      "rel225_13": 69,
+      "rel261_1024": 70
+    },
+    "SkillBookInfoCommand": {
+      "rel225_13": 87,
+      "rel261_1024": 88
+    },
+    "CharacterGenerationCommand": {
+      "rel225_13": 133,
+      "rel261_1024": 134
+    },
+    "Commands::CharacterSelectionCommand": {
+      "rel225_13": 134,
+      "rel261_1024": 135
+    },
+    "SpecialOfferCommand": {
+      "rel225_13": 131,
+      "rel261_1024": 132
+    },
+    "DebugSpecialOfferCommand": {
+      "rel225_13": 262,
+      "rel261_1024": 263
+    },
+    "Commands::NotificationCommand": {
+      "rel225_13": 135,
+      "rel261_1024": 136
+    },
+    "Ranking::HonorLocalUserRankingInfoCommand": {
+      "rel225_13": 241,
+      "rel261_1024": 242
+    },
+    "Ranking::HonorLocalUserRankingInfoResponseCommand": {
+      "rel225_13": 242,
+      "rel261_1024": 243
+    },
+    "Ranking::HonorOverallLocalUserRankingInfoCommand": {
+      "rel225_13": 243,
+      "rel261_1024": 244
+    },
+    "Ranking::HonorOverallLocalUserRankingInfoResponseCommand": {
+      "rel225_13": 244,
+      "rel261_1024": 245
+    },
+    "Ranking::HonorOverallUserRankingInfoCommand": {
+      "rel225_13": 239,
+      "rel261_1024": 240
+    },
+    "Ranking::HonorOverallUserRankingResponseCommand": {
+      "rel225_13": 240,
+      "rel261_1024": 241
+    },
+    "Ranking::HonorRankingInfoCommand": {
+      "rel225_13": 234,
+      "rel261_1024": 235
+    },
+    "Ranking::HonorRankingMatchUpdateCommand": {
+      "rel225_13": 236,
+      "rel261_1024": 237
+    },
+    "Ranking::HonorRankingMatchUpdateResponseCommand": {
+      "rel225_13": 237,
+      "rel261_1024": 238
+    },
+    "Ranking::HonorRankingResponseCommand": {
+      "rel225_13": 235,
+      "rel261_1024": 236
+    },
+    "Ranking::HonorRankingUpdateCommand": {
+      "rel225_13": 238,
+      "rel261_1024": 239
+    },
+    "Ranking::OverallLocalUserRankingInfoCommand": {
+      "rel225_13": 253,
+      "rel261_1024": 254
+    },
+    "Ranking::OverallLocalUserRankingInfoResponseCommand": {
+      "rel225_13": 254,
+      "rel261_1024": 255
+    },
+    "Ranking::OverallUserRankingInfoCommand": {
+      "rel225_13": 251,
+      "rel261_1024": 252
+    },
+    "Ranking::OverallUserRankingResponseCommand": {
+      "rel225_13": 252,
+      "rel261_1024": 253
+    },
+    "Ranking::ParallelWorldLocalUserRankingInfoCommand": {
+      "rel225_13": 247,
+      "rel261_1024": 248
+    },
+    "Ranking::ParallelWorldLocalUserRankingResponseCommand": {
+      "rel225_13": 248,
+      "rel261_1024": 249
+    },
+    "Ranking::ParallelWorldUserRankingInfoCommand": {
+      "rel225_13": 245,
+      "rel261_1024": 246
+    },
+    "Ranking::ParallelWorldUserRankingResponseCommand": {
+      "rel225_13": 246,
+      "rel261_1024": 247
+    },
+    "Ranking::ParallelWorldUserRankingUpdateCommand": {
+      "rel225_13": 249,
+      "rel261_1024": 250
+    },
+    "Ranking::ParallelWorldUserRankingUpdateResponseCommand": {
+      "rel225_13": 250,
+      "rel261_1024": 251
+    },
+    "SkillStopCommand": {
+      "rel225_13": 76,
+      "rel261_1024": 77
+    },
+    "BulletSkillCommand": {
+      "rel225_13": 71,
+      "rel261_1024": 72
+    },
+    "StatusEffects::DiscardLocationEffectCommand": {
+      "rel225_13": 60,
+      "rel261_1024": 61
+    },
+    "StatusEffects::DiscardTrapCommand": {
+      "rel225_13": 63,
+      "rel261_1024": 64
+    },
+    "StatusEffects::LocationEffectInfoCommand": {
+      "rel225_13": 61,
+      "rel261_1024": 62
+    },
+    "StatusEffects::NewLocationEffectCommand": {
+      "rel225_13": 59,
+      "rel261_1024": 60
+    },
+    "StatusEffects::NewTrapCommand": {
+      "rel225_13": 62,
+      "rel261_1024": 63
+    },
+    "StatusEffects::StatusEffectCommand": {
+      "rel225_13": 78,
+      "rel261_1024": 79
+    },
+    "StatusEffects::StatusEffectInfoCommand": {
+      "rel225_13": 77,
+      "rel261_1024": 78
+    },
+    "StatusEffects::TrapInfoCommand": {
+      "rel225_13": 64,
+      "rel261_1024": 65
+    },
+    "StatusEffects::TrapTrippedCommand": {
+      "rel225_13": 65,
+      "rel261_1024": 66
+    },
+    "TalentSelectionInfoCommand": {
+      "rel225_13": 282,
+      "rel261_1024": 283
+    },
+    "Talents::DeselectTalentCommand": {
+      "rel225_13": 279,
+      "rel261_1024": 280
+    },
+    "Talents::EnableTalentPreselectionCommand": {
+      "rel225_13": 280,
+      "rel261_1024": 281
+    },
+    "Talents::ResetTalentCategoryCommand": {
+      "rel225_13": 284,
+      "rel261_1024": 287
+    },
+    "Talents::ResetTalentsCommand": {
+      "rel225_13": 283,
+      "rel261_1024": 286
+    },
+    "Talents::SelectTalentCommand": {
+      "rel225_13": 278,
+      "rel261_1024": 279
+    },
+    "Talents::TalentCategoryPointsInfoCommand": {
+      "rel225_13": 281,
+      "rel261_1024": 282
+    },
+    "ShiftedSkillCommand": {
+      "rel225_13": 73,
+      "rel261_1024": 74
+    },
+    "SustainedSkillCommand": {
+      "rel225_13": 75,
+      "rel261_1024": 76
+    },
+    "TargetSkillCommand": {
+      "rel225_13": 70,
+      "rel261_1024": 71
+    },
+    "TargetBulletSkillCommand": {
+      "rel225_13": 74,
+      "rel261_1024": 75
+    },
+    "TargetPointBulletSkillCommand": {
+      "rel225_13": 72,
+      "rel261_1024": 73
+    }
+  },
+  "server_command_references": [
+    {
+      "source": "protocol\\character_generation.py",
+      "line": 27,
+      "class": "CharacterGenerationCommand",
+      "id": 133,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\character_selection.py",
+      "line": 30,
+      "class": "Commands::CharacterSelectionCommand",
+      "id": 134,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\character_selection.py",
+      "line": 82,
+      "class": "Commands::PlayerDeletedCommand",
+      "id": 16,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 27,
+      "class": "SkillCommand",
+      "id": 69,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 28,
+      "class": "TargetSkillCommand",
+      "id": 70,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 29,
+      "class": "BulletSkillCommand",
+      "id": 71,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 30,
+      "class": "TargetPointBulletSkillCommand",
+      "id": 72,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 31,
+      "class": "ShiftedSkillCommand",
+      "id": 73,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 32,
+      "class": "TargetBulletSkillCommand",
+      "id": 74,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 33,
+      "class": "SustainedSkillCommand",
+      "id": 75,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 34,
+      "class": "Commands::HitCommand",
+      "id": 106,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\combat_protocol.py",
+      "line": 35,
+      "class": "Commands::KillCommand",
+      "id": 107,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\commerce_protocol.py",
+      "line": 35,
+      "class": "Commands::TransactionCommand",
+      "id": 90,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\currency_protocol.py",
+      "line": 25,
+      "class": "Commands::GameCurrencyChangedCommand",
+      "id": 307,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\daily_challenge_protocol.py",
+      "line": 9,
+      "class": "Commands::DailyChallengeSelectionCommand",
+      "id": 147,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\food_recycling_protocol.py",
+      "line": 29,
+      "class": "Commands::SalvageCookItemCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_commands.py",
+      "line": 22,
+      "class": "Commands::NewPlayerCommand",
+      "id": 29,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_commands.py",
+      "line": 23,
+      "class": "Commands::PlayerReadyCommand",
+      "id": 31,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_commands.py",
+      "line": 24,
+      "class": "Commands::QuickSlotsInfoCommand",
+      "id": 79,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_commands.py",
+      "line": 25,
+      "class": "Commands::QuickbarInfoCommand",
+      "id": 81,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_commands.py",
+      "line": 26,
+      "class": "Commands::InventoryInfoCommand",
+      "id": 83,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 17,
+      "class": "MoveCommand",
+      "id": 94,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 18,
+      "class": "Commands::LogoutCommand",
+      "id": 98,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 19,
+      "class": "Commands::SettingsInfoCommand",
+      "id": 37,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 20,
+      "class": "Commands::GauntletNotificationInfoCommand",
+      "id": 297,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 21,
+      "class": "Commands::GauntletNotificationResponseCommand",
+      "id": 298,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 22,
+      "class": "Commands::MessageCommand",
+      "id": 136,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 23,
+      "class": "Commands::ServerToClientMsgCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 24,
+      "class": "Commands::ActorStatsUpdateCommand",
+      "id": 122,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 25,
+      "class": "Commands::PlayerQueryCommand",
+      "id": 179,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 26,
+      "class": "Commands::PlayerQueryResultCommand",
+      "id": 180,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 27,
+      "class": "Commands::ActorRequestCommand",
+      "id": 28,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 28,
+      "class": "Commands::NPCRequestCommand",
+      "id": 41,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 29,
+      "class": "Commands::EncounterCommand",
+      "id": 101,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 30,
+      "class": "Commands::PropRequestCommand",
+      "id": 55,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 31,
+      "class": "Commands::StillAliveCommand",
+      "id": 110,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 32,
+      "class": "Commands::GuildMessageOfTheDayRequestCommand",
+      "id": 186,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 33,
+      "class": "ChatClientLoggedInCommand",
+      "id": 225,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 34,
+      "class": "Commands::OCPOfferRequestCommand",
+      "id": 266,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 35,
+      "class": "Commands::StagingSignalCommand",
+      "id": 274,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 36,
+      "class": "Commands::UseStickerBookItemCommand",
+      "id": 306,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 37,
+      "class": "Commands::AddStickerbookFromInventoryCommand",
+      "id": 304,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 38,
+      "class": "Commands::UpdateStickerbookFavoriteCommand",
+      "id": 303,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 39,
+      "class": "Commands::UpgradeStickerbookItemCommand",
+      "id": 305,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 40,
+      "class": "Commands::QuickSlotsCommand",
+      "id": 80,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 41,
+      "class": "Commands::InventoryCommand",
+      "id": 84,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 42,
+      "class": "Commands::DiscardMonsterCommand",
+      "id": 43,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 43,
+      "class": "Commands::UnlockMapCommand",
+      "id": 95,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 44,
+      "class": "Commands::TravelCommand",
+      "id": 96,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 45,
+      "class": "Commands::UseTravelItemCommand",
+      "id": 120,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 46,
+      "class": "Commands::RespawnCommand",
+      "id": 97,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 47,
+      "class": "Commands::RequestOfferCommand",
+      "id": 88,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 48,
+      "class": "Commands::SetTitleCommand",
+      "id": 276,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 49,
+      "class": "Commands::ClientLogEventCommand",
+      "id": 233,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 50,
+      "class": "Commands::ClientAverageFrameInfoTrackingCommand",
+      "id": 231,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 51,
+      "class": "Commands::ClientCurrentPositionFrameInfoTrackingCommand",
+      "id": 232,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 53,
+      "class": "Commands::InstanceConfigClientInfoCommand",
+      "id": 27,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 54,
+      "class": "Commands::ActorsEnterVicinityCommand",
+      "id": 115,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 55,
+      "class": "Commands::ConversionStoryInfoCommand",
+      "id": 132,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 56,
+      "class": "Commands::ForceTransformCommand",
+      "id": 112,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 57,
+      "class": "Commands::PropInfoCommand",
+      "id": 53,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 58,
+      "class": "Commands::MonsterUpdateCommand",
+      "id": 44,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 59,
+      "class": "StatusEffects::LocationEffectInfoCommand",
+      "id": 61,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 60,
+      "class": "StatusEffects::NewLocationEffectCommand",
+      "id": 59,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 61,
+      "class": "StatusEffects::DiscardLocationEffectCommand",
+      "id": 60,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 62,
+      "class": "StatusEffects::NewTrapCommand",
+      "id": 62,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 63,
+      "class": "StatusEffects::DiscardTrapCommand",
+      "id": 63,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 64,
+      "class": "StatusEffects::TrapTrippedCommand",
+      "id": 65,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 65,
+      "class": "StatusEffects::StatusEffectCommand",
+      "id": 78,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 66,
+      "class": "Commands::NewNPCCommand",
+      "id": 38,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 67,
+      "class": "Commands::NPCInfoCommand",
+      "id": 40,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 68,
+      "class": "Commands::NewMonsterCommand",
+      "id": 42,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 69,
+      "class": "Commands::GuildStatusCommand",
+      "id": 166,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 70,
+      "class": "Commands::IgnoredStatusCommand",
+      "id": 178,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 71,
+      "class": "Commands::OCPMethodsCommand",
+      "id": 267,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 72,
+      "class": "Commands::OCPOfferResponseCommand",
+      "id": 269,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 73,
+      "class": "Commands::FactionInfoCommand",
+      "id": 121,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 134,
+      "class": "Commands::PlayerLogoutInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gem_protocol.py",
+      "line": 33,
+      "class": "Commands::GemRemovalResponseCommand",
+      "id": 85,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gem_protocol.py",
+      "line": 41,
+      "class": "Commands::ItemUpdateCommand",
+      "id": 48,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\inventory_codec.py",
+      "line": 22,
+      "class": "Commands::InventoryInfoCommand",
+      "id": 83,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\inventory_economy_protocol.py",
+      "line": 42,
+      "class": "Commands::SalvageCommand",
+      "id": 49,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\inventory_economy_protocol.py",
+      "line": 43,
+      "class": "Commands::CraftingCommand",
+      "id": 91,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\inventory_economy_protocol.py",
+      "line": 44,
+      "class": "Commands::CraftingResultAcceptanceCommand",
+      "id": 93,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\item_customization_protocol.py",
+      "line": 16,
+      "class": "Commands::ApplyItemCustomizationChangesCommand",
+      "id": 319,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\map_packets.py",
+      "line": 14,
+      "class": "Commands::SwitchMapCommand",
+      "id": 111,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\membership_protocol.py",
+      "line": 18,
+      "class": "Commands::MembershipUpdateCommand",
+      "id": 36,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\new_player_codec.py",
+      "line": 18,
+      "class": "Commands::NewPlayerCommand",
+      "id": 29,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 70,
+      "class": "Commands::NewPlayerCommand",
+      "id": 29,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 71,
+      "class": "Commands::PlayerReadyCommand",
+      "id": 31,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 72,
+      "class": "Commands::NotificationCommand",
+      "id": 135,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 73,
+      "class": "Commands::PlayerQueryResultCommand",
+      "id": 180,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 74,
+      "class": "Commands::EventProgressChangedCommand",
+      "id": 224,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 75,
+      "class": "Achievements::AchievementInfoCommand",
+      "id": 275,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 76,
+      "class": "Talents::TalentCategoryPointsInfoCommand",
+      "id": 281,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 77,
+      "class": "TalentSelectionInfoCommand",
+      "id": 282,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 78,
+      "class": "Commands::ItemCustomizationInfoCommand",
+      "id": 317,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 79,
+      "class": "Commands::StickerbookInfoCommand",
+      "id": 301,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 80,
+      "class": "Commands::StickerbookItemInfoCommand",
+      "id": 302,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 81,
+      "class": "Commands::RecipeBookInfoCommand",
+      "id": 308,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 82,
+      "class": "Commands::CurrencyChangedCommand",
+      "id": 127,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 83,
+      "class": "Commands::PlayerLevelUpdateCommand",
+      "id": 123,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 84,
+      "class": "Commands::XPChangedCommand",
+      "id": 124,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 85,
+      "class": "SkillBookInfoCommand",
+      "id": 87,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 86,
+      "class": "Commands::QuickSlotsInfoCommand",
+      "id": 79,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 87,
+      "class": "Commands::QuickbarInfoCommand",
+      "id": 81,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 88,
+      "class": "Commands::CraftingResultCommand",
+      "id": 92,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 89,
+      "class": "Talents::UnlockSkillTalentPreselectionInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 90,
+      "class": "Commands::QuestLogInfoCommand",
+      "id": 139,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 91,
+      "class": "Commands::ChapterProgressCommand",
+      "id": 146,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 92,
+      "class": "Commands::EventUpdateCommand",
+      "id": 220,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 93,
+      "class": "Commands::DailyChallengeProgressCommand",
+      "id": 148,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 94,
+      "class": "Commands::TimedChallengesInfoCommand",
+      "id": 130,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 95,
+      "class": "SpecialOfferCommand",
+      "id": 131,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 96,
+      "class": "Commands::TimedOffersInfoCommand",
+      "id": 129,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 97,
+      "class": "Commands::UpdateProgressTierSpenderChallengesCommand",
+      "id": 311,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 98,
+      "class": "Commands::EventProgressInfoCommand",
+      "id": 223,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 99,
+      "class": "Commands::EventParticipationInfoCommand",
+      "id": 222,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 100,
+      "class": "Commands::VariationInfoCommand",
+      "id": 66,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 101,
+      "class": "Commands::ExitInfoCommand",
+      "id": 67,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 107,
+      "class": "Commands::KickOutToHubLimitTimeLeftCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 116,
+      "class": "Commands::KillMonsterGetTotalScoresCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 119,
+      "class": "Commands::GetSelfEndlessTowerDataCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 122,
+      "class": "Commands::GetEndlessTowerAllBuffsResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 133,
+      "class": "Commands::UserHatchEggsInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 134,
+      "class": "Commands::GetSeasonPassRewardsInfoResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 135,
+      "class": "Commands::GetSeasonPassMissionsInfoResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 136,
+      "class": "Commands::GetSecondDaySignedAwardCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 137,
+      "class": "Commands::ObstacleUpdateCommand",
+      "id": 113,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\prop_protocol.py",
+      "line": 18,
+      "class": "Commands::NewPropCommand",
+      "id": 51,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\prop_protocol.py",
+      "line": 19,
+      "class": "Commands::DiscardPropCommand",
+      "id": 52,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\prop_protocol.py",
+      "line": 20,
+      "class": "Commands::PropUpdateCommand",
+      "id": 54,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\prop_protocol.py",
+      "line": 21,
+      "class": "Commands::PropInteractionCommand",
+      "id": 56,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\prop_protocol.py",
+      "line": 24,
+      "class": "Commands::QuestTriggerSignalCommand",
+      "id": 291,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 44,
+      "class": "PVP::PVPMatchOverCommand",
+      "id": 192,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 45,
+      "class": "PVP::PVPMatchStartCommand",
+      "id": 193,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 46,
+      "class": "PVP::PVPMatchCountdownCommand",
+      "id": 194,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 47,
+      "class": "PVP::PVPMatchInfoCommand",
+      "id": 195,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 48,
+      "class": "PVP::LeavePVPCommand",
+      "id": 198,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 49,
+      "class": "PVP::SetBattlegroundIdCommand",
+      "id": 202,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 50,
+      "class": "PVP::PVPMatchDescriptionCommand",
+      "id": 201,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 51,
+      "class": "PVP::ShowPVPDeathDialogCommand",
+      "id": 203,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 52,
+      "class": "PVP::JoinMatchQueueCommand",
+      "id": 205,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 53,
+      "class": "PVP::JoinMatchQueueResponseCommand",
+      "id": 206,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 54,
+      "class": "PVP::JoinMatchQueueInfoCommand",
+      "id": 207,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 55,
+      "class": "PVP::AbortMatchQueueCommand",
+      "id": 208,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 56,
+      "class": "PVP::JoinBattleGroundCommand",
+      "id": 209,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 57,
+      "class": "PVP::JoinBattlegroundResponseCommand",
+      "id": 210,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 58,
+      "class": "PVP::MatchMakingInfoCommand",
+      "id": 214,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 59,
+      "class": "Commands::HonorPointsChangedCommand",
+      "id": 126,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 60,
+      "class": "PVP::PVPEventCommand",
+      "id": 196,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 61,
+      "class": "PVP::PVPStateCommand",
+      "id": 197,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 62,
+      "class": "PVP::StageInfoCommand",
+      "id": 200,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_match_protocol.py",
+      "line": 63,
+      "class": "PVP::PVPEventProgressUpdateCommand",
+      "id": 204,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\pvp_protocol.py",
+      "line": 11,
+      "class": "PVP::PVPFlagCommand",
+      "id": 191,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 29,
+      "class": "Commands::QuestCommand",
+      "id": 137,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 30,
+      "class": "Commands::QuestUpdateCommand",
+      "id": 138,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 31,
+      "class": "Commands::QuestLogInfoCommand",
+      "id": 139,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 32,
+      "class": "Commands::QuestMonsterIndicationRequestCommand",
+      "id": 140,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 35,
+      "class": "Commands::QuestMonsterIndicationInfoCommand",
+      "id": 141,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 38,
+      "class": "Commands::QuestTriggerIndicationRequestCommand",
+      "id": 142,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 41,
+      "class": "Commands::QuestTriggerIndicationInfoCommand",
+      "id": 143,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 44,
+      "class": "Commands::QuestDisableCommand",
+      "id": 144,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 45,
+      "class": "Commands::ChapterUnlockedCommand",
+      "id": 145,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 46,
+      "class": "Commands::ChapterProgressCommand",
+      "id": 146,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 47,
+      "class": "Commands::TalkCommand",
+      "id": 102,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 48,
+      "class": "Commands::DeliverCommand",
+      "id": 103,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 49,
+      "class": "Commands::PayCommand",
+      "id": 104,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 50,
+      "class": "Commands::DefendCommand",
+      "id": 105,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\quest_protocol.py",
+      "line": 51,
+      "class": "Commands::EncounterCommand",
+      "id": 101,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 64,
+      "class": "Ranking::HonorRankingInfoCommand",
+      "id": 234,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 65,
+      "class": "Ranking::HonorRankingResponseCommand",
+      "id": 235,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 66,
+      "class": "Ranking::HonorRankingMatchUpdateCommand",
+      "id": 236,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 68,
+      "class": "Ranking::HonorRankingUpdateCommand",
+      "id": 238,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 69,
+      "class": "Ranking::HonorOverallUserRankingInfoCommand",
+      "id": 239,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 71,
+      "class": "Ranking::HonorOverallUserRankingResponseCommand",
+      "id": 240,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 73,
+      "class": "Ranking::HonorLocalUserRankingInfoCommand",
+      "id": 241,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 75,
+      "class": "Ranking::HonorLocalUserRankingInfoResponseCommand",
+      "id": 242,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 77,
+      "class": "Ranking::HonorOverallLocalUserRankingInfoCommand",
+      "id": 243,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 79,
+      "class": "Ranking::HonorOverallLocalUserRankingInfoResponseCommand",
+      "id": 244,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 81,
+      "class": "Ranking::ParallelWorldUserRankingInfoCommand",
+      "id": 245,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 83,
+      "class": "Ranking::ParallelWorldUserRankingResponseCommand",
+      "id": 246,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 85,
+      "class": "Ranking::ParallelWorldLocalUserRankingInfoCommand",
+      "id": 247,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 87,
+      "class": "Ranking::ParallelWorldLocalUserRankingResponseCommand",
+      "id": 248,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 89,
+      "class": "Ranking::ParallelWorldUserRankingUpdateCommand",
+      "id": 249,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 91,
+      "class": "Ranking::OverallUserRankingInfoCommand",
+      "id": 251,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 93,
+      "class": "Ranking::OverallUserRankingResponseCommand",
+      "id": 252,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 95,
+      "class": "Ranking::OverallLocalUserRankingInfoCommand",
+      "id": 253,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 97,
+      "class": "Ranking::OverallLocalUserRankingInfoResponseCommand",
+      "id": 254,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 101,
+      "class": "Commands::GetHighScoreRankAllDataCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 103,
+      "class": "Commands::GetHighScoreRankAllDataResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 105,
+      "class": "Commands::GetHighScoreRankGroupDataCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\ranking_protocol.py",
+      "line": 107,
+      "class": "Commands::GetHighScoreRankGroupDataResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\respawn_protocol.py",
+      "line": 13,
+      "class": "Commands::RespawnCommand",
+      "id": 97,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\respawn_protocol.py",
+      "line": 14,
+      "class": "Commands::ReviveCommand",
+      "id": 108,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\respawn_protocol.py",
+      "line": 15,
+      "class": "Commands::ShowDeathDialogCommand",
+      "id": 128,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\reward_protocol.py",
+      "line": 23,
+      "class": "Commands::AcceptedTierSpenderChallengesCommand",
+      "id": 310,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\reward_protocol.py",
+      "line": 27,
+      "class": "Commands::NotificationCommand",
+      "id": 135,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\reward_protocol.py",
+      "line": 29,
+      "class": "Commands::OCPBookingCommand",
+      "id": 270,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 125,
+      "class": "Commands::GetCraftingCakesInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 128,
+      "class": "Commands::GetCraftingCakesInfoResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 131,
+      "class": "Commands::GetCraftingCakesAwardCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 134,
+      "class": "Commands::GetCameBackSigninInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 137,
+      "class": "Commands::GetCameBackSigninInfoResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 140,
+      "class": "Commands::GetCameBackSigninAwardCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 143,
+      "class": "Commands::OperateHatchEggsCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 146,
+      "class": "Commands::SelectWishingWellMsgCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 149,
+      "class": "Commands::GetCameBackSigninInfo2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 152,
+      "class": "Commands::GetCameBackSigninInfoResult2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 155,
+      "class": "Commands::GetCameBackSigninAward2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 158,
+      "class": "Commands::GetCameBackUserInfo2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 161,
+      "class": "Commands::GetCameBackUserInfoResult2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 164,
+      "class": "Commands::GetCameBackUserBindOrPointsAward2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\seasonal_activity_protocol.py",
+      "line": 168,
+      "class": "Commands::CameBackBindUser2026Command",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\season_pass_protocol.py",
+      "line": 16,
+      "class": "Commands::GetSeasonPassRewardsInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\season_pass_protocol.py",
+      "line": 19,
+      "class": "Commands::GetSeasonPassAwardCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\season_pass_protocol.py",
+      "line": 22,
+      "class": "Commands::AddSeasonPassExpCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\season_pass_protocol.py",
+      "line": 25,
+      "class": "Commands::GetSeasonPassMissionsInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\shop_protocol.py",
+      "line": 23,
+      "class": "Commands::RequestOfferCommand",
+      "id": 88,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\shop_protocol.py",
+      "line": 24,
+      "class": "Commands::OfferCommand",
+      "id": 89,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\shop_protocol.py",
+      "line": 25,
+      "class": "Commands::TimedOffersInfoCommand",
+      "id": 129,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 17,
+      "class": "Commands::DiscardPlayerCommand",
+      "id": 30,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 18,
+      "class": "Commands::NewRemotePlayerCommand",
+      "id": 33,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 19,
+      "class": "Commands::RemotePlayerInfoCommand",
+      "id": 34,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 20,
+      "class": "Commands::UpdateShowPlayerOverheadIconsCommand",
+      "id": 35,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 21,
+      "class": "Commands::ActorsLeftVicinityCommand",
+      "id": 114,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 22,
+      "class": "Commands::GroupFoundationCommand",
+      "id": 151,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 23,
+      "class": "Commands::GroupFoundationResponseCommand",
+      "id": 152,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 24,
+      "class": "Commands::GroupInviteCommand",
+      "id": 153,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 25,
+      "class": "Commands::GroupInvitationResponseCommand",
+      "id": 155,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 26,
+      "class": "Commands::GroupLeaveCommand",
+      "id": 159,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 27,
+      "class": "Commands::GroupingFailedCommand",
+      "id": 162,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 28,
+      "class": "Commands::GroupStatusCommand",
+      "id": 150,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 29,
+      "class": "Commands::GroupListCommand",
+      "id": 149,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 39,
+      "class": "Commands::GuildListCommand",
+      "id": 165,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 40,
+      "class": "Commands::GuildStatusCommand",
+      "id": 166,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 47,
+      "class": "Commands::BuddyListCommand",
+      "id": 175,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 48,
+      "class": "Commands::BuddyStatusCommand",
+      "id": 176,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 49,
+      "class": "Commands::IgnoredStatusCommand",
+      "id": 178,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 50,
+      "class": "Commands::GuildFoundationCommand",
+      "id": 167,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 51,
+      "class": "Commands::GuildFoundationResponseCommand",
+      "id": 168,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 52,
+      "class": "Commands::GuildInviteCommand",
+      "id": 169,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 53,
+      "class": "Commands::GuildInvitationResponseCommand",
+      "id": 170,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 54,
+      "class": "Commands::GuildLeaveCommand",
+      "id": 172,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 55,
+      "class": "Commands::PlayerQueryCommand",
+      "id": 179,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 56,
+      "class": "Commands::PlayerQueryResultCommand",
+      "id": 180,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 57,
+      "class": "Commands::GroupQueryCommand",
+      "id": 181,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 58,
+      "class": "Commands::GroupQueryResultCommand",
+      "id": 182,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 59,
+      "class": "Commands::GroupMemberQueryCommand",
+      "id": 183,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 60,
+      "class": "Commands::GroupMemberQueryResultCommand",
+      "id": 184,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 70,
+      "class": "Commands::GroupMultipleInviteCommand",
+      "id": 154,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 71,
+      "class": "Commands::GroupJoinRequestCommand",
+      "id": 156,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 72,
+      "class": "Commands::GroupJoinRequestResponseCommand",
+      "id": 157,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 73,
+      "class": "Commands::GroupKickCommand",
+      "id": 158,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 74,
+      "class": "Commands::GroupEditCommand",
+      "id": 160,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 75,
+      "class": "Commands::GroupEditResponseCommand",
+      "id": 161,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 76,
+      "class": "Commands::GroupCandidatesRequestCommand",
+      "id": 163,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 77,
+      "class": "Commands::GroupCandidatesResponseCommand",
+      "id": 164,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 78,
+      "class": "Commands::GuildKickCommand",
+      "id": 171,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 79,
+      "class": "Commands::GuildNameEditCommand",
+      "id": 173,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 80,
+      "class": "Commands::GuildNameEditResponseCommand",
+      "id": 174,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 81,
+      "class": "Commands::IgnoredListCommand",
+      "id": 177,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 82,
+      "class": "Commands::GuildMessageOfTheDayCommand",
+      "id": 185,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 83,
+      "class": "Commands::GuildMessageOfTheDayRequestCommand",
+      "id": 186,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\social_protocol.py",
+      "line": 84,
+      "class": "Commands::GuildMessageOfTheDayChangeCommand",
+      "id": 187,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 17,
+      "class": "Talents::SelectTalentCommand",
+      "id": 278,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 18,
+      "class": "Talents::EnableTalentPreselectionCommand",
+      "id": 280,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 19,
+      "class": "Talents::ResetTalentsCommand",
+      "id": 283,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 20,
+      "class": "Talents::ResetTalentCategoryCommand",
+      "id": 284,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 21,
+      "class": "Talents::DeselectTalentCommand",
+      "id": 279,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\talent_protocol.py",
+      "line": 22,
+      "class": "Talents::UnlockSkillTalentPreselectionCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\wanted_thief_protocol.py",
+      "line": 16,
+      "class": "Commands::GetWantedThiefInfoCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\wanted_thief_protocol.py",
+      "line": 17,
+      "class": "Commands::GetWantedThiefInfoResultCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\wanted_thief_protocol.py",
+      "line": 19,
+      "class": "Commands::AcceptWantedThiefMissionCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\wanted_thief_protocol.py",
+      "line": 21,
+      "class": "Commands::RefreshWantedThiefMissionCommand",
+      "id": null,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 48,
+      "class": "Commands::NewItemCommand",
+      "id": 45,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 49,
+      "class": "Commands::DiscardItemCommand",
+      "id": 46,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 50,
+      "class": "Commands::PickupItemCommand",
+      "id": 99,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 51,
+      "class": "Commands::PickupInfoCommand",
+      "id": 100,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 52,
+      "class": "Commands::CurrencyChangedCommand",
+      "id": 127,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\world_loot_protocol.py",
+      "line": 53,
+      "class": "Commands::MessageCommand",
+      "id": 136,
+      "layout_verified": false
+    }
+  ]
+}

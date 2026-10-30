@@ -1,0 +1,1587 @@
+{
+  "Achievements::AchievementInfoCommand": {
+    "id": 275,
+    "vtable": "0x140fa2530",
+    "creator": "0x140760a78"
+  },
+  "Achievements::ClearDungeonInfoCommand": {
+    "id": 277,
+    "vtable": "0x140fa25b0",
+    "creator": "0x140760a80"
+  },
+  "BulletSkillCommand": {
+    "id": 71,
+    "vtable": "0x141061fc8",
+    "creator": "0x14092a710"
+  },
+  "CharacterGenerationCommand": {
+    "id": 133,
+    "vtable": "0x1410598b8",
+    "creator": "0x14090eb28"
+  },
+  "Chat::BuiltinChatCommand": {
+    "id": 1234,
+    "vtable": "0x1410b6db0",
+    "creator": "0x140bb5aa8"
+  },
+  "ChatClientLoggedInCommand": {
+    "id": 225,
+    "vtable": "0x140ffaa98",
+    "creator": "0x14081df88"
+  },
+  "ChatErrorReportCommand": {
+    "id": 226,
+    "vtable": "0x140ffab30",
+    "creator": "0x14081e4a8"
+  },
+  "ChatServiceStartedCommand": {
+    "id": 229,
+    "vtable": "0x140ffabd0",
+    "creator": "0x14081e640"
+  },
+  "Commands::AcceptedTierSpenderChallengesCommand": {
+    "id": 310,
+    "vtable": "0x14100cad0",
+    "creator": "0x1408602a4"
+  },
+  "Commands::AcpForceLogoutCommand": {
+    "id": 5,
+    "vtable": "0x14104ca30",
+    "creator": "0x1408ee75c"
+  },
+  "Commands::AcpSendMessageToAllPlayersCommand": {
+    "id": 8,
+    "vtable": "0x14104cbb0",
+    "creator": "0x1408ee764"
+  },
+  "Commands::AcpSendMessageToPlayerCommand": {
+    "id": 7,
+    "vtable": "0x14104cb30",
+    "creator": "0x1408ee76c"
+  },
+  "Commands::AcpServerShutdownCommand": {
+    "id": 6,
+    "vtable": "0x14104cab0",
+    "creator": "0x1408ee774"
+  },
+  "Commands::ActivateGodModeCommand": {
+    "id": 255,
+    "vtable": "0x14100d250",
+    "creator": "0x1408602ac"
+  },
+  "Commands::ActiveEventsCommand": {
+    "id": 221,
+    "vtable": "0x14101eb28",
+    "creator": "0x140888d60"
+  },
+  "Commands::ActorRequestCommand": {
+    "id": 28,
+    "vtable": "0x14100add0",
+    "creator": "0x1408602b4"
+  },
+  "Commands::ActorStatsUpdateCommand": {
+    "id": 122,
+    "vtable": "0x14100ad50",
+    "creator": "0x1408602bc"
+  },
+  "Commands::ActorsEnterVicinityCommand": {
+    "id": 115,
+    "vtable": "0x14100d8d0",
+    "creator": "0x1408602c4"
+  },
+  "Commands::ActorsLeftVicinityCommand": {
+    "id": 114,
+    "vtable": "0x14100d850",
+    "creator": "0x1408602cc"
+  },
+  "Commands::AddStickerbookFromInventoryCommand": {
+    "id": 304,
+    "vtable": "0x14100a450",
+    "creator": "0x1408602d4"
+  },
+  "Commands::ApplyItemCustomizationChangesCommand": {
+    "id": 319,
+    "vtable": "0x14100edd0",
+    "creator": "0x1408602dc"
+  },
+  "Commands::BeginAutoplayCommand": {
+    "id": 287,
+    "vtable": "0x14100e450",
+    "creator": "0x1408602e4"
+  },
+  "Commands::BuddyListCommand": {
+    "id": 175,
+    "vtable": "0x14102dac8",
+    "creator": "0x1408add74"
+  },
+  "Commands::BuddyStatusCommand": {
+    "id": 176,
+    "vtable": "0x14102db48",
+    "creator": "0x1408add7c"
+  },
+  "Commands::ChapterProgressCommand": {
+    "id": 146,
+    "vtable": "0x14100c5d0",
+    "creator": "0x1408602ec"
+  },
+  "Commands::ChapterUnlockedCommand": {
+    "id": 145,
+    "vtable": "0x14100c550",
+    "creator": "0x1408602f4"
+  },
+  "Commands::CharacterSelectionCommand": {
+    "id": 134,
+    "vtable": "0x141059c50",
+    "creator": "0x14090fca4"
+  },
+  "Commands::CharacterServiceAccountLogoutCommand": {
+    "id": 290,
+    "vtable": "0x14101f628",
+    "creator": "0x140888d68"
+  },
+  "Commands::ClientAverageFrameInfoTrackingCommand": {
+    "id": 231,
+    "vtable": "0x14101ec28",
+    "creator": "0x140888d70"
+  },
+  "Commands::ClientCurrentPositionFrameInfoTrackingCommand": {
+    "id": 232,
+    "vtable": "0x14101eca8",
+    "creator": "0x140888d78"
+  },
+  "Commands::ClientJoinedMapServerCommand": {
+    "id": 24,
+    "vtable": "0x14101eba8",
+    "creator": "0x140888d80"
+  },
+  "Commands::ClientLogEventCommand": {
+    "id": 233,
+    "vtable": "0x14101ed28",
+    "creator": "0x140888d88"
+  },
+  "Commands::ConversionStoryInfoCommand": {
+    "id": 132,
+    "vtable": "0x14100ded0",
+    "creator": "0x1408602fc"
+  },
+  "Commands::CraftingCommand": {
+    "id": 91,
+    "vtable": "0x14100c650",
+    "creator": "0x140860304"
+  },
+  "Commands::CraftingResultAcceptanceCommand": {
+    "id": 93,
+    "vtable": "0x14100c750",
+    "creator": "0x14086030c"
+  },
+  "Commands::CraftingResultCommand": {
+    "id": 92,
+    "vtable": "0x14100c6d0",
+    "creator": "0x140860314"
+  },
+  "Commands::CurrencyChangedCommand": {
+    "id": 127,
+    "vtable": "0x14100a8d0",
+    "creator": "0x14086031c"
+  },
+  "Commands::CurrencyConversionCommand": {
+    "id": 86,
+    "vtable": "0x14100dc50",
+    "creator": "0x140860324"
+  },
+  "Commands::DailyChallengeProgressCommand": {
+    "id": 148,
+    "vtable": "0x14100c9d0",
+    "creator": "0x14086032c"
+  },
+  "Commands::DailyChallengeSelectionCommand": {
+    "id": 147,
+    "vtable": "0x14100ca50",
+    "creator": "0x140860334"
+  },
+  "Commands::DebugDamageComputationEffectCommand": {
+    "id": 264,
+    "vtable": "0x14100d650",
+    "creator": "0x14086033c"
+  },
+  "Commands::DebugDamageComputationSkillCommand": {
+    "id": 263,
+    "vtable": "0x14100d5d0",
+    "creator": "0x140860344"
+  },
+  "Commands::DebugMonsterInfoCommand": {
+    "id": 260,
+    "vtable": "0x14100d4d0",
+    "creator": "0x14086034c"
+  },
+  "Commands::DebugMonsterRequestCommand": {
+    "id": 261,
+    "vtable": "0x14100d550",
+    "creator": "0x140860354"
+  },
+  "Commands::DefendCommand": {
+    "id": 105,
+    "vtable": "0x14100d150",
+    "creator": "0x14086035c"
+  },
+  "Commands::DeliverCommand": {
+    "id": 103,
+    "vtable": "0x14100d050",
+    "creator": "0x140860364"
+  },
+  "Commands::DestroyablePropUpdateCommand": {
+    "id": 58,
+    "vtable": "0x14100bb50",
+    "creator": "0x14086036c"
+  },
+  "Commands::DiscardEventCommand": {
+    "id": 219,
+    "vtable": "0x14101ea28",
+    "creator": "0x140888d90"
+  },
+  "Commands::DiscardItemCommand": {
+    "id": 46,
+    "vtable": "0x14100b5d0",
+    "creator": "0x140860374"
+  },
+  "Commands::DiscardMonsterCommand": {
+    "id": 43,
+    "vtable": "0x14100b450",
+    "creator": "0x14086037c"
+  },
+  "Commands::DiscardNPCCommand": {
+    "id": 39,
+    "vtable": "0x14100b250",
+    "creator": "0x140860384"
+  },
+  "Commands::DiscardPlayerCommand": {
+    "id": 30,
+    "vtable": "0x14100b150",
+    "creator": "0x14086038c"
+  },
+  "Commands::DiscardPropCommand": {
+    "id": 52,
+    "vtable": "0x14100b850",
+    "creator": "0x140860394"
+  },
+  "Commands::EncounterCommand": {
+    "id": 101,
+    "vtable": "0x14100cf50",
+    "creator": "0x14086039c"
+  },
+  "Commands::EndAutoplayCommand": {
+    "id": 288,
+    "vtable": "0x14100e4d0",
+    "creator": "0x1408603a4"
+  },
+  "Commands::EventParticipationInfoCommand": {
+    "id": 222,
+    "vtable": "0x14100abd0",
+    "creator": "0x1408603ac"
+  },
+  "Commands::EventProgressChangedCommand": {
+    "id": 224,
+    "vtable": "0x14100acd0",
+    "creator": "0x1408603b4"
+  },
+  "Commands::EventProgressInfoCommand": {
+    "id": 223,
+    "vtable": "0x14100ac50",
+    "creator": "0x1408603bc"
+  },
+  "Commands::EventUpdateCommand": {
+    "id": 220,
+    "vtable": "0x14101eaa8",
+    "creator": "0x140888d98"
+  },
+  "Commands::ExitInfoCommand": {
+    "id": 67,
+    "vtable": "0x14100a750",
+    "creator": "0x1408603c4"
+  },
+  "Commands::FactionInfoCommand": {
+    "id": 121,
+    "vtable": "0x14100dcd0",
+    "creator": "0x1408603cc"
+  },
+  "Commands::FastPayPurchaseSuccessfulCommand": {
+    "id": 299,
+    "vtable": "0x14100ec50",
+    "creator": "0x1408603d4"
+  },
+  "Commands::FightingCapabilityUpdateCommand": {
+    "id": 285,
+    "vtable": "0x14100e3d0",
+    "creator": "0x1408603dc"
+  },
+  "Commands::ForceLogoutCommand": {
+    "id": 18,
+    "vtable": "0x14101e628",
+    "creator": "0x140888da0"
+  },
+  "Commands::ForcePlayerUpdateCommand": {
+    "id": 25,
+    "vtable": "0x14101f4a8",
+    "creator": "0x140888da8"
+  },
+  "Commands::ForceTransactionRequestCommand": {
+    "id": 17,
+    "vtable": "0x14101e6a8",
+    "creator": "0x140888db0"
+  },
+  "Commands::ForceTransformCommand": {
+    "id": 112,
+    "vtable": "0x14100e350",
+    "creator": "0x1408603e4"
+  },
+  "Commands::ForkCommand": {
+    "id": 3,
+    "vtable": "0x14101f1a8",
+    "creator": "0x140888db8"
+  },
+  "Commands::ForkResultCommand": {
+    "id": 4,
+    "vtable": "0x14101f128",
+    "creator": "0x140888dc0"
+  },
+  "Commands::GameCurrencyChangedCommand": {
+    "id": 307,
+    "vtable": "0x14100a950",
+    "creator": "0x1408603ec"
+  },
+  "Commands::GauntletAbortionCommand": {
+    "id": 294,
+    "vtable": "0x14100e950",
+    "creator": "0x1408603f4"
+  },
+  "Commands::GauntletConversionCommand": {
+    "id": 295,
+    "vtable": "0x14100e9d0",
+    "creator": "0x1408603fc"
+  },
+  "Commands::GauntletInfoCommand": {
+    "id": 292,
+    "vtable": "0x14100e850",
+    "creator": "0x140860404"
+  },
+  "Commands::GauntletNotificationInfoCommand": {
+    "id": 297,
+    "vtable": "0x14100ead0",
+    "creator": "0x14086040c"
+  },
+  "Commands::GauntletNotificationResponseCommand": {
+    "id": 298,
+    "vtable": "0x14100eb50",
+    "creator": "0x140860414"
+  },
+  "Commands::GauntletResultCommand": {
+    "id": 293,
+    "vtable": "0x14100e8d0",
+    "creator": "0x14086041c"
+  },
+  "Commands::GauntletStartCommand": {
+    "id": 296,
+    "vtable": "0x14100ea50",
+    "creator": "0x140860424"
+  },
+  "Commands::GemRemovalResponseCommand": {
+    "id": 85,
+    "vtable": "0x14100b750",
+    "creator": "0x14086042c"
+  },
+  "Commands::GlyphRemovalCommand": {
+    "id": 50,
+    "vtable": "0x14100c850",
+    "creator": "0x140860434"
+  },
+  "Commands::GodModeCreateItemCommand": {
+    "id": 258,
+    "vtable": "0x14100d450",
+    "creator": "0x14086043c"
+  },
+  "Commands::GodModeKillCommand": {
+    "id": 256,
+    "vtable": "0x14100d350",
+    "creator": "0x140860444"
+  },
+  "Commands::GodModeTeleportCommand": {
+    "id": 257,
+    "vtable": "0x14100d3d0",
+    "creator": "0x14086044c"
+  },
+  "Commands::GodModeToggleLootDropCommand": {
+    "id": 259,
+    "vtable": "0x14100d2d0",
+    "creator": "0x140860454"
+  },
+  "Commands::GroupCandidatesRequestCommand": {
+    "id": 163,
+    "vtable": "0x14102d3c8",
+    "creator": "0x1408add84"
+  },
+  "Commands::GroupCandidatesResponseCommand": {
+    "id": 164,
+    "vtable": "0x14102d448",
+    "creator": "0x1408add8c"
+  },
+  "Commands::GroupEditCommand": {
+    "id": 160,
+    "vtable": "0x14102d248",
+    "creator": "0x1408add94"
+  },
+  "Commands::GroupEditResponseCommand": {
+    "id": 161,
+    "vtable": "0x14102d2c8",
+    "creator": "0x1408add9c"
+  },
+  "Commands::GroupFoundationCommand": {
+    "id": 151,
+    "vtable": "0x14102cdc8",
+    "creator": "0x1408adda4"
+  },
+  "Commands::GroupFoundationResponseCommand": {
+    "id": 152,
+    "vtable": "0x14102ce48",
+    "creator": "0x1408addac"
+  },
+  "Commands::GroupInvitationResponseCommand": {
+    "id": 155,
+    "vtable": "0x14102cfc8",
+    "creator": "0x1408addb4"
+  },
+  "Commands::GroupInviteCommand": {
+    "id": 153,
+    "vtable": "0x14102cec8",
+    "creator": "0x1408addbc"
+  },
+  "Commands::GroupJoinRequestCommand": {
+    "id": 156,
+    "vtable": "0x14102d148",
+    "creator": "0x1408addc4"
+  },
+  "Commands::GroupJoinRequestResponseCommand": {
+    "id": 157,
+    "vtable": "0x14102d1c8",
+    "creator": "0x1408addcc"
+  },
+  "Commands::GroupKickCommand": {
+    "id": 158,
+    "vtable": "0x14102d048",
+    "creator": "0x1408addd4"
+  },
+  "Commands::GroupLeaveCommand": {
+    "id": 159,
+    "vtable": "0x14102d0c8",
+    "creator": "0x1408adddc"
+  },
+  "Commands::GroupListCommand": {
+    "id": 149,
+    "vtable": "0x14102ccc8",
+    "creator": "0x1408adde4"
+  },
+  "Commands::GroupMemberEqiupmentInfoCommand": {
+    "id": 315,
+    "vtable": "0x14102e1c8",
+    "creator": "0x1408addec"
+  },
+  "Commands::GroupMemberQueryCommand": {
+    "id": 183,
+    "vtable": "0x14102dec8",
+    "creator": "0x1408addf4"
+  },
+  "Commands::GroupMemberQueryResultCommand": {
+    "id": 184,
+    "vtable": "0x14102df48",
+    "creator": "0x1408addfc"
+  },
+  "Commands::GroupMultipleInviteCommand": {
+    "id": 154,
+    "vtable": "0x14102cf48",
+    "creator": "0x1408ade04"
+  },
+  "Commands::GroupQueryCommand": {
+    "id": 181,
+    "vtable": "0x14102ddc8",
+    "creator": "0x1408ade0c"
+  },
+  "Commands::GroupQueryResultCommand": {
+    "id": 182,
+    "vtable": "0x14102de48",
+    "creator": "0x1408ade14"
+  },
+  "Commands::GroupStatusCommand": {
+    "id": 150,
+    "vtable": "0x14102cd48",
+    "creator": "0x1408ade1c"
+  },
+  "Commands::GroupXPChangedCommand": {
+    "id": 125,
+    "vtable": "0x14100aad0",
+    "creator": "0x14086045c"
+  },
+  "Commands::GroupXPFactorChangeCommand": {
+    "id": 314,
+    "vtable": "0x14100ed50",
+    "creator": "0x140860464"
+  },
+  "Commands::GroupingFailedCommand": {
+    "id": 162,
+    "vtable": "0x14102d348",
+    "creator": "0x1408ade24"
+  },
+  "Commands::GuildFoundationCommand": {
+    "id": 167,
+    "vtable": "0x14102d5c8",
+    "creator": "0x1408ade2c"
+  },
+  "Commands::GuildFoundationResponseCommand": {
+    "id": 168,
+    "vtable": "0x14102d648",
+    "creator": "0x1408ade34"
+  },
+  "Commands::GuildInvitationResponseCommand": {
+    "id": 170,
+    "vtable": "0x14102d748",
+    "creator": "0x1408ade3c"
+  },
+  "Commands::GuildInviteCommand": {
+    "id": 169,
+    "vtable": "0x14102d6c8",
+    "creator": "0x1408ade44"
+  },
+  "Commands::GuildKickCommand": {
+    "id": 171,
+    "vtable": "0x14102d7c8",
+    "creator": "0x1408ade4c"
+  },
+  "Commands::GuildLeaveCommand": {
+    "id": 172,
+    "vtable": "0x14102d848",
+    "creator": "0x1408ade54"
+  },
+  "Commands::GuildListCommand": {
+    "id": 165,
+    "vtable": "0x14102d4c8",
+    "creator": "0x1408ade5c"
+  },
+  "Commands::GuildMessageOfTheDayChangeCommand": {
+    "id": 187,
+    "vtable": "0x14102e048",
+    "creator": "0x1408ade64"
+  },
+  "Commands::GuildMessageOfTheDayCommand": {
+    "id": 185,
+    "vtable": "0x14102dfc8",
+    "creator": "0x1408ade6c"
+  },
+  "Commands::GuildMessageOfTheDayRequestCommand": {
+    "id": 186,
+    "vtable": "0x14102e0c8",
+    "creator": "0x1408ade74"
+  },
+  "Commands::GuildNameEditCommand": {
+    "id": 173,
+    "vtable": "0x14102d8c8",
+    "creator": "0x1408ade7c"
+  },
+  "Commands::GuildNameEditResponseCommand": {
+    "id": 174,
+    "vtable": "0x14102d948",
+    "creator": "0x1408ade84"
+  },
+  "Commands::GuildStatusCommand": {
+    "id": 166,
+    "vtable": "0x14102d548",
+    "creator": "0x1408ade8c"
+  },
+  "Commands::HitCommand": {
+    "id": 106,
+    "vtable": "0x14100aed0",
+    "creator": "0x14086046c"
+  },
+  "Commands::HonorPointsChangedCommand": {
+    "id": 126,
+    "vtable": "0x14100a9d0",
+    "creator": "0x140860474"
+  },
+  "Commands::IgnoredListCommand": {
+    "id": 177,
+    "vtable": "0x14102dbc8",
+    "creator": "0x1408ade94"
+  },
+  "Commands::IgnoredStatusCommand": {
+    "id": 178,
+    "vtable": "0x14102dc48",
+    "creator": "0x1408ade9c"
+  },
+  "Commands::InstanceConfigClientInfoCommand": {
+    "id": 27,
+    "vtable": "0x14101f728",
+    "creator": "0x140888dc8"
+  },
+  "Commands::InstanceConfigCommand": {
+    "id": 26,
+    "vtable": "0x14101f6a8",
+    "creator": "0x140888dd0"
+  },
+  "Commands::InventoryCommand": {
+    "id": 84,
+    "vtable": "0x14100c150",
+    "creator": "0x14086047c"
+  },
+  "Commands::InventoryInfoCommand": {
+    "id": 83,
+    "vtable": "0x14100c0d0",
+    "creator": "0x140860484"
+  },
+  "Commands::ItemCustomizationInfoCommand": {
+    "id": 317,
+    "vtable": "0x14100bfd0",
+    "creator": "0x14086048c"
+  },
+  "Commands::ItemCustomizationUpdateCommand": {
+    "id": 318,
+    "vtable": "0x14100c050",
+    "creator": "0x140860494"
+  },
+  "Commands::ItemInfoCommand": {
+    "id": 47,
+    "vtable": "0x14100b650",
+    "creator": "0x14086049c"
+  },
+  "Commands::ItemUpdateCommand": {
+    "id": 48,
+    "vtable": "0x14100b6d0",
+    "creator": "0x1408604a4"
+  },
+  "Commands::KillCommand": {
+    "id": 107,
+    "vtable": "0x14100ae50",
+    "creator": "0x1408604ac"
+  },
+  "Commands::KillMapServerCommand": {
+    "id": 13,
+    "vtable": "0x14101f228",
+    "creator": "0x140888dd8"
+  },
+  "Commands::LockQuickbarCommand": {
+    "id": 82,
+    "vtable": "0x14100bd50",
+    "creator": "0x1408604b4"
+  },
+  "Commands::LoginQueueFullInstanceCommand": {
+    "id": 22,
+    "vtable": "0x14101e8a8",
+    "creator": "0x140888de0"
+  },
+  "Commands::LoginQueueFullQueueCommand": {
+    "id": 21,
+    "vtable": "0x14101e828",
+    "creator": "0x140888de8"
+  },
+  "Commands::LoginQueueInstanceNotReadyCommand": {
+    "id": 23,
+    "vtable": "0x14101e928",
+    "creator": "0x140888df0"
+  },
+  "Commands::LoginQueueWaitCommand": {
+    "id": 20,
+    "vtable": "0x14101e7a8",
+    "creator": "0x140888df8"
+  },
+  "Commands::LogoutCommand": {
+    "id": 98,
+    "vtable": "0x14100cbd0",
+    "creator": "0x1408604bc"
+  },
+  "Commands::MapAccessLockedCommand": {
+    "id": 312,
+    "vtable": "0x14100ecd0",
+    "creator": "0x1408604c4"
+  },
+  "Commands::MapServerInfoCommand": {
+    "id": 2,
+    "vtable": "0x14101f0a8",
+    "creator": "0x140888e00"
+  },
+  "Commands::MapStatusCommand": {
+    "id": 14,
+    "vtable": "0x14101efa8",
+    "creator": "0x140888e10"
+  },
+  "Commands::MasterServerInfoCommand": {
+    "id": 1,
+    "vtable": "0x14101f028",
+    "creator": "0x140888e18"
+  },
+  "Commands::MembershipBookInfoCommand": {
+    "id": 19,
+    "vtable": "0x14101eda8",
+    "creator": "0x140888e28"
+  },
+  "Commands::MembershipUpdateCommand": {
+    "id": 36,
+    "vtable": "0x14100dd50",
+    "creator": "0x1408604cc"
+  },
+  "Commands::MessageCommand": {
+    "id": 136,
+    "vtable": "0x14100a550",
+    "creator": "0x1408604d4"
+  },
+  "Commands::MonsterUpdateCommand": {
+    "id": 44,
+    "vtable": "0x14100b4d0",
+    "creator": "0x1408604dc"
+  },
+  "Commands::NPCInfoCommand": {
+    "id": 40,
+    "vtable": "0x14100b2d0",
+    "creator": "0x1408604e4"
+  },
+  "Commands::NPCRequestCommand": {
+    "id": 41,
+    "vtable": "0x14100b350",
+    "creator": "0x1408604ec"
+  },
+  "Commands::NewDestroyableCommand": {
+    "id": 57,
+    "vtable": "0x14100bad0",
+    "creator": "0x1408604f4"
+  },
+  "Commands::NewEventCommand": {
+    "id": 218,
+    "vtable": "0x14101e9a8",
+    "creator": "0x140888e30"
+  },
+  "Commands::NewItemCommand": {
+    "id": 45,
+    "vtable": "0x14100b550",
+    "creator": "0x1408604fc"
+  },
+  "Commands::NewMonsterCommand": {
+    "id": 42,
+    "vtable": "0x14100b3d0",
+    "creator": "0x140860504"
+  },
+  "Commands::NewNPCCommand": {
+    "id": 38,
+    "vtable": "0x14100b1d0",
+    "creator": "0x14086050c"
+  },
+  "Commands::NewPlayerCommand": {
+    "id": 29,
+    "vtable": "0x14100af50",
+    "creator": "0x140860514"
+  },
+  "Commands::NewPropCommand": {
+    "id": 51,
+    "vtable": "0x14100b7d0",
+    "creator": "0x14086051c"
+  },
+  "Commands::NewRemotePlayerCommand": {
+    "id": 33,
+    "vtable": "0x14100b050",
+    "creator": "0x140860524"
+  },
+  "Commands::NotificationCommand": {
+    "id": 135,
+    "vtable": "0x14105b008",
+    "creator": "0x140913898"
+  },
+  "Commands::OCPBookingCommand": {
+    "id": 270,
+    "vtable": "0x14100e150",
+    "creator": "0x14086052c"
+  },
+  "Commands::OCPMethodsCommand": {
+    "id": 267,
+    "vtable": "0x14100e050",
+    "creator": "0x140860534"
+  },
+  "Commands::OCPOfferRequestCommand": {
+    "id": 266,
+    "vtable": "0x14100df50",
+    "creator": "0x14086053c"
+  },
+  "Commands::OCPOfferResponseCommand": {
+    "id": 269,
+    "vtable": "0x14100dfd0",
+    "creator": "0x140860544"
+  },
+  "Commands::OCPOffersChangedCommand": {
+    "id": 268,
+    "vtable": "0x14100e0d0",
+    "creator": "0x14086054c"
+  },
+  "Commands::ObstacleUpdateCommand": {
+    "id": 113,
+    "vtable": "0x14100d750",
+    "creator": "0x140860554"
+  },
+  "Commands::OfferCommand": {
+    "id": 89,
+    "vtable": "0x14100e650",
+    "creator": "0x14086055c"
+  },
+  "Commands::OpenPaymentDeeplinkCommand": {
+    "id": 273,
+    "vtable": "0x14100e2d0",
+    "creator": "0x140860564"
+  },
+  "Commands::PayCommand": {
+    "id": 104,
+    "vtable": "0x14100d0d0",
+    "creator": "0x14086056c"
+  },
+  "Commands::PaymentForceLogoutCommand": {
+    "id": 265,
+    "vtable": "0x14101f5a8",
+    "creator": "0x140888e38"
+  },
+  "Commands::PickupInfoCommand": {
+    "id": 100,
+    "vtable": "0x14100ced0",
+    "creator": "0x140860574"
+  },
+  "Commands::PickupItemCommand": {
+    "id": 99,
+    "vtable": "0x14100ce50",
+    "creator": "0x14086057c"
+  },
+  "Commands::PlayerDeletedCommand": {
+    "id": 16,
+    "vtable": "0x14101f528",
+    "creator": "0x140888e40"
+  },
+  "Commands::PlayerLevelUpdateCommand": {
+    "id": 123,
+    "vtable": "0x14100ab50",
+    "creator": "0x140860584"
+  },
+  "Commands::PlayerQueryCommand": {
+    "id": 179,
+    "vtable": "0x14102dcc8",
+    "creator": "0x1408adea4"
+  },
+  "Commands::PlayerQueryResultCommand": {
+    "id": 180,
+    "vtable": "0x14102dd48",
+    "creator": "0x1408adeac"
+  },
+  "Commands::PlayerReadyCommand": {
+    "id": 31,
+    "vtable": "0x14100a5d0",
+    "creator": "0x14086058c"
+  },
+  "Commands::PlayerStatusCommand": {
+    "id": 15,
+    "vtable": "0x14101ef28",
+    "creator": "0x140888e48"
+  },
+  "Commands::PlayerUpdateCommand": {
+    "id": 32,
+    "vtable": "0x14100afd0",
+    "creator": "0x140860594"
+  },
+  "Commands::PositionMarkerInfoCommand": {
+    "id": 68,
+    "vtable": "0x14100a7d0",
+    "creator": "0x14086059c"
+  },
+  "Commands::PreloadRessourceCommand": {
+    "id": 230,
+    "vtable": "0x14100d7d0",
+    "creator": "0x1408605a4"
+  },
+  "Commands::PropInfoCommand": {
+    "id": 53,
+    "vtable": "0x14100b8d0",
+    "creator": "0x1408605ac"
+  },
+  "Commands::PropInteractionCommand": {
+    "id": 56,
+    "vtable": "0x14100ba50",
+    "creator": "0x1408605b4"
+  },
+  "Commands::PropRequestCommand": {
+    "id": 55,
+    "vtable": "0x14100b9d0",
+    "creator": "0x1408605bc"
+  },
+  "Commands::PropUpdateCommand": {
+    "id": 54,
+    "vtable": "0x14100b950",
+    "creator": "0x1408605c4"
+  },
+  "Commands::QuestCommand": {
+    "id": 137,
+    "vtable": "0x14100c4d0",
+    "creator": "0x1408605cc"
+  },
+  "Commands::QuestDisableCommand": {
+    "id": 144,
+    "vtable": "0x14100e5d0",
+    "creator": "0x1408605d4"
+  },
+  "Commands::QuestLogInfoCommand": {
+    "id": 139,
+    "vtable": "0x14100c1d0",
+    "creator": "0x1408605dc"
+  },
+  "Commands::QuestMonsterIndicationInfoCommand": {
+    "id": 141,
+    "vtable": "0x14100c2d0",
+    "creator": "0x1408605e4"
+  },
+  "Commands::QuestMonsterIndicationRequestCommand": {
+    "id": 140,
+    "vtable": "0x14100c350",
+    "creator": "0x1408605ec"
+  },
+  "Commands::QuestTriggerIndicationInfoCommand": {
+    "id": 143,
+    "vtable": "0x14100c3d0",
+    "creator": "0x1408605f4"
+  },
+  "Commands::QuestTriggerIndicationRequestCommand": {
+    "id": 142,
+    "vtable": "0x14100c450",
+    "creator": "0x1408605fc"
+  },
+  "Commands::QuestTriggerSignalCommand": {
+    "id": 291,
+    "vtable": "0x14100e7d0",
+    "creator": "0x140860604"
+  },
+  "Commands::QuestUpdateCommand": {
+    "id": 138,
+    "vtable": "0x14100c250",
+    "creator": "0x14086060c"
+  },
+  "Commands::QuickResurrectGroupMemberCommand": {
+    "id": 289,
+    "vtable": "0x14100e6d0",
+    "creator": "0x140860614"
+  },
+  "Commands::QuickSlotsCommand": {
+    "id": 80,
+    "vtable": "0x14100bc50",
+    "creator": "0x14086061c"
+  },
+  "Commands::QuickSlotsInfoCommand": {
+    "id": 79,
+    "vtable": "0x14100bbd0",
+    "creator": "0x140860624"
+  },
+  "Commands::QuickbarInfoCommand": {
+    "id": 81,
+    "vtable": "0x14100bcd0",
+    "creator": "0x14086062c"
+  },
+  "Commands::RecipeBookInfoCommand": {
+    "id": 308,
+    "vtable": "0x14100bed0",
+    "creator": "0x140860634"
+  },
+  "Commands::RecipeUpdateCommand": {
+    "id": 309,
+    "vtable": "0x14100bf50",
+    "creator": "0x14086063c"
+  },
+  "Commands::RedeemVoucherCommand": {
+    "id": 271,
+    "vtable": "0x14100e1d0",
+    "creator": "0x140860644"
+  },
+  "Commands::RedeemVoucherResponseCommand": {
+    "id": 272,
+    "vtable": "0x14100e250",
+    "creator": "0x14086064c"
+  },
+  "Commands::RemotePlayerInfoCommand": {
+    "id": 34,
+    "vtable": "0x14100b0d0",
+    "creator": "0x140860654"
+  },
+  "Commands::RequestFindRandomMonsterCommand": {
+    "id": 286,
+    "vtable": "0x14100e550",
+    "creator": "0x14086065c"
+  },
+  "Commands::RequestOfferCommand": {
+    "id": 88,
+    "vtable": "0x14100dbd0",
+    "creator": "0x140860664"
+  },
+  "Commands::RespawnCommand": {
+    "id": 97,
+    "vtable": "0x14100cdd0",
+    "creator": "0x14086066c"
+  },
+  "Commands::ResumeMasterServerCommand": {
+    "id": 10,
+    "vtable": "0x14101f328",
+    "creator": "0x140888e50"
+  },
+  "Commands::ResurrectCommand": {
+    "id": 109,
+    "vtable": "0x14100d6d0",
+    "creator": "0x140860674"
+  },
+  "Commands::RevenueRecognitionCommand": {
+    "id": 316,
+    "vtable": "0x14101f7a8",
+    "creator": "0x140888e58"
+  },
+  "Commands::ReviveCommand": {
+    "id": 108,
+    "vtable": "0x14100a6d0",
+    "creator": "0x14086067c"
+  },
+  "Commands::SalvageCommand": {
+    "id": 49,
+    "vtable": "0x14100c7d0",
+    "creator": "0x140860684"
+  },
+  "Commands::SendQuickbarsCommand": {
+    "id": 300,
+    "vtable": "0x14101eea8",
+    "creator": "0x140888e60"
+  },
+  "Commands::SetEventParticipationCommand": {
+    "id": 119,
+    "vtable": "0x14100dad0",
+    "creator": "0x14086068c"
+  },
+  "Commands::SetTitleCommand": {
+    "id": 276,
+    "vtable": "0x14100ddd0",
+    "creator": "0x140860694"
+  },
+  "Commands::SettingsInfoCommand": {
+    "id": 37,
+    "vtable": "0x14100e750",
+    "creator": "0x14086069c"
+  },
+  "Commands::ShowDeathDialogCommand": {
+    "id": 128,
+    "vtable": "0x14100a650",
+    "creator": "0x1408606a4"
+  },
+  "Commands::SkinPurchaseResponseCommand": {
+    "id": 320,
+    "vtable": "0x14100ee50",
+    "creator": "0x1408606ac"
+  },
+  "Commands::SocialRenamePlayerCommand": {
+    "id": 189,
+    "vtable": "0x14102da48",
+    "creator": "0x1408adeb4"
+  },
+  "Commands::SocialUpdateLevelCommand": {
+    "id": 188,
+    "vtable": "0x14102d9c8",
+    "creator": "0x1408adebc"
+  },
+  "Commands::SpectateActorCommand": {
+    "id": 117,
+    "vtable": "0x14100d9d0",
+    "creator": "0x1408606b4"
+  },
+  "Commands::SpectatorCameraCommand": {
+    "id": 116,
+    "vtable": "0x14100d950",
+    "creator": "0x1408606bc"
+  },
+  "Commands::StagingSignalCommand": {
+    "id": 274,
+    "vtable": "0x14100de50",
+    "creator": "0x1408606c4"
+  },
+  "Commands::StickerbookInfoCommand": {
+    "id": 301,
+    "vtable": "0x14100bdd0",
+    "creator": "0x1408606cc"
+  },
+  "Commands::StickerbookItemInfoCommand": {
+    "id": 302,
+    "vtable": "0x14100be50",
+    "creator": "0x1408606d4"
+  },
+  "Commands::StillAliveCommand": {
+    "id": 110,
+    "vtable": "0x14100d1d0",
+    "creator": "0x1408606dc"
+  },
+  "Commands::SuspendMasterServerCommand": {
+    "id": 9,
+    "vtable": "0x14101f2a8",
+    "creator": "0x140888e68"
+  },
+  "Commands::SwitchMapCommand": {
+    "id": 111,
+    "vtable": "0x14101e728",
+    "creator": "0x140888e70"
+  },
+  "Commands::TalkCommand": {
+    "id": 102,
+    "vtable": "0x14100cfd0",
+    "creator": "0x1408606e4"
+  },
+  "Commands::TeamStatusCommand": {
+    "id": 190,
+    "vtable": "0x14102e148",
+    "creator": "0x1408adec4"
+  },
+  "Commands::TimedChallengesInfoCommand": {
+    "id": 130,
+    "vtable": "0x14100c950",
+    "creator": "0x1408606ec"
+  },
+  "Commands::TimedOffersInfoCommand": {
+    "id": 129,
+    "vtable": "0x14100c8d0",
+    "creator": "0x1408606f4"
+  },
+  "Commands::TransactionCommand": {
+    "id": 90,
+    "vtable": "0x14101ee28",
+    "creator": "0x140888e78"
+  },
+  "Commands::TravelCommand": {
+    "id": 96,
+    "vtable": "0x14100ccd0",
+    "creator": "0x1408606fc"
+  },
+  "Commands::UnlockMapCommand": {
+    "id": 95,
+    "vtable": "0x14100cc50",
+    "creator": "0x140860704"
+  },
+  "Commands::UpdateProgressTierSpenderChallengesCommand": {
+    "id": 311,
+    "vtable": "0x14100cb50",
+    "creator": "0x14086070c"
+  },
+  "Commands::UpdateShowPlayerOverheadIconsCommand": {
+    "id": 35,
+    "vtable": "0x14100db50",
+    "creator": "0x140860714"
+  },
+  "Commands::UpdateSpectatorCameraCommand": {
+    "id": 118,
+    "vtable": "0x14100da50",
+    "creator": "0x14086071c"
+  },
+  "Commands::UpdateStickerbookFavoriteCommand": {
+    "id": 303,
+    "vtable": "0x14100a3d0",
+    "creator": "0x140860724"
+  },
+  "Commands::UpgradeStickerbookItemCommand": {
+    "id": 305,
+    "vtable": "0x14100a4d0",
+    "creator": "0x14086072c"
+  },
+  "Commands::UseStickerBookItemCommand": {
+    "id": 306,
+    "vtable": "0x14100ebd0",
+    "creator": "0x140860734"
+  },
+  "Commands::UseTravelItemCommand": {
+    "id": 120,
+    "vtable": "0x14100cd50",
+    "creator": "0x14086073c"
+  },
+  "Commands::VariationInfoCommand": {
+    "id": 66,
+    "vtable": "0x14100a850",
+    "creator": "0x140860744"
+  },
+  "Commands::XPChangedCommand": {
+    "id": 124,
+    "vtable": "0x14100aa50",
+    "creator": "0x14086074c"
+  },
+  "DebugSpecialOfferCommand": {
+    "id": 262,
+    "vtable": "0x14105a7a8",
+    "creator": "0x140911ed4"
+  },
+  "MoveCommand": {
+    "id": 94,
+    "vtable": "0x1410214d8",
+    "creator": "0x14088e50c"
+  },
+  "PVP::AbortMatchQueueCommand": {
+    "id": 208,
+    "vtable": "0x14102e9b0",
+    "creator": "0x1408b5118"
+  },
+  "PVP::AutoBalanceRequestCommand": {
+    "id": 215,
+    "vtable": "0x14102f130",
+    "creator": "0x1408b5120"
+  },
+  "PVP::BattlegroundEventCommand": {
+    "id": 213,
+    "vtable": "0x14102ecb0",
+    "creator": "0x1408b5128"
+  },
+  "PVP::BattlegroundInviteCommand": {
+    "id": 211,
+    "vtable": "0x14102ebb0",
+    "creator": "0x1408b5130"
+  },
+  "PVP::BattlegroundInviteResponseCommand": {
+    "id": 212,
+    "vtable": "0x14102ec30",
+    "creator": "0x1408b5138"
+  },
+  "PVP::BattlegroundRegistrationResultCommand": {
+    "id": 217,
+    "vtable": "0x14102f3b0",
+    "creator": "0x1408b5140"
+  },
+  "PVP::EnableAutoBalanceCommand": {
+    "id": 216,
+    "vtable": "0x14102f1b0",
+    "creator": "0x1408b5148"
+  },
+  "PVP::JoinBattleGroundCommand": {
+    "id": 209,
+    "vtable": "0x14102eab0",
+    "creator": "0x1408b5150"
+  },
+  "PVP::JoinBattlegroundResponseCommand": {
+    "id": 210,
+    "vtable": "0x14102eb30",
+    "creator": "0x1408b5158"
+  },
+  "PVP::JoinMatchQueueCommand": {
+    "id": 205,
+    "vtable": "0x14102e830",
+    "creator": "0x1408b5160"
+  },
+  "PVP::JoinMatchQueueInfoCommand": {
+    "id": 207,
+    "vtable": "0x14102e930",
+    "creator": "0x1408b5168"
+  },
+  "PVP::JoinMatchQueueResponseCommand": {
+    "id": 206,
+    "vtable": "0x14102e8b0",
+    "creator": "0x1408b5170"
+  },
+  "PVP::LeavePVPCommand": {
+    "id": 198,
+    "vtable": "0x14102e730",
+    "creator": "0x1408b5178"
+  },
+  "PVP::MatchMakingInfoCommand": {
+    "id": 214,
+    "vtable": "0x14102ea30",
+    "creator": "0x1408b5180"
+  },
+  "PVP::PVPEventCommand": {
+    "id": 196,
+    "vtable": "0x14102efb0",
+    "creator": "0x1408b5188"
+  },
+  "PVP::PVPEventProgressUpdateCommand": {
+    "id": 204,
+    "vtable": "0x14102f330",
+    "creator": "0x1408b5190"
+  },
+  "PVP::PVPFlagCommand": {
+    "id": 191,
+    "vtable": "0x14102e6b0",
+    "creator": "0x1408b5198"
+  },
+  "PVP::PVPMatchCountdownCommand": {
+    "id": 194,
+    "vtable": "0x14102edb0",
+    "creator": "0x1408b51a0"
+  },
+  "PVP::PVPMatchDescriptionCommand": {
+    "id": 201,
+    "vtable": "0x14102f0b0",
+    "creator": "0x1408b51a8"
+  },
+  "PVP::PVPMatchInfoCommand": {
+    "id": 195,
+    "vtable": "0x14102ee30",
+    "creator": "0x1408b51b0"
+  },
+  "PVP::PVPMatchOverCommand": {
+    "id": 192,
+    "vtable": "0x14102eeb0",
+    "creator": "0x1408b51b8"
+  },
+  "PVP::PVPMatchStartCommand": {
+    "id": 193,
+    "vtable": "0x14102ed30",
+    "creator": "0x1408b51c0"
+  },
+  "PVP::PVPStateCommand": {
+    "id": 197,
+    "vtable": "0x14102ef30",
+    "creator": "0x1408b51c8"
+  },
+  "PVP::RefillPVPServerCommand": {
+    "id": 199,
+    "vtable": "0x14102e7b0",
+    "creator": "0x1408b51d0"
+  },
+  "PVP::ResetMatchQueuesCommand": {
+    "id": 313,
+    "vtable": "0x14102f430",
+    "creator": "0x1408b51d8"
+  },
+  "PVP::SetBattlegroundIdCommand": {
+    "id": 202,
+    "vtable": "0x14102f230",
+    "creator": "0x1408b51e0"
+  },
+  "PVP::ShowPVPDeathDialogCommand": {
+    "id": 203,
+    "vtable": "0x14102f2b0",
+    "creator": "0x1408b51e8"
+  },
+  "PVP::StageInfoCommand": {
+    "id": 200,
+    "vtable": "0x14102f030",
+    "creator": "0x1408b51f0"
+  },
+  "Ranking::HonorLocalUserRankingInfoCommand": {
+    "id": 241,
+    "vtable": "0x1410602d8",
+    "creator": "0x140925594"
+  },
+  "Ranking::HonorLocalUserRankingInfoResponseCommand": {
+    "id": 242,
+    "vtable": "0x141060358",
+    "creator": "0x14092559c"
+  },
+  "Ranking::HonorOverallLocalUserRankingInfoCommand": {
+    "id": 243,
+    "vtable": "0x1410603d8",
+    "creator": "0x1409255a4"
+  },
+  "Ranking::HonorOverallLocalUserRankingInfoResponseCommand": {
+    "id": 244,
+    "vtable": "0x141060458",
+    "creator": "0x1409255ac"
+  },
+  "Ranking::HonorOverallUserRankingInfoCommand": {
+    "id": 239,
+    "vtable": "0x1410601d8",
+    "creator": "0x1409255b4"
+  },
+  "Ranking::HonorOverallUserRankingResponseCommand": {
+    "id": 240,
+    "vtable": "0x141060258",
+    "creator": "0x1409255bc"
+  },
+  "Ranking::HonorRankingInfoCommand": {
+    "id": 234,
+    "vtable": "0x14105ff58",
+    "creator": "0x1409255c4"
+  },
+  "Ranking::HonorRankingMatchUpdateCommand": {
+    "id": 236,
+    "vtable": "0x141060058",
+    "creator": "0x1409255cc"
+  },
+  "Ranking::HonorRankingMatchUpdateResponseCommand": {
+    "id": 237,
+    "vtable": "0x1410600d8",
+    "creator": "0x1409255d4"
+  },
+  "Ranking::HonorRankingResponseCommand": {
+    "id": 235,
+    "vtable": "0x14105ffd8",
+    "creator": "0x1409255dc"
+  },
+  "Ranking::HonorRankingUpdateCommand": {
+    "id": 238,
+    "vtable": "0x141060158",
+    "creator": "0x1409255e4"
+  },
+  "Ranking::OverallLocalUserRankingInfoCommand": {
+    "id": 253,
+    "vtable": "0x1410607d8",
+    "creator": "0x1409255ec"
+  },
+  "Ranking::OverallLocalUserRankingInfoResponseCommand": {
+    "id": 254,
+    "vtable": "0x141060858",
+    "creator": "0x1409255f4"
+  },
+  "Ranking::OverallUserRankingInfoCommand": {
+    "id": 251,
+    "vtable": "0x1410605d8",
+    "creator": "0x1409255fc"
+  },
+  "Ranking::OverallUserRankingResponseCommand": {
+    "id": 252,
+    "vtable": "0x141060658",
+    "creator": "0x140925604"
+  },
+  "Ranking::ParallelWorldLocalUserRankingInfoCommand": {
+    "id": 247,
+    "vtable": "0x1410606d8",
+    "creator": "0x14092560c"
+  },
+  "Ranking::ParallelWorldLocalUserRankingResponseCommand": {
+    "id": 248,
+    "vtable": "0x141060758",
+    "creator": "0x140925614"
+  },
+  "Ranking::ParallelWorldUserRankingInfoCommand": {
+    "id": 245,
+    "vtable": "0x1410604d8",
+    "creator": "0x14092561c"
+  },
+  "Ranking::ParallelWorldUserRankingResponseCommand": {
+    "id": 246,
+    "vtable": "0x141060558",
+    "creator": "0x140925624"
+  },
+  "Ranking::ParallelWorldUserRankingUpdateCommand": {
+    "id": 249,
+    "vtable": "0x1410608d8",
+    "creator": "0x14092562c"
+  },
+  "Ranking::ParallelWorldUserRankingUpdateResponseCommand": {
+    "id": 250,
+    "vtable": "0x141060958",
+    "creator": "0x140925634"
+  },
+  "ShiftedSkillCommand": {
+    "id": 73,
+    "vtable": "0x141073200",
+    "creator": "0x1409605b8"
+  },
+  "SkillBookInfoCommand": {
+    "id": 87,
+    "vtable": "0x141047d60",
+    "creator": "0x1408e268c"
+  },
+  "SkillCommand": {
+    "id": 69,
+    "vtable": "0x141043698",
+    "creator": "0x1408d991c"
+  },
+  "SkillStopCommand": {
+    "id": 76,
+    "vtable": "0x141061f30",
+    "creator": "0x14092a24c"
+  },
+  "SpecialOfferCommand": {
+    "id": 131,
+    "vtable": "0x14105a3c8",
+    "creator": "0x140911c40"
+  },
+  "StatusEffects::DiscardLocationEffectCommand": {
+    "id": 60,
+    "vtable": "0x141064db0",
+    "creator": "0x1409311ec"
+  },
+  "StatusEffects::DiscardTrapCommand": {
+    "id": 63,
+    "vtable": "0x141064bb0",
+    "creator": "0x1409311f4"
+  },
+  "StatusEffects::LocationEffectInfoCommand": {
+    "id": 61,
+    "vtable": "0x141064d30",
+    "creator": "0x1409311fc"
+  },
+  "StatusEffects::NewLocationEffectCommand": {
+    "id": 59,
+    "vtable": "0x141064cb0",
+    "creator": "0x140931204"
+  },
+  "StatusEffects::NewTrapCommand": {
+    "id": 62,
+    "vtable": "0x141064ab0",
+    "creator": "0x14093120c"
+  },
+  "StatusEffects::StatusEffectCommand": {
+    "id": 78,
+    "vtable": "0x141064e30",
+    "creator": "0x140931214"
+  },
+  "StatusEffects::StatusEffectInfoCommand": {
+    "id": 77,
+    "vtable": "0x141064eb0",
+    "creator": "0x14093121c"
+  },
+  "StatusEffects::TrapInfoCommand": {
+    "id": 64,
+    "vtable": "0x141064b30",
+    "creator": "0x140931224"
+  },
+  "StatusEffects::TrapTrippedCommand": {
+    "id": 65,
+    "vtable": "0x141064c30",
+    "creator": "0x14093122c"
+  },
+  "SustainedSkillCommand": {
+    "id": 75,
+    "vtable": "0x141073298",
+    "creator": "0x140960a64"
+  },
+  "TalentSelectionInfoCommand": {
+    "id": 282,
+    "vtable": "0x141067170",
+    "creator": "0x14093605c"
+  },
+  "Talents::DeselectTalentCommand": {
+    "id": 279,
+    "vtable": "0x1410674f8",
+    "creator": "0x1409369c4"
+  },
+  "Talents::EnableTalentPreselectionCommand": {
+    "id": 280,
+    "vtable": "0x141067678",
+    "creator": "0x1409369cc"
+  },
+  "Talents::ResetTalentCategoryCommand": {
+    "id": 284,
+    "vtable": "0x1410675f8",
+    "creator": "0x1409369d4"
+  },
+  "Talents::ResetTalentsCommand": {
+    "id": 283,
+    "vtable": "0x141067578",
+    "creator": "0x1409369dc"
+  },
+  "Talents::SelectTalentCommand": {
+    "id": 278,
+    "vtable": "0x141067478",
+    "creator": "0x1409369e4"
+  },
+  "Talents::TalentCategoryPointsInfoCommand": {
+    "id": 281,
+    "vtable": "0x1410676f8",
+    "creator": "0x1409369ec"
+  },
+  "TargetBulletSkillCommand": {
+    "id": 74,
+    "vtable": "0x1410733d0",
+    "creator": "0x140960fb0"
+  },
+  "TargetPointBulletSkillCommand": {
+    "id": 72,
+    "vtable": "0x141073470",
+    "creator": "0x140961248"
+  },
+  "TargetSkillCommand": {
+    "id": 70,
+    "vtable": "0x141073330",
+    "creator": "0x140960c94"
+  }
+}
