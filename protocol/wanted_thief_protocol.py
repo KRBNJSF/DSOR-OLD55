@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import (
+    UNAVAILABLE_COMMAND_ID,
+    command_id,
+)
 
 
 GET_WANTED_THIEF_INFO_COMMAND = command_id("Commands::GetWantedThiefInfoCommand", 0x0164)
@@ -60,6 +63,10 @@ def decode_wanted_thief_request(
 def encode_wanted_thief_info(
     info: WantedThiefInfo, *, actor_id: int = 0,
 ) -> tuple[bytes, int]:
+    if GET_WANTED_THIEF_INFO_RESULT_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "Wanted Thief result command is unavailable for the selected client build"
+        )
     if len(info.mission_ids) != WANTED_SLOT_COUNT or len(info.statuses) != WANTED_SLOT_COUNT:
         raise ValueError("Wanted Thief info requires four mission IDs and four statuses")
     values = (info.remaining, info.special_remaining, *info.mission_ids, *info.statuses, actor_id)

@@ -29,7 +29,7 @@ id) are ordinary members that most commands happen to declare.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import struct
@@ -384,6 +384,10 @@ class CalendarTime:
 
 
 def _begin_server_command(writer: BitWriter, command_id: int) -> None:
+    if int(command_id) == UNAVAILABLE_COMMAND_ID:
+        raise PVPMatchProtocolError(
+            "PVP command is unavailable for the selected client build"
+        )
     writer.write_uint8(SERVER_BATCH_MESSAGE)
     writer.write_bytes(command_id.to_bytes(2, "little"))
 

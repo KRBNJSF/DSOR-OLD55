@@ -116,6 +116,27 @@ def _by_short_name(path: str) -> dict[str, int]:
     }
 
 
+@lru_cache(maxsize=4)
+def _names_by_id(path: str) -> dict[int, tuple[str, ...]]:
+    names: dict[int, list[str]] = {}
+    for name, value in _table(path).items():
+        names.setdefault(value, []).append(name)
+    return {value: tuple(sorted(items)) for value, items in names.items()}
+
+
+def command_names(value: int) -> tuple[str, ...]:
+    """Return the selected table's registered class names for an opcode.
+
+    An unknown ID returns an empty tuple. Multiple names are retained instead
+    of guessing when one client build aliases an opcode.
+    """
+
+    path = active_table_path()
+    if path is None:
+        return ()
+    return _names_by_id(str(path)).get(int(value), ())
+
+
 def unresolved() -> dict[str, int]:
     """Classes the selected build does not define, with their current-client id.
 

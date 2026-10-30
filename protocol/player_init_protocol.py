@@ -13,6 +13,8 @@ from dso_server.protocol.shop_protocol import OFFER_COMMAND, read_offer_command_
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import json
+from pathlib import Path
+from dso_server.paths import DEFAULT_STATIC_DB_PATH
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
 from dso_server.protocol.currency_protocol import (
@@ -56,6 +58,7 @@ from dso_server.protocol.inventory_codec import (
     ItemInfo,
     decode_item_info,
     encode_item_info,
+    inventory_armament_state,
     read_inventory_info_body,
     write_inventory_info_body,
 )
@@ -64,6 +67,17 @@ from dso_server.protocol.membership_protocol import (
     MembershipUpdate,
     read_membership_update_body,
     write_membership_update_body,
+)
+from dso_server.protocol.destroyable_protocol import (
+    DESTROYABLE_PROP_UPDATE_COMMAND,
+    NEW_DESTROYABLE_COMMAND,
+    read_destroyable_prop_update_body,
+    read_new_destroyable_body,
+    write_destroyable_prop_update_body,
+    write_new_destroyable_body,
+)
+from dso_server.gameplay.stickerbook_state import (
+    release225_quickbar_slot_allowed,
 )
 
 
@@ -76,6 +90,9 @@ ACHIEVEMENT_INFO_COMMAND = command_id("Achievements::AchievementInfoCommand", 0x
 TALENT_CATEGORY_POINTS_INFO_COMMAND = command_id("Talents::TalentCategoryPointsInfoCommand", 0x011A)
 TALENT_SELECTION_INFO_COMMAND = command_id("TalentSelectionInfoCommand", 0x011B)
 ITEM_CUSTOMIZATION_INFO_COMMAND = command_id("Commands::ItemCustomizationInfoCommand", 0x0140)
+ITEM_CUSTOMIZATION_UPDATE_COMMAND = command_id(
+    "Commands::ItemCustomizationUpdateCommand", 0x013E
+)
 STICKERBOOK_INFO_COMMAND = command_id("Commands::StickerbookInfoCommand", 0x012F)
 STICKERBOOK_ITEM_INFO_COMMAND = command_id("Commands::StickerbookItemInfoCommand", 0x0130)
 RECIPE_BOOK_INFO_COMMAND = command_id("Commands::RecipeBookInfoCommand", 0x0137)
@@ -211,6 +228,10 @@ def encode_kill_monster_get_total_scores(
 
     if type(score) is not int or not 0 <= score <= 0x7FFFFFFF:
         raise ValueError("kill score must be a non-negative int32")
+    if KILL_MONSTER_GET_TOTAL_SCORES_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "kill-score command is unavailable for the selected client build"
+        )
     writer = BitWriter()
     writer.write_uint8(0x85)
     writer.write_bytes(
@@ -232,6 +253,10 @@ def encode_endless_tower_buffs(
     ActNumber entries from ClientActivityManager +0xc0 (0x1405b2c08).
     """
 
+    if GET_ENDLESS_TOWER_ALL_BUFFS_RESULT_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "Endless Tower buff command is unavailable for the selected client build"
+        )
     writer = BitWriter()
     writer.write_uint8(0x85)
     writer.write_bytes(GET_ENDLESS_TOWER_ALL_BUFFS_RESULT_COMMAND.to_bytes(2, "little"))
@@ -256,6 +281,10 @@ def encode_endless_tower_progress(
     No leaderboard score is published by this local progression update.
     """
 
+    if GET_SELF_ENDLESS_TOWER_DATA_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "Endless Tower progress command is unavailable for the selected client build"
+        )
     if not 0 <= claimed_floor <= cleared_floor <= 100:
         raise ValueError("invalid Endless Tower floor progress")
     writer = BitWriter()
@@ -456,6 +485,13 @@ class ItemCustomizationInfo:
 
 
 @dataclass(frozen=True)
+class ItemCustomizationUpdate:
+    """One newly collected transmog resource for an actor."""
+
+    skin_id: str | None
+
+
+@dataclass(frozen=True)
 class StickerbookEntry:
     field_14: int
     field_18: int
@@ -582,6 +618,11 @@ class SkillBookInfo:
 class QuickSlotInfo:
     kind: int
     resource_id: str | None
+
+
+# release225's regular QuickSlotsInfo bars do not contain the dedicated
+# MountSlot shown by BottomBar. Keep the existing layout for newer clients.
+QUICK_SLOT_PET_INDEX = 8 if is_release225() else 9
 
 
 @dataclass(frozen=True)
@@ -1150,6 +1191,24 @@ def _write_item_customization_info_body(
             writer.write_string(customization.skin_id)
 
 
+def _read_item_customization_update_body(
+    reader: BitReader,
+) -> ItemCustomizationUpdate:
+    # R225 TransmogItem serialization is a presence bit followed by one
+    # length-prefixed UTF-8 resource id. The actor id is appended by the
+    # enclosing ServerCommand batch codec.
+    skin_id = reader.read_string() if reader.read_bool() else None
+    return ItemCustomizationUpdate(skin_id)
+
+
+def _write_item_customization_update_body(
+    writer: BitWriter, value: ItemCustomizationUpdate
+) -> None:
+    writer.write_bool(value.skin_id is not None)
+    if value.skin_id is not None:
+        writer.write_string(value.skin_id)
+
+
 def _read_stickerbook_info_body(reader: BitReader) -> StickerbookInfo:
     field_20 = reader.read_uint32_le()
     entries = []
@@ -1314,9 +1373,19 @@ def _write_skill_book_info_body(writer: BitWriter, value: SkillBookInfo) -> None
 def _read_quick_slots_info_body(reader: BitReader) -> QuickSlotsInfo:
     quickbars = []
     for _ in range(reader.read_uint32_le()):
+        slot_count = reader.read_uint32_le()
+        if is_release225() and slot_count != 18:
+            raise ValueError(
+                "release225 QuickSlotsInfo requires exactly 18 slots "
+                f"per quickbar, got {slot_count}"
+            )
         slots = []
-        for _ in range(reader.read_uint32_le()):
+        for _ in range(slot_count):
             kind = reader.read_uint32_le()
+            if is_release225() and kind not in (0xFFFFFFFF, 0, 1, 2):
+                raise ValueError(
+                    f"release225 QuickSlotInfo has unsupported type {kind}"
+                )
             slots.append(
                 QuickSlotInfo(
                     kind,
@@ -1334,6 +1403,10 @@ def _write_quick_slots_info_body(writer: BitWriter, value: QuickSlotsInfo) -> No
     for quickbar in value.quickbars:
         writer.write_uint32_le(len(quickbar))
         for slot in quickbar:
+            if is_release225() and slot.kind not in (0xFFFFFFFF, 0, 1, 2):
+                raise ValueError(
+                    f"release225 QuickSlotInfo has unsupported type {slot.kind}"
+                )
             writer.write_uint32_le(slot.kind)
             if slot.kind == 0xFFFFFFFF:
                 if slot.resource_id is not None:
@@ -2043,6 +2116,7 @@ _BODY_READERS = {
     COMMAND_0173: _read_command_0173_body,
     STATUS_EFFECT_COMMAND: _read_status_effect_body,
     ITEM_CUSTOMIZATION_INFO_COMMAND: _read_item_customization_info_body,
+    ITEM_CUSTOMIZATION_UPDATE_COMMAND: _read_item_customization_update_body,
     INVENTORY_INFO_COMMAND: read_inventory_info_body,
     CRAFTING_RESULT_COMMAND: _read_crafting_result_body,
     STICKERBOOK_INFO_COMMAND: _read_stickerbook_info_body,
@@ -2085,6 +2159,8 @@ _BODY_READERS = {
     NPC_INFO_COMMAND: _read_npc_info_body,
     PROP_INFO_COMMAND: _read_prop_info_body,
     ACTORS_ENTER_VICINITY_COMMAND: _read_actors_enter_vicinity_body,
+    NEW_DESTROYABLE_COMMAND: read_new_destroyable_body,
+    DESTROYABLE_PROP_UPDATE_COMMAND: read_destroyable_prop_update_body,
 }
 
 _BODY_WRITERS = {
@@ -2101,6 +2177,7 @@ _BODY_WRITERS = {
     COMMAND_0173: _write_command_0173_body,
     STATUS_EFFECT_COMMAND: _write_status_effect_body,
     ITEM_CUSTOMIZATION_INFO_COMMAND: _write_item_customization_info_body,
+    ITEM_CUSTOMIZATION_UPDATE_COMMAND: _write_item_customization_update_body,
     INVENTORY_INFO_COMMAND: write_inventory_info_body,
     CRAFTING_RESULT_COMMAND: _write_crafting_result_body,
     STICKERBOOK_INFO_COMMAND: _write_stickerbook_info_body,
@@ -2143,6 +2220,8 @@ _BODY_WRITERS = {
     NPC_INFO_COMMAND: _write_npc_info_body,
     PROP_INFO_COMMAND: _write_prop_info_body,
     ACTORS_ENTER_VICINITY_COMMAND: _write_actors_enter_vicinity_body,
+    NEW_DESTROYABLE_COMMAND: write_new_destroyable_body,
+    DESTROYABLE_PROP_UPDATE_COMMAND: write_destroyable_prop_update_body,
 }
 
 _ACTORLESS_COMMANDS = {
@@ -2202,6 +2281,16 @@ def decode_player_init_prefix(
 def encode_player_init_prefix(
     commands: tuple[ServerCommand, ...], *, include_terminator: bool = False
 ) -> tuple[bytes, int]:
+    unavailable = tuple(
+        int(command.command_id)
+        for command in commands
+        if int(command.command_id) == UNAVAILABLE_COMMAND_ID
+    )
+    if unavailable:
+        raise ValueError(
+            "player initialization cannot serialize a command missing from "
+            "the selected client protocol table (0xffff)"
+        )
     if not commands or commands[0].command_id != NEW_PLAYER_COMMAND:
         raise ValueError("player initialization must begin with NewPlayer")
     if not isinstance(commands[0].value, NewPlayerWire):
@@ -2242,6 +2331,14 @@ def encode_server_command_batch(
 
     if not commands:
         raise ValueError("server command batch cannot be empty")
+    if any(
+        int(command.command_id) == UNAVAILABLE_COMMAND_ID
+        for command in commands
+    ):
+        raise ValueError(
+            "server command batch contains a command missing from the "
+            "selected client protocol table (0xffff)"
+        )
     writer = BitWriter()
     writer.write_uint8(0x85)
     for index, command in enumerate(commands):
@@ -2311,6 +2408,9 @@ def build_local_player_init_commands(
     quickbar_skill_slots: tuple[str | None, ...] = (),
     quickbar_stickerbook_ids: tuple[str, ...] = (),
     quick_slots_info: QuickSlotsInfo | None = None,
+    allowed_quickbar_sticker_ids: tuple[str, ...] | None = None,
+    allowed_mount_slot_ids: tuple[str, ...] = (),
+    static_database_path: str | Path = DEFAULT_STATIC_DB_PATH,
     stickerbook_entries: tuple[StickerbookEntry | None, ...] = (),
     recipe_book: RecipeBookInfo | None = None,
     achievements: AchievementInfo | None = None,
@@ -2361,6 +2461,20 @@ def build_local_player_init_commands(
     actor_id = int(actor_id)
     if new_player.actor_id != actor_id:
         raise ValueError("NewPlayer actor does not match initialization actor")
+    if is_release225():
+        # R225 derives right-hand-only (3) and two-slot (5) resulting states
+        # in GamePlayer::OnEquipedItem. NewPlayer must carry the initial state
+        # 0 for those allocations, or 4 when a separate off-hand is equipped.
+        armament_state = inventory_armament_state(
+            inventory, class_id=int(new_player.appearance[0])
+        )
+        if armament_state not in {0, 4}:
+            raise ValueError(
+                "release225 initialization produced an invalid initial "
+                f"weapon armament state {armament_state}"
+            )
+        if int(new_player.field_fc) != armament_state:
+            new_player = replace(new_player, field_fc=armament_state)
     npc_commands = tuple(
         command for command in map_entity_commands
         if command.command_id != VARIATION_INFO_COMMAND
@@ -2396,13 +2510,53 @@ def build_local_player_init_commands(
     login_notification = ServerCommand(
         NOTIFICATION_COMMAND, Notification(1, tuple(notifications)), 0
     )
+    empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
+    # MountSlot is a separate BottomBar widget mapped from ActionSlot code
+    # 0x0a, represented by QuickSlotsInfo entry 10.
+    if is_release225() and quick_slots_info is not None:
+        allowed_stickers = (
+            None
+            if allowed_quickbar_sticker_ids is None
+            else {str(resource_id) for resource_id in allowed_quickbar_sticker_ids}
+        )
+        allowed_mounts = {str(resource_id) for resource_id in allowed_mount_slot_ids}
+        sanitized_bars = []
+        for quickbar in quick_slots_info.quickbars:
+            slots = list(quickbar)
+            for index, slot in enumerate(slots):
+                resource_id = str(slot.resource_id or "")
+                if index == 10:
+                    # ActionSlot code 0x0a maps to the distinct BottomBar
+                    # MountSlot. Retain only a mount owned in the stickerbook
+                    # (or a direct item alias of that owned entry).
+                    if (
+                        slot.kind != 0xFFFFFFFF
+                        and (
+                            slot.kind != 2
+                            or resource_id not in allowed_mounts
+                        )
+                    ):
+                        slots[index] = empty_slot
+                elif (
+                    not release225_quickbar_slot_allowed(
+                        static_database_path, slot, slot_index=index
+                    )
+                    or (
+                        slot.kind == 2
+                        and allowed_stickers is not None
+                        and resource_id not in allowed_stickers
+                    )
+                ):
+                    slots[index] = empty_slot
+            sanitized_bars.append(tuple(slots))
+        quick_slots_info = QuickSlotsInfo(tuple(sanitized_bars))
+
     if quick_slots_info is None:
-        empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
         if len(quickbar_skill_slots) > 8:
             raise ValueError(
                 "local quickbar supports at most eight skill slots"
             )
-        mount_slot_start = 8
+        skill_slot_count = 8
         local_quickbar = [
             (
                 QuickSlotInfo(0, str(resource_id))
@@ -2411,18 +2565,21 @@ def build_local_player_init_commands(
             )
             for resource_id in quickbar_skill_slots
         ]
-        # The retail bar places its first sticker-book favorite at zero-based
-        # slot 8. Preserve that position when saved skill positions contain
-        # gaps or do not fill the first eight slots.
+        # Preserve positions when saved skill data contains gaps.
         local_quickbar.extend(
             empty_slot
-            for _ in range(mount_slot_start - len(local_quickbar))
+            for _ in range(skill_slot_count - len(local_quickbar))
         )
-        # Slots 8..10 are stickerbook shortcuts (Mount: 8, Pet/Mercenary: 9, Emote: 10).
-        mount_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mount" in str(r)), None)
         mercenary_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mercenary" in str(r) or "pet" in str(r)), None)
-        local_quickbar.append(QuickSlotInfo(2, str(mount_id)) if mount_id else empty_slot)
-        local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
+        if is_release225():
+            # R225 regular quickbar: pet/mercenary at 8, ordinary empty
+            # entry 9, and dedicated MountSlot action code at entry 10.
+            local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
+            local_quickbar.append(empty_slot)
+        else:
+            mount_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mount" in str(r).casefold()), None)
+            local_quickbar.append(QuickSlotInfo(2, str(mount_id)) if mount_id else empty_slot)
+            local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
         local_quickbar.append(empty_slot)
         # Consumable and widget slots:
         # Slot 11: QuickSkillResource (Key D)
@@ -2675,10 +2832,17 @@ def build_local_player_init_commands(
         )
     )
     event_bound_variations = []
+    deferred_destroyables = []
     for command in map_entity_commands:
         if command.command_id in {NEW_NPC_COMMAND, NPC_INFO_COMMAND}:
             # Let EventUpdate materialize the authored map actors before
             # attaching the network NPC actors to those scene entities.
+            continue
+        if command.command_id == NEW_DESTROYABLE_COMMAND:
+            # NewDestroyable resolves its nonzero instance GUID against the
+            # scene. Wait until EventUpdate and event-bound VariationInfo have
+            # materialized those scene entities.
+            deferred_destroyables.append(command)
             continue
         if command.command_id != VARIATION_INFO_COMMAND:
             commands.append(command)
@@ -2707,6 +2871,7 @@ def build_local_player_init_commands(
     # remove them and leave later creation requests permanently ignored.
     commands.extend(npc_commands)
     commands.extend(event_bound_variations)
+    commands.extend(deferred_destroyables)
     if has_variation_info:
         # VariationInfo creates missing native entities. Refresh their exit
         # labels/state after creation, using the cache primed above.

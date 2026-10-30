@@ -462,6 +462,86 @@ class InventoryMapService:
             self._handle_inventory_sort(s, action, inventory)
             return
 
+        if is_release225() and action.operation == 0x14:
+            try:
+                if inventory is None or currency is None:
+                    raise ValueError("player inventory is not initialized")
+                if action.argument_count != 1:
+                    raise ValueError(
+                        "R225 item upgrade requires exactly one count argument"
+                    )
+                shop_id = str(
+                    getattr(s, "gameplay_interaction_npc_shop_id", "")
+                    or ""
+                ).casefold()
+                price_kind = (
+                    "Enchanter" if "enchant" in shop_id else "Smith"
+                )
+                from dso_server.protocol.item_upgrade_protocol import (
+                    upgrade_item_level,
+                )
+                mutation = upgrade_item_level(
+                    inventory,
+                    currency,
+                    item_id=action.item_id,
+                    upgrade_count=action.arguments[0],
+                    static_database_path=self.static_database_path,
+                    next_item_id=next_item_id,
+                    price_kind=price_kind,
+                )
+                packet, packet_bits = encode_server_command_batch(
+                    (
+                        ServerCommand(
+                            INVENTORY_INFO_COMMAND,
+                            mutation.delta,
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                        ServerCommand(
+                            ITEM_INFO_COMMAND,
+                            mutation.item,
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                        ServerCommand(
+                            CURRENCY_CHANGED_COMMAND,
+                            mutation.currency,
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                        ServerCommand(
+                            INVENTORY_INFO_COMMAND,
+                            mutation.final,
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                    ),
+                    include_terminator=True,
+                )
+            except (OSError, ValueError) as exc:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected R225 item upgrade "
+                    f"for item {action.item_id}: {exc}"
+                )
+                return
+            with s.flow_lock:
+                s.gameplay_inventory = mutation.inventory
+                s.gameplay_currency_state = mutation.currency
+                s.gameplay_next_item_id = mutation.next_item_id
+            CharacterService._send_world_loot_state_batch(
+                s,
+                packet,
+                packet_bits,
+                label="item-level-upgraded",
+            )
+            CharacterService._refresh_player_combat_vitals(s)
+            CharacterService._request_account_save(
+                s, "item level upgraded", flush=True
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] upgraded item "
+                f"{action.item_id} from level {mutation.old_level} to "
+                f"{mutation.new_level}; debited {mutation.cost} Andermant "
+                f"at {mutation.price_kind}"
+            )
+            return
+
         if action.action == UNLOCK_GEM_SOCKET_ACTION:
             try:
                 if inventory is None or currency is None:

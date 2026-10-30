@@ -348,22 +348,43 @@ def snapshot_active_status_entries(
 
 
 def snapshot_player_modifier_sources(session) -> tuple[object, ...]:
-    """Read active status and already eligible equipment rules under flow_lock.
+    """Read active status and eligible passive equipment rules under flow_lock.
 
     Item-set tiers contribute their compiled modifiers (``QuestDropFactor``,
-    ``HealthGlobeBonus``, Black Essence skill-cost rules) next to the status
-    entries; socket rules arrive through their status entries.
+    ``HealthGlobeBonus``, Black Essence skill-cost rules) and passive socket
+    modifiers contribute next to the status entries. Socket ``DropAmount``
+    stays in its dedicated evaluation path so it is not counted twice.
     """
 
-    return snapshot_active_status_entries(
+    status_sources = snapshot_active_status_entries(
         getattr(session, 'gameplay_persistent_status_effects', {}),
         getattr(session, 'gameplay_timed_status_effect_expiries', {}),
         getattr(session, 'gameplay_runtime_status_effects', {}),
         getattr(session, 'gameplay_item_set_effects', {}),
         getattr(session, 'gameplay_socket_effects', {}),
-    ) + tuple(getattr(
+    )
+    item_set_modifiers = tuple(getattr(
         getattr(session, 'gameplay_item_set_evaluation', None), 'modifiers', (),
     ))
+    socket_modifiers = tuple(
+        modifier
+        for modifier in getattr(
+            getattr(session, 'gameplay_socket_effect_evaluation', None),
+            'modifiers',
+            (),
+        )
+        if str(getattr(modifier, 'kind', '')).casefold() in {
+            'actorvariable',
+            'additionalskillcost',
+            'healthglobebonus',
+            'ignoreskillcost',
+            'questdropfactor',
+            'questexperience',
+            'virtualcurrencydropamount',
+            'xpgain',
+        }
+    )
+    return status_sources + item_set_modifiers + socket_modifiers
 
 
 def evaluate_active_status_modifiers(

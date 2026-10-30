@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import (
+    UNAVAILABLE_COMMAND_ID,
+    command_id,
+    is_release225,
+)
 from dataclasses import dataclass
 import math
 import struct
@@ -38,6 +42,7 @@ ADD_STICKER_BOOK_FROM_INVENTORY_COMMAND = command_id("Commands::AddStickerbookFr
 SET_STICKER_BOOK_FAVORITE_COMMAND = command_id("Commands::UpdateStickerbookFavoriteCommand", 0x0131)
 UPGRADE_STICKER_BOOK_ITEM_COMMAND = command_id("Commands::UpgradeStickerbookItemCommand", 0x0134)
 QUICK_SLOTS_COMMAND = command_id("Commands::QuickSlotsCommand", 0x0051)
+LOCK_QUICKBAR_COMMAND = command_id("Commands::LockQuickbarCommand", 0x0052)
 INVENTORY_ITEM_ACTION_COMMAND = command_id("Commands::InventoryCommand", 0x0055)
 DISCARD_MONSTER_COMMAND = command_id("Commands::DiscardMonsterCommand", 0x002B)
 UNLOCK_MAP_COMMAND = command_id("Commands::UnlockMapCommand", 0x0060)
@@ -137,6 +142,10 @@ PLAYER_LOGOUT_INFO_COMMAND = command_id(
 
 
 def encode_player_logout_info(seconds: int) -> tuple[bytes, int]:
+    if PLAYER_LOGOUT_INFO_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "PlayerLogoutInfoCommand is unavailable for the selected client build"
+        )
     writer = BitWriter()
     writer.write_uint8(0x84)
     writer.write_bytes(PLAYER_LOGOUT_INFO_COMMAND.to_bytes(2, "little"))
@@ -503,6 +512,10 @@ def decode_quick_slots(payload: bytes) -> QuickSlots:
     slots = []
     for _ in range(count):
         kind = reader.read_uint32_le()
+        if is_release225() and kind not in (0xFFFFFFFF, 0, 1, 2):
+            raise ValueError(
+                f"release225 QuickSlots has unsupported slot type {kind}"
+            )
         slots.append(
             QuickSlot(
                 kind=kind,
@@ -525,6 +538,10 @@ def encode_quick_slots(value: QuickSlots) -> tuple[bytes, int]:
     writer.write_bytes(QUICK_SLOTS_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(len(value.slots))
     for slot in value.slots:
+        if is_release225() and slot.kind not in (0xFFFFFFFF, 0, 1, 2):
+            raise ValueError(
+                f"release225 QuickSlots has unsupported slot type {slot.kind}"
+            )
         writer.write_uint32_le(slot.kind)
         if slot.kind == 0xFFFFFFFF:
             if slot.resource_id is not None:
@@ -535,6 +552,27 @@ def encode_quick_slots(value: QuickSlots) -> tuple[bytes, int]:
             writer.write_string(slot.resource_id)
     writer.write_uint32_le(value.bar_index)
     return writer.finish()
+
+
+@dataclass(frozen=True)
+class LockQuickbar:
+    """R225 request to set one zero-based quickbar lock bit."""
+
+    quickbar_index: int
+    locked: bool
+
+
+def decode_lock_quickbar(payload: bytes) -> LockQuickbar:
+    """Decode R225 LockQuickbarCommand (u32 index, bool locked)."""
+
+    reader = _reader(payload, LOCK_QUICKBAR_COMMAND)
+    quickbar_index = reader.read_uint32_le()
+    locked = reader.read_bool()
+    # RakNet rounds this 57-bit command to a whole byte. Accept only the
+    # generated serializer's zero padding, not an appended field.
+    if reader.remaining > 7 or (reader.remaining and reader.read_bits(reader.remaining)):
+        raise ValueError("LockQuickbar has invalid trailing bits")
+    return LockQuickbar(quickbar_index, locked)
 
 
 # ``NetworkCommandCreatorProperty::HandleMoveItem`` and ``HandleSplitStack``
@@ -587,6 +625,12 @@ class InventoryItemAction:
     field_14: int | None = None
     # Gem insertion action 0x211 carries one further reserved word.
     field_18: int | None = None
+    # R225's generated InventoryCommand stores the operation byte, a counted
+    # uint32 array, and two trailing uint32 fields. Keep the array intact so
+    # actions with more than four arguments are not truncated by this model.
+    wire_arguments: tuple[int, ...] | None = None
+    trailing_1: int = 0
+    trailing_2: int = 0
 
     @property
     def operation(self) -> int:
@@ -598,12 +642,16 @@ class InventoryItemAction:
     def argument_count(self) -> int:
         """Return the uint32 argument count split across action/field_08."""
 
+        if self.wire_arguments is not None:
+            return len(self.wire_arguments)
         return (int(self.action) >> 8) | (int(self.field_08) << 24)
 
     @property
     def arguments(self) -> tuple[int, ...]:
         """Return the action's variable uint32 argument array."""
 
+        if self.wire_arguments is not None:
+            return tuple(int(value) for value in self.wire_arguments)
         count = self.argument_count
         values = (
             self.field_0c,
@@ -623,12 +671,17 @@ class InventoryItemAction:
 
     @property
     def removal_socket_index(self) -> int:
-        """Return the socket selected by remove-gem action ``0x0114``."""
+        """Return the socket selected by this build's remove-gem action."""
 
-        if self.operation != 0x14 or self.argument_count != 1:
+        valid = (
+            self.operation == 0x15 and self.argument_count >= 1
+            if is_release225()
+            else self.operation == 0x14 and self.argument_count == 1
+        )
+        if not valid:
             raise ValueError(
-                "removal_socket_index requires remove-gem operation 0x14 "
-                "with one argument"
+                "removal_socket_index requires the build's remove-gem "
+                "operation and a socket-index argument"
             )
         return self.arguments[0]
 
@@ -647,6 +700,39 @@ class InventoryItemAction:
 def decode_inventory_item_action(payload: bytes) -> InventoryItemAction:
     reader = _reader(payload, INVENTORY_ITEM_ACTION_COMMAND)
     item_id = reader.read_uint32_le()
+    if is_release225():
+        # Exact R225 InventoryCommand decoder order recovered from
+        # release225_13_64b: item id, signed operation byte, FixedArray<uint32>,
+        # then two scalar uint32 fields. Later builds use a different schema.
+        operation = reader.read_uint8()
+        argument_count = reader.read_uint32_le()
+        if (
+            reader.remaining < 64
+            or argument_count > (reader.remaining - 64) // 32
+        ):
+            raise ValueError(
+                "R225 InventoryCommand argument array exceeds payload"
+            )
+        arguments = tuple(
+            reader.read_uint32_le() for _ in range(argument_count)
+        )
+        trailing_1 = reader.read_uint32_le()
+        trailing_2 = reader.read_uint32_le()
+        if reader.remaining:
+            raise ValueError("R225 InventoryCommand has unread bits")
+        return InventoryItemAction(
+            item_id=item_id,
+            action=operation | (argument_count << 8),
+            field_08=0,
+            field_0c=arguments[0] if len(arguments) > 0 else 0,
+            field_10=arguments[1] if len(arguments) > 1 else 0,
+            field_14=arguments[2] if len(arguments) > 2 else None,
+            field_18=arguments[3] if len(arguments) > 3 else None,
+            wire_arguments=arguments,
+            trailing_1=trailing_1,
+            trailing_2=trailing_2,
+        )
+
     action = reader.read_uint32_le()
     field_08 = reader.read_uint8()
     field_0c = reader.read_uint32_le()
@@ -677,6 +763,16 @@ def encode_inventory_item_action(
     writer.write_uint8(0x8B)
     writer.write_bytes(INVENTORY_ITEM_ACTION_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(value.item_id)
+    if is_release225():
+        arguments = tuple(value.arguments)
+        writer.write_uint8(value.operation)
+        writer.write_uint32_le(len(arguments))
+        for argument in arguments:
+            writer.write_uint32_le(int(argument))
+        writer.write_uint32_le(int(value.trailing_1))
+        writer.write_uint32_le(int(value.trailing_2))
+        return writer.finish()
+
     writer.write_uint32_le(value.action)
     writer.write_uint8(value.field_08)
     writer.write_uint32_le(value.field_0c)
@@ -3513,6 +3609,10 @@ def encode_screen_message(text: str) -> tuple[bytes, int]:
     strings, followed by the inherited actor id. ClientMessageManager
     (0x1401d9978) routes type 0 to MessageWidget; types 1/2 open dialogs.
     """
+    if SERVER_TO_CLIENT_MSG_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "ServerToClientMsgCommand is unavailable for the selected client build"
+        )
     writer = BitWriter()
     writer.write_uint8(0x85)
     writer.write_bytes(SERVER_TO_CLIENT_MSG_COMMAND.to_bytes(2, "little"))

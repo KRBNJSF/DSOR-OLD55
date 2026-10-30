@@ -2265,12 +2265,42 @@ def _calculate_attack_speed(
     actor_absolute = actor_relative = 0.0
     weapon_bonus = {"smallweapon": 0.0, "largeweapon": 0.0}
     weapon_factor = {"smallweapon": 0.0, "largeweapon": 0.0}
+    equipped_weapon_category = ""
+    has_weapon_adornment = False
+    for item, definition, _program in item_groups:
+        slots = allocations.get(int(item.item_id), ())
+        category = str(definition.category).casefold()
+        if 5 in slots:
+            equipped_weapon_category = (
+                "smallweapon" if category == "smallweapon" else "largeweapon"
+            )
+        if 12 in slots and category in {"weaponmodifier", "weaponadornment"}:
+            has_weapon_adornment = True
     for instruction in instructions:
         modifier = instruction.modifier
         kind = modifier.kind.casefold()
         scopes = _scopes(modifier.arguments)
         if kind == "speed":
             if not scopes.intersection({"skills", "allplayerskills", "all"}):
+                continue
+        elif kind in {
+            "smallweaponspeed", "largeweaponspeed", "adornmentspeed",
+        }:
+            if not scopes.intersection({"skills", "allplayerskills", "all"}):
+                continue
+            if (
+                kind == "smallweaponspeed"
+                and equipped_weapon_category != "smallweapon"
+            ):
+                continue
+            if (
+                kind == "largeweaponspeed"
+                and equipped_weapon_category != "largeweapon"
+            ):
+                continue
+            if kind == "adornmentspeed" and (
+                not has_weapon_adornment or not equipped_weapon_category
+            ):
                 continue
         elif kind not in {"weaponspeedbonus", "weaponspeedfactor"}:
             continue
@@ -2284,6 +2314,18 @@ def _calculate_attack_speed(
                 actor_relative += value
             else:
                 actor_absolute += value
+        elif kind in {
+            "smallweaponspeed", "largeweaponspeed", "adornmentspeed",
+        }:
+            target = (
+                "smallweapon"
+                if kind == "smallweaponspeed"
+                else "largeweapon"
+                if kind == "largeweaponspeed"
+                else equipped_weapon_category
+            )
+            bucket = weapon_factor if relative else weapon_bonus
+            bucket[target] += value
         else:
             targets = scopes.intersection(weapon_bonus) or set(weapon_bonus)
             bucket = weapon_bonus if kind == "weaponspeedbonus" else weapon_factor

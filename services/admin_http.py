@@ -133,7 +133,16 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError, OSError):
             self.close_connection = True
         except Exception as exc:
-            print(f"[AdminCMS] request failed: {type(exc).__name__}")
+            # The browser intentionally keeps 500 responses generic, but the
+            # prior log discarded the exception message and route. That made
+            # CMS booking failures impossible to distinguish (for example,
+            # item metadata lookup versus the actual booking delivery).
+            request_path = urlsplit(self.path).path
+            print(
+                f"[AdminCMS] {self.command} {request_path} failed: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
             self._send(500, {"error": "admin request failed; check the server log"})
 
     def do_GET(self):

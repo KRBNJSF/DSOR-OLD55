@@ -177,6 +177,9 @@ class ItemInfo:
     )
     # Server-only provenance, persisted with the item but omitted from the wire.
     quest_id: str = ""
+    # Original item level before this server's R225 upgrade service raised it.
+    # Retail-derived items have no verified baseline and cannot be refunded.
+    upgrade_base_level: int = 0
 
 
 def encode_item_info(writer: BitWriter, item: ItemInfo) -> None:
@@ -468,13 +471,17 @@ def free_inventory_location(info: InventoryInfo) -> tuple[str, int] | None:
     return None
 
 
-def inventory_armament_state(info: InventoryInfo) -> int:
+def inventory_armament_state(
+    info: InventoryInfo, *, class_id: int | None = None
+) -> int:
     """Return the GamePlayer armament enum implied by hand allocations.
 
     ``NewPlayerCommand +0xfc`` is copied directly to
-    ``GamePlayer::armamentState``.  It is not the character class.  The client
-    uses 3 for a right-hand weapon, 4 for a separate right/off-hand pair, and
-    5 for one two-handed item occupying both slots.
+    ``GamePlayer::armamentState``. It is not the character class. R225's
+    ``GamePlayer::OnEquipedItem`` expects an initial state: a right-hand-only
+    or two-slot weapon starts at 0 and the client derives its resulting state
+    (3 or 5); an already paired right/off-hand loadout starts at 4. Newer
+    profiles keep the later-build 3/4/5 mapping.
     """
 
     hand_allocations = tuple(
@@ -482,6 +489,17 @@ def inventory_armament_state(info: InventoryInfo) -> int:
         for slots in info.equipment_slots.values()
         if 5 in slots or 6 in slots
     )
+    if is_release225():
+        # Class 2 (Ranger) derives its initial state from the equipped
+        # weapon/quiver records in OnEquipedItem. Other classes need 4 only
+        # when separate right- and off-hand items are both equipped.
+        if class_id is not None and int(class_id) == 2:
+            return 0
+        if any(5 in slots and 6 in slots for slots in hand_allocations):
+            return 0
+        has_right_hand = any(5 in slots for slots in hand_allocations)
+        has_left_hand = any(6 in slots for slots in hand_allocations)
+        return 4 if has_right_hand and has_left_hand else 0
     if any(5 in slots and 6 in slots for slots in hand_allocations):
         return 5
     has_right_hand = any(5 in slots for slots in hand_allocations)
@@ -491,6 +509,104 @@ def inventory_armament_state(info: InventoryInfo) -> int:
     if has_right_hand:
         return 3
     return 0
+
+
+def repair_r225_two_hand_weapon_allocations(
+    inventory: InventoryInfo,
+    static_database_path: str | None = None,
+) -> tuple[int, ...]:
+    """Normalize persisted R225 two-hand weapon allocations.
+
+    Some inventories created by earlier server builds saved a staff/bow as
+    right-hand-only even though its static ``SlotType`` occupies both hands.
+    Keep the allocation on the right-hand slot only: the R225 client derives
+    the two-hand armament state (5) from the item's static slot type, and an
+    explicit ``(5, 6)`` allocation can make the inventory rebuild invoke
+    ``OnEquipedItem`` twice for the same weapon. The second callback then
+    arrives after the client has already changed armament state to 5.
+
+    Legacy saves can also contain a two-handed weapon together with a stale
+    off-hand allocation. Keep the two-handed weapon equipped and move the
+    conflicting item into the first free normal inventory slot so the client
+    does not initialize two weapons against the same armament state.
+    """
+
+    if not is_release225():
+        return ()
+    from dso_server.paths import DEFAULT_STATIC_DB_PATH
+    from dso_server.persistence.readonly_db import connect
+
+    database_path = static_database_path or DEFAULT_STATIC_DB_PATH
+    item_by_id = {int(item.item_id): item for item in inventory.items}
+    repaired: list[int] = []
+    two_hand_candidates: list[int] = []
+    with connect(database_path) as database:
+        for item_id, allocated_slots in tuple(inventory.equipment_slots.items()):
+            slots = tuple(int(slot) for slot in allocated_slots)
+            if not set(slots).intersection({5, 6}):
+                continue
+            item = item_by_id.get(int(item_id))
+            if item is None:
+                continue
+            row = database.execute(
+                'SELECT "SlotType" FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                (str(item.template_id),),
+            ).fetchone()
+            if row is None or str(row[0] or "") != "RightHandSlot,LeftHandSlot":
+                continue
+            two_hand_candidates.append(int(item_id))
+
+    if not two_hand_candidates:
+        return ()
+
+    # Prefer the weapon already claiming both hands, then the one in the
+    # primary hand. This gives malformed legacy saves a deterministic winner.
+    def candidate_priority(candidate_id: int) -> tuple[int, int, int]:
+        slots = set(int(slot) for slot in inventory.equipment_slots[candidate_id])
+        return (
+            0 if {5, 6}.issubset(slots) else 1,
+            0 if 5 in slots else 1,
+            candidate_id,
+        )
+
+    working = copy.deepcopy(inventory)
+    for item_id in sorted(two_hand_candidates, key=candidate_priority):
+        if item_id not in working.equipment_slots:
+            # A higher-priority two-handed weapon may already have displaced
+            # this conflicting item into inventory.
+            continue
+        candidate = copy.deepcopy(working)
+        occupants = tuple(
+            int(other_id)
+            for other_id, other_slots in candidate.equipment_slots.items()
+            if int(other_id) != item_id
+            and {5, 6}.intersection(int(slot) for slot in other_slots)
+        )
+        displaced: list[tuple[int, str, int]] = []
+        for other_id in occupants:
+            location = free_inventory_location(candidate)
+            if location is None:
+                displaced = []
+                break
+            storage_name, storage_slot = location
+            candidate.equipment_slots.pop(other_id, None)
+            getattr(candidate, storage_name)[other_id] = storage_slot
+            displaced.append((other_id, storage_name, storage_slot))
+        if occupants and not displaced:
+            continue
+        candidate.equipment_slots[item_id] = (5,)
+        working = candidate
+        if (
+            tuple(inventory.equipment_slots.get(item_id, ())) != (5,)
+            or displaced
+        ):
+            repaired.append(item_id)
+
+    if repaired:
+        inventory.equipment_slots = working.equipment_slots
+        for storage_name in ("storage_58", "storage_80", "storage_a8", "storage_d0"):
+            setattr(inventory, storage_name, getattr(working, storage_name))
+    return tuple(repaired)
 
 
 def _write_u32_array(writer: BitWriter, values: Iterable[int]) -> None:
@@ -1219,8 +1335,8 @@ def repair_bootstrap_class_equipment(
 
     Early localhost saves used the visual ``CharCreation_*`` hand items from
     ``_Template_StartEquipment.CharGenItems``.  Those are character-editor
-    previews, not gameplay starter weapons; two-handed ranger/warrior previews
-    can leave the client in armament state 3. Rebuild stale bootstrap gear
+    previews, not gameplay starter weapons; on newer clients, two-handed
+    ranger/warrior previews can leave the player state inconsistent. Rebuild stale bootstrap gear
     from ``Items``-compatible templates while preserving every acquired item
     and its storage/equipment allocation. Bootstrap items are recognized by
     template after the destination server has assigned fresh item IDs.

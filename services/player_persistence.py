@@ -823,21 +823,22 @@ class PlayerPersistenceService:
                         bar_list[slot_idx] = populated
                         merged_bars[b_idx] = tuple(bar_list)
 
-        # Sanitize slot 8 (Mount only) and slot 9 (Mercenary/Pet only)
-        for b_idx in range(len(merged_bars)):
-            bar_list = list(merged_bars[b_idx])
-            s8 = bar_list[8]
-            res8 = str(s8.resource_id or "")
-            if s8.kind == 2 and ("mercenary" in res8 or "pet" in res8):
-                if bar_list[9].kind == 0xFFFFFFFF:
-                    bar_list[9] = s8
-                bar_list[8] = QuickSlotInfo(0xFFFFFFFF, None)
-            s9 = bar_list[9]
-            res9 = str(s9.resource_id or "")
-            if s9.kind in (1, 2) and "mount" in res9:
-                if bar_list[8].kind == 0xFFFFFFFF:
-                    bar_list[8] = s9
-                bar_list[9] = QuickSlotInfo(0xFFFFFFFF, None)
-            merged_bars[b_idx] = tuple(bar_list)
+        # ActionSlot code 0x0a (entry 10) selects the dedicated R225
+        # MountSlot. Preserve its value across the merge and remove mount
+        # resources accidentally stored in every other slot.
+        if is_release225():
+            for b_idx in range(len(merged_bars)):
+                bar_list = list(merged_bars[b_idx])
+                for slot_index, slot in enumerate(bar_list):
+                    if (
+                        slot_index != 10
+                        and "mount" in str(
+                            slot.resource_id or ""
+                        ).casefold()
+                    ):
+                        bar_list[slot_index] = QuickSlotInfo(
+                            0xFFFFFFFF, None
+                        )
+                merged_bars[b_idx] = tuple(bar_list)
 
         return QuickSlotsInfo(tuple(merged_bars))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -339,6 +339,10 @@ def decode_unlock_skill_talent_preselection(
 def encode_unlock_skill_talent_preselection(
     value: UnlockSkillTalentPreselection,
 ) -> tuple[bytes, int]:
+    if UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "additional Skill presets are unavailable for the selected client build"
+        )
     if not 1 <= int(value.unlocked) <= SKILL_TALENT_UNLOCKABLE_PRESELECTIONS:
         raise ValueError(
             "UnlockSkillTalentPreselection count is outside "

@@ -9,7 +9,11 @@ from dso_server.runtime.admin_commands import track_inventory_reward
 from dso_server.runtime.transport import Session
 from dso_server.services.events import EVENT_NOTIFICATION_KIND
 from dso_server.protocol.shop_protocol import OFFER_COMMAND
-from dso_server.protocol.gameplay_protocol import OCP_OFFER_REQUEST_COMMAND
+from dso_server.protocol.gameplay_protocol import (
+    OCP_OFFER_REQUEST_COMMAND,
+    LOCK_QUICKBAR_COMMAND,
+    decode_lock_quickbar,
+)
 from dso_server.protocol.command_ids import is_release225
 
 
@@ -102,6 +106,58 @@ class CommerceService:
             label_prefix='admin-npc-shop-refresh',
         )
         return True
+
+    def _handle_lock_quickbar(self, s: Session, payload: bytes) -> None:
+        """Persist and acknowledge the client's quickbar lock-bit update."""
+
+        try:
+            request = decode_lock_quickbar(payload)
+        except ValueError as exc:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] rejected LockQuickbarCommand: {exc}"
+            )
+            return
+
+        with s.flow_lock:
+            current = s.gameplay_quickbar_info
+            character = s.gameplay_character
+            if current is None or character is None:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected LockQuickbarCommand "
+                    "before player initialization"
+                )
+                return
+            index = int(request.quickbar_index)
+            amount = int(current.quickbar_amount)
+            if not 0 <= index < min(amount, 10):
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected LockQuickbarCommand "
+                    f"index={index}, unlocked_quickbars={amount}"
+                )
+                return
+            mask = 1 << index
+            locked = int(current.locked_quickbars)
+            next_locked = locked | mask if request.locked else locked & ~mask
+            updated = replace(current, locked_quickbars=next_locked)
+            s.gameplay_quickbar_info = updated
+            actor_id = int(
+                getattr(s, "gameplay_remote_actor_id", 0)
+                or CharacterService._remote_actor_id(character.character_id)
+            )
+
+        CharacterService._accept_gameplay_state_command(
+            s, LOCK_QUICKBAR_COMMAND
+        )
+        packet, packet_bits = encode_server_command_batch((
+            ServerCommand(QUICKBAR_INFO_COMMAND, updated, actor_id),
+        ))
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label="quickbar-lock-update"
+        )
+        if updated != current:
+            CharacterService._request_account_save(
+                s, "quickbar lock changed", flush=True
+            )
 
     def _handle_request_offer(self, s: Session, payload: bytes) -> None:
         request = decode_request_offer(payload)
@@ -909,6 +965,13 @@ class CommerceService:
             open_offers = s.gameplay_open_shop_offers
             buyback = list(copy.deepcopy(s.gameplay_vendor_buyback))
             character = copy.deepcopy(s.gameplay_character)
+            actor_id = int(
+                getattr(s, "gameplay_remote_actor_id", 0)
+                or (
+                    CharacterService._remote_actor_id(character.character_id)
+                    if character is not None else LOCAL_PLAYER_ACTOR_ID
+                )
+            )
 
         try:
             if not transaction.entries or any(
@@ -955,8 +1018,8 @@ class CommerceService:
                     )
                     updated_bar = replace(current, quickbar_amount=next_count)
                     packet, packet_bits = encode_server_command_batch((
-                        ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, LOCAL_PLAYER_ACTOR_ID),
-                        ServerCommand(QUICKBAR_INFO_COMMAND, updated_bar, LOCAL_PLAYER_ACTOR_ID),
+                        ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, actor_id),
+                        ServerCommand(QUICKBAR_INFO_COMMAND, updated_bar, actor_id),
                         ServerCommand(UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
                                       UpdateProgressTierSpenderChallenges(price.rc), 0),
                     ), include_terminator=True)
@@ -1024,9 +1087,9 @@ class CommerceService:
                     payment_items=(), categories=(),
                     sold_items=tuple(copy.deepcopy(item) for item, _ in buyback))
                 packet, packet_bits = encode_server_command_batch((
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
-                    ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, actor_id),
+                    ServerCommand(CURRENCY_CHANGED_COMMAND, currency, actor_id),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, actor_id),
                     ServerCommand(OFFER_COMMAND, refreshed, 0),
                 ), include_terminator=True)
                 with s.flow_lock:
@@ -1203,19 +1266,19 @@ class CommerceService:
                     ServerCommand(
                         TIMED_OFFERS_INFO_COMMAND,
                         TimedOffersInfo(0, tuple(timed_offers)),
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     )
                 )
             commands.extend((
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     delta_inventory,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ))
             if game_currency_update is not None:
@@ -1223,24 +1286,24 @@ class CommerceService:
                     ServerCommand(
                         GAME_CURRENCY_CHANGED_COMMAND,
                         game_currency_update,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     )
                 )
             commands.extend((
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     final_inventory,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     QUICKBAR_INFO_COMMAND,
                     s.gameplay_quickbar_info,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ))
             packet, packet_bits = encode_server_command_batch(

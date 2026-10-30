@@ -963,7 +963,6 @@ class Session:
         self.gameplay_world_loot_allocator = None
         self.gameplay_quickbar_info = QuickbarInfo(1, 0)
         self.gameplay_quick_slots = None
-        self.gameplay_quick_slots_init_echo_until = 0.0
         self.gameplay_membership_type = DELUXE_MEMBERSHIP
         self.gameplay_membership_expires_at = default_deluxe_expiry()
         self.gameplay_membership_active = True

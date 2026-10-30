@@ -32,6 +32,10 @@ from dso_server.protocol.player_init_protocol import (
     VariationInfo,
     VariationInfoEntry,
 )
+from dso_server.protocol.destroyable_protocol import (
+    NEW_DESTROYABLE_COMMAND,
+    NewDestroyable,
+)
 from dso_server.gameplay.map_collision_terrain import load_map_collision_terrain
 
 
@@ -928,6 +932,118 @@ def load_local_crafting_props(
 
 
 @_memoized_map_loader
+def load_local_destroyable_props(
+    static_database_path: str | Path,
+    map_id: str,
+    *,
+    active_event_flags: frozenset[str] = frozenset(),
+) -> tuple[ServerCommand, ...]:
+    """Register active authored R225 destroyable props after scene creation.
+
+    ``_Instance_DestroyableProp`` rows carry health, template and loot data;
+    the client resolves the template through ``NewDestroyableCommand`` and
+    binds its GUID to the materialized scene object. Event-gated rows are
+    emitted only when their scene EventSet is active.
+    """
+
+    path = map_database_path(static_database_path, map_id)
+    guid_overrides = active_client_instance_guid_overrides(
+        static_database_path,
+        str(map_id),
+        "_Instance_DestroyableProp",
+        ("_ID", "Id", "Transform", "EventSetRow", "HitPoints", "State"),
+    )
+    database = _open_read_only(path)
+    try:
+        if "_Instance_DestroyableProp" not in {
+            str(row[0]) for row in database.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }:
+            return ()
+        enabled_event_sets = _enabled_event_set_ids(
+            database,
+            active_local_map_event_flags(map_id, active_event_flags),
+            map_id=map_id,
+        )
+        scene_row_limit = int(database.execute(
+            "SELECT COALESCE(MAX(rowid), 0) FROM _Instance_StateObject"
+        ).fetchone()[0])
+        spawn_point_row_limit = int(database.execute(
+            "SELECT COALESCE(MAX(rowid), 0) "
+            "FROM _Instance_StateObjectSpawnPoint"
+        ).fetchone()[0])
+        rows = database.execute(
+            """
+            SELECT rowid, Guid, COALESCE(Id, _ID), Transform,
+                   COALESCE(EventSetRow, -1), COALESCE(HitPoints, 0),
+                   COALESCE(State, 'active')
+            FROM _Instance_DestroyableProp
+            ORDER BY rowid
+            """
+        )
+        prop_actor_base = local_prop_actor_base(static_database_path, map_id)
+        # Leave 64 ids after all static StateObject/spawn-point props for the
+        # small set of map-event chest replacements and other scripted props.
+        first_destroyable_slot = (
+            (prop_actor_base & 0xFFFF)
+            + scene_row_limit
+            + spawn_point_row_limit
+            + 64
+        )
+        if first_destroyable_slot + 0x10000 > 0x20000:
+            raise ValueError(
+                f"map {map_id!r} has no actor ids left for destroyable props"
+            )
+        commands = []
+        for row in rows:
+            row_id = int(row[0])
+            guid = bytes(row[1] or b"")
+            template_id = str(row[2] or "").strip()
+            event_set_row = int(row[4] if row[4] is not None else -1)
+            if (
+                not template_id
+                or len(guid) != 16
+                or str(row[6] or "active").casefold() != "active"
+                or (
+                    event_set_row >= 0
+                    and event_set_row not in enabled_event_sets
+                )
+            ):
+                continue
+            position, rotation = _transform(bytes(row[3]))
+            actor_id = 0x10000 + first_destroyable_slot + row_id - 1
+            if actor_id >= 0x20000:
+                raise ValueError(
+                    f"map {map_id!r} destroyable row {row_id} exceeds "
+                    "the client's generation-1 actor-id range"
+                )
+            hit_points = max(1, int(row[5] or 1))
+            value = NewDestroyable(
+                template_id=template_id,
+                instance_guid=guid_overrides.get(row_id, guid),
+                rotation=rotation,
+                position=position,
+                # The R225 handler copies these two words to the destroyable
+                # instance; matching initial/current HP to the authored
+                # HitPoints value keeps the scene object server-backed.
+                field_90_u32_0=hit_points,
+                field_90_u32_1=hit_points,
+                field_90_enum8=-1,
+                field_90_bool_0=False,
+                field_90_bool_1=False,
+                field_a0_enum8=0,
+                field_a4_bool=True,
+            )
+            commands.append(ServerCommand(
+                NEW_DESTROYABLE_COMMAND, value, actor_id
+            ))
+        return tuple(commands)
+    finally:
+        database.close()
+
+
+@_memoized_map_loader
 def load_local_map_exits(
     static_database_path: str | Path,
     map_id: str,
@@ -1615,6 +1731,11 @@ def load_local_map_initialization(
             npc_info = local_npc_info(definition, actor_id=actor_id)
             commands.append(ServerCommand(NEW_NPC_COMMAND, new_npc, actor_id))
             commands.append(ServerCommand(NPC_INFO_COMMAND, npc_info, actor_id))
+        commands.extend(load_local_destroyable_props(
+            static_database_path,
+            map_id,
+            active_event_flags=active_event_flags,
+        ))
 
         all_exit_definitions = load_local_map_exits(
             static_database_path,

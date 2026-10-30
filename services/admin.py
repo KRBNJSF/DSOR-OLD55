@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timezone
 
 from dso_server.paths import DEFAULT_ACCOUNT_DATABASE_PATH, DEFAULT_QUESTS_PATH
+from dso_server.protocol.command_ids import is_release225
 from dso_server.persistence.account_registry import AccountRegistry, AccountRegistryError
 from dso_server.persistence.account_state import _state_to_document
 from dso_server.gameplay.quest_content import (
@@ -140,6 +141,12 @@ class AdminService:
     def account_document(self, account):
         return {**account.to_document(), "admin": self.is_admin(account)}
 
+    @staticmethod
+    def client_features():
+        """CMS features supported by the selected client protocol build."""
+
+        return {"season_pass": not is_release225()}
+
     def login(self, username, password, address):
         # Serialize credential checks so concurrent guesses cannot bypass the limit.
         with self._lock:
@@ -165,7 +172,11 @@ class AdminService:
                        "stamp": self.repository.credential_stamp(account.account_id)}
             self._sessions[token] = session
             self.repository.audit(account.username, "admin.login", account.account_id, {"address": address})
-            return token, {"account": self.account_document(account), "csrf": session["csrf"]}
+            return token, {
+                "account": self.account_document(account),
+                "csrf": session["csrf"],
+                "features": self.client_features(),
+            }
 
     def authenticate(self, token):
         with self._lock:
@@ -1128,7 +1139,11 @@ class AdminService:
     def get(self, path, query, account, session):
         search = str(query.get("q", ""))[:100].casefold()
         if path == "/api/me":
-            return {"account": self.account_document(account), "csrf": session["csrf"]}
+            return {
+                "account": self.account_document(account),
+                "csrf": session["csrf"],
+                "features": self.client_features(),
+            }
         if path == "/api/status":
             return self.status()
         if path == "/api/accounts":
@@ -1226,10 +1241,16 @@ class AdminService:
         if path.startswith("/api/events/"):
             return self.events.detail(int(path.rsplit("/", 1)[1]))
         if path == "/api/season-pass":
+            if is_release225():
+                raise AdminError(404, "Season Pass is not supported by the selected client build")
             return self.season_pass.overview()
         if path == "/api/season-pass/rewards":
+            if is_release225():
+                raise AdminError(404, "Season Pass is not supported by the selected client build")
             return self.season_pass.rewards()
         if path == "/api/season-pass/missions":
+            if is_release225():
+                raise AdminError(404, "Season Pass is not supported by the selected client build")
             return self.season_pass.missions()
         if path == "/api/currencies":
             return {"currencies": list(CURRENCIES)}
@@ -1356,6 +1377,8 @@ class AdminService:
             except EventScheduleConflict as exc:
                 raise AdminError(409, str(exc)) from exc
         if path.startswith("/api/season-pass/"):
+            if is_release225():
+                raise AdminError(404, "Season Pass is not supported by the selected client build")
             parts = path.strip("/").split("/")
             try:
                 if parts == ["api", "season-pass", "sync"]:

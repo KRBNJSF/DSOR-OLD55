@@ -75,7 +75,7 @@ class CustomizationService:
             ):
                 return False
 
-            target = 9
+            target = QUICK_SLOT_PET_INDEX
             first_bar[target] = QuickSlotInfo(2, resource_id)
             slot_count = len(first_bar)
             for b_idx in range(len(bars)):
@@ -83,8 +83,6 @@ class CustomizationService:
                 while len(b_list) < slot_count:
                     b_list.append(QuickSlotInfo(0xFFFFFFFF, None))
                 b_list[target] = QuickSlotInfo(2, resource_id)
-                if b_list[8].kind == 2 and "mercenary" in str(b_list[8].resource_id or ""):
-                    b_list[8] = QuickSlotInfo(0xFFFFFFFF, None)
                 bars[b_idx] = tuple(b_list)
             updated = QuickSlotsInfo(tuple(bars))
             s.gameplay_quick_slots = updated
@@ -132,9 +130,8 @@ class CustomizationService:
                     )
                 return value if value.startswith("item_mercenary_") else ""
 
-            target = 9
-            has_slot8_mercenary = first_bar[8].kind == 2 and bool(mercenary_resource(first_bar[8]))
-            if not has_slot8_mercenary and first_bar[target].resource_id == resource_id:
+            target = QUICK_SLOT_PET_INDEX
+            if first_bar[target].resource_id == resource_id:
                 return False
 
             first_bar[target] = QuickSlotInfo(2, resource_id)
@@ -144,8 +141,6 @@ class CustomizationService:
                 while len(b_list) < slot_count:
                     b_list.append(QuickSlotInfo(0xFFFFFFFF, None))
                 b_list[target] = QuickSlotInfo(2, resource_id)
-                if b_list[8].kind == 2 and bool(mercenary_resource(b_list[8])):
-                    b_list[8] = QuickSlotInfo(0xFFFFFFFF, None)
                 bars[b_idx] = tuple(b_list)
             updated = QuickSlotsInfo(tuple(bars))
             s.gameplay_quick_slots = updated
@@ -807,7 +802,6 @@ class CustomizationService:
         CharacterService._achievement_feed(
             self, s, "use", (ride.definition.stickerbook_resource_id,),
         )
-
         # Retail puts both 0x004f commands in one reliable 0x85 batch: ride
         # addition first, followed by the completed-cast removal.
         transitions = mount_transition_status_effects(

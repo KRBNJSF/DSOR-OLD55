@@ -1,6 +1,6 @@
 """Shared protocol imports, configuration, and pure runtime helpers."""
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 import socket
 import struct
 import threading
@@ -383,6 +383,7 @@ from dso_server.protocol.player_init_protocol import (
     EventUpdate,
     QuickSlotInfo,
     QuickSlotsInfo,
+    QUICK_SLOT_PET_INDEX,
     QuickbarInfo,
     Notification,
     RecipeBookEntry,
@@ -523,6 +524,8 @@ from dso_server.gameplay.stickerbook_state import (
     load_cosmetic_definition,
     load_inventory_mount_definition,
     load_sticker_definition,
+    release225_quickbar_sticker_allowed,
+    release225_quickbar_slot_allowed,
     load_sticker_upgrade,
     owned_source_item_ids,
     reconcile_collector_effects,

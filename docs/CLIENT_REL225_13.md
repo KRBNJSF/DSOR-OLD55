@@ -39,6 +39,300 @@ No live login, character creation, map entry, movement, combat, inventory,
 quest, social or PvP session has been verified. Existing R261 defaults remain  
 until that validation is complete. Matching release225 assets are also needed.
 
+## R225 command-table exclusions
+
+The selected R225 command table contains 317 unique entries and no command
+with ID `0x0170` or `0x0174`. The gameplay and direct-login routers had
+hard-coded these IDs for the later Fractured Planes feature, bypassing the
+selected table. Both branches are now disabled for R225 so those messages
+cannot be interpreted as unsupported event requests by this client build.
+
+The R225 command table has no Season Pass commands. The game-side service
+already suppresses Season Pass state for this build; the administration CMS
+now also hides its page and returns 404 for its read/write API routes while
+R225 is selected. Other client builds keep the Season Pass CMS feature.
+
+The R225 table also has no `UnlockSkillTalentPreselection` request or info
+command. R261-persisted purchases are kept in storage but ignored by R225
+selection checks; a saved active preset 4..7 falls back to preset 0 for the
+R225 session. The purchase count is not overwritten, so a later R261 session
+can restore its saved layouts.
+
+The R225 `ClientPlayerManager` handler at `0x1401c9d4c` distinguishes an
+event's active state from its scheduled state: flag 0 is passed to the manager
+state setter, while flag 3 is passed to `EventSystem::SetupGameEvent` and
+`SetGameEventScheduled` (REA evidence
+`ev_c8248f899baadd7fc332860410fdcca3ad7d078a26e9779dae53453d004dc924`). The
+catalog projection now sets flag 3 for every non-expired scheduled event and
+keeps flag 0 tied to its active time window. This allows upcoming events to
+reach the client's scheduled-event UI without marking them active early.
+
+The R225 table maps `MoveCommand` to `0x005e` and
+`CraftingResultAcceptanceCommand` to `0x005d`. `MoveCommand` has a 15-byte body
+after the three-byte client header, so its complete request is 18 bytes. The
+gameplay router uses the selected `MoveCommand` ID and sends it through the
+movement decoder/worker. The older server message `unimplemented gameplay
+command 0x005e` therefore describes a runtime that was not using this routing
+version; under R225 this ID must not be handled as a crafting acknowledgement.
+Unimplemented gameplay diagnostics now include the selected table's registered
+class name(s), when the opcode is known, to make any remaining routing gaps
+actionable without decoding the raw payload first.
+
+Standalone serializers for the absent R225 commands `PlayerLogoutInfo`,
+`WantedThiefInfoResult`, `GetSelfEndlessTowerData`, and
+`UnlockSkillTalentPreselection` now reject the selected build before writing
+an opcode. Their gameplay paths are gated as well; this closes direct-codec
+paths that bypass the batch encoder's `0xffff` rejection.
+
+R225 registers `SustainedSkillCommand` (`0x004b`) and
+`SkillStopCommand` (`0x004c`). The shipped `_Template_Skill` has only three
+`SkillType='Sustained'` rows, and none is in a `player_skills` group; the only
+class skill is `dwarf_MachineGunTurretSustained`, an autonomous turret attack.
+The generic combat codec already serializes sustained server playback for
+that summon path. Client `SkillStopCommand` handling at `0x1402e1af8` finds an
+active `GameSustainedSkill` and calls `EndSkill`; its packet fields are a
+uint32 tick and uint16 skill index, then the server wrapper's actor id. This
+is a server-to-client stop notification, so it must not be routed as a player
+cast request. REA evidence for the request/response field layouts is at
+`0x140960750`/`0x1409608c4` and `0x14092a168`/`0x14092a1dc`.
+
+The remaining sustained-skill gap is the Dwarf turret's server-authoritative
+repeat-hit cadence and the exact point when its actor should receive
+`SkillStopCommand` before despawn. The existing AI attack interval and
+`SustainedSkillServerCommand` playback need to be compared against the authored
+turret loop and client handler before changing that lifecycle.
+
+`ServerToClientMsgCommand` is also absent from the R225 table and resolves to
+`0xffff`. Its dedicated screen-message encoder now rejects this build instead
+of placing that reserved ID on the wire. R225's separate `MessageCommand`
+supports native typed messages, but a generic localized string equivalent has
+not yet been established.
+
+## R225 InventoryCommand wire layout
+
+The exact client serializer at `0x14085be4c` and decoder at `0x1408567e4`
+establish the wire order as `item_id:u32`, `operation:i8`,
+`arguments:FixedArray<u32>`, `trailing_1:u32`, `trailing_2:u32`. The client
+decoder reads the operation at object offset `+0x24`, the counted array at
+`+0x28`, and the two final words at `+0x48/+0x4c`. The R225 gameplay codec now
+uses this schema and preserves the entire argument vector and both tail words;
+the later-build composite-action layout remains in its own branch.
+
+Static analysis of the command creators in this same executable found item
+upgrade at operation `0x14` with an upgrade-count argument, gem removal at
+`0x15` with the selected socket index and a second flag, and socket extension
+at `0x16`. Gem insertion continues to use operation `0x11` with the destination
+item and socket index. The R225 server action constants now match those
+operations. R225 socket extension is routed through the existing
+database-backed `unlock_gem_socket` mutation; its wire path still needs a
+live-client confirmation. Item upgrade operation `0x14` applies the static
+database's Smith/Enchanter price rows, debits Andermant as shown by the R225
+`itemupgradewindow2.bxml`, and publishes the upgraded item and currency
+snapshot. The client request carries the upgrade count but no workbench kind,
+so the server selects Enchanter only when the current NPC shop id identifies
+one, otherwise Smith. This transaction still needs a live R225 interaction
+confirmation.
+
+## R225 socket modifier categories
+
+R225's static database stores socketable gems and runes under
+`ItemCategory='EquipmentGem'`; `RuneGem` is a separate boolean marker. The
+later `EquipmentJewel`/`EquipmentRune` split therefore returned no socket
+programs for this database. The socket-effect compiler now loads
+`EquipmentGem` rows alongside later categories, so R225 socketed gems and
+runes participate in the existing event, cast, and status-effect evaluation.
+The static item-stat path already reads each socket's modifier records
+separately, so this category change does not add a second static-stat
+application. Passive socket `XPGain`, quest-experience, currency-drop and
+actor-variable programs now enter the shared server-side modifier evaluator;
+socket `DropAmount` remains on its dedicated loot path to avoid double
+application. R225's weapon-speed gem modifiers (`SmallWeaponSpeed`,
+`LargeWeaponSpeed`, and `AdornmentSpeed`) are also applied to the equipped
+weapon category by the player combat-stat calculation.
+
+R225 `QuickSlotsInfo` has 18 entries per bar. The dedicated `MountSlot` is a
+separate BottomBar widget, but its selection is carried in entry 10
+(`ActionSlot::SlotCode` `0x0a`). Pet and mercenary sticker shortcuts remain at
+their own accepted entries. Mounts (`Mount;Crafting` in the client assets) are
+retained only at entry 10 and rejected from ordinary quickbar entries. This
+index-aware rule is applied to map-entry snapshots, the post-PlayerReady
+restore, client quick-slot updates, and persistence merging. Direct inventory
+template IDs and sticker-book aliases are resolved through the static data.
+The initial NewPlayer armament value follows the R225 client's class-specific
+equip initialization path.
+
+The supplied R225 `export_win32/ui/bottombar.bxml` was decoded with the local
+Nebula BXML reader. It defines a separate `SlotButton` with id `MountSlot` and
+an inner `Mountslot_icon` using `ui/inventory_empty_mount`. The original asset
+left the widget's `SlotCategories` empty. The client later reported
+`Mount;Crafting` rejected by the BottomBar slot category mask, whose runtime
+allowed list was the regular quick-slot categories. The local cached BXML now
+sets `MountSlot.SlotCategories` to `Mount;Crafting` and adds `Mount;Crafting` to
+the seven numbered quick-slot buttons' existing category list. This covers the
+client's regular-slot refresh path while the separate mount widget is rebuilt;
+the server still accepts and persists a mount only at entry 10. The original
+asset was saved alongside it. The repeatable patch is
+`tools/patch_r225_mount_slot_categories.py`. Its output BXML was reparsed and
+all eight category attributes verified; a live client restart is still needed
+to verify the native UI accepts and retains the mount icon.
+The final initialization serializer applies the same database-backed,
+index-aware category check as the map-entry and post-PlayerReady paths, so a
+sticker alias cannot bypass the mount-only entry rule.
+
+## R225 destroyable props
+
+REA against the exact release225 executable (SHA-256
+`ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f`)
+resolved `NewDestroyableCommand` to `0x0039` and
+`DestroyablePropUpdateCommand` to `0x003a`. Their generated decoders are
+`0x140857234` and `0x140855a90`. Both carry a string, length-prefixed GUID
+blob, rotation, position, and opaque component fields; their final fields
+differ. The two range-checked enum8s accept only -1 through 3. The codecs live
+in `protocol/destroyable_protocol.py` and are registered in the generic R225
+server batch codec.
+
+R225 map data defines `_Instance_DestroyableProp` rows with authored health,
+event-set membership, and `_Template_DestroyableProp` loot configuration.
+Nine maps in the supplied static data contain 226 such instances. Map
+initialization now sends active rows after EventUpdate and event-bound
+VariationInfo, matching the client handler's requirement that the scene entity
+exist before its GUID is bound. Actor ids are allocated after NPCs, static
+StateObjects, and spawn-point props. The row's authored HitPoints value is
+sent for both opaque component health words; this field interpretation is
+derived from the handler copying those words into the created destroyable,
+not independently confirmed by a live trace.
+
+This establishes client-side spawn/registration only. Server-authoritative
+damage, death-state updates, loot rolls, and respawn have not yet been wired
+to player skill resolution.
+
+Further Ghidra inspection of the same binary resolves the state portion of
+`DestroyablePropUpdateCommand`: its enum at body offset `+0xa4` is converted to
+the `SwitchActiveState` name `inactive` (0), `active` (1), `cooldown` (2), or
+`inactive` (3). The update handler only applies this state when the target
+actor has a destroyable component; the client `DestroyablePropProperty`
+kill-message handler also switches the prop to `inactive`. Evidence:
+`ev_195ac2931acf95b47185262c3b473e823f6a766b2ba1042ea6a9dfb773774229`
+(enum-to-name mapping) and
+`ev_f859d2072cd0a4d217e86a6dd7ec13cf787fbf9ac634cd04c11f2c3d1532f047`
+(kill-message state transition). The Python codec now names these four R225
+state values. This does not establish damage units, the other update flags,
+or loot/respawn behavior; those remain open before wiring this command into
+combat resolution.
+
+## R225 live transmog collection updates
+
+`Commands::ItemCustomizationUpdateCommand` is id `0x013e`. Its exact client
+serializer writes a presence bit and, when present, a `TransmogItem` whose
+payload is a 16-bit byte length followed by the UTF-8 skin resource id. The
+actor id is appended by the server-command wrapper after this body. The client
+handler resolves that actor, inserts the transmog resource only if it is not
+already in the actor's collection, and refreshes the customization UI. REA
+evidence: `ev_98e42af9e78ce679af7b0e2bc2bea311263fa656a5a9c6956c5a01d07d572081`
+(encoder), `ev_d4418ac1957eba4d4e262799179a8ce20000e40b9355fb96af7db8cffd0dcffe`
+(decoder), `ev_60724c678053993853255b973a8cfa3172700084d19da14c4d13003927877a77`
+(handler reference), and
+`ev_8ba3621495dc7e7ffc31b4918b5f16d460bf007206eaec1d53b36ffee00a7013`
+(handler pseudocode). The R225 command codec now models this actor-scoped
+update, and newly collected equipment looks are sent to the player immediately
+after the collection state is persisted. This update path does not by itself
+prove that every acquisition source (shop, quest, crafting, and event rewards)
+triggers the collection hook; those source hooks remain part of the broader
+content audit.
+
+## R225 quickbar lock persistence
+
+The R225 command table assigns `LockQuickbarCommand` id `0x0052`; this is
+distinct from `QuickbarInfoCommand`, which is `0x0051` in this build. The exact
+client serializer carries a 32-bit zero-based quickbar index followed by one
+boolean. `UI::BottombarWidget::LockQuickbar` toggles bit `1 << index` in the
+player's `LockedQuickbars` mask and sends a `Messaging::LockQuickbar` request
+with that index and the resulting lock state. The server validates the index
+against the unlocked bar count, updates the persisted mask, and echoes the
+authoritative R225 `QuickbarInfoCommand`, so map changes and relogs retain it.
+REA evidence: `ev_5eaa00e10c97cb20b8dbdf5886bc35834cdfc1a47b1e397929643e724313d14f`
+(encoder), `ev_0d8b1df73558930c64a0c1496cff719964b2f3a941ffd443d8de0049f30e17dd`
+(decoder), and `ev_af9b4eda4d508c1768d46ccef4c33f92a4ac96738c57e7f88c542fab513e5513`
+(UI toggle and bitmask update).
+Raw Capstone disassembly of the same binary resolves the missing mapping:
+`HandleQuickSlotsInfo` at `0x14011e04c` iterates indices 0 through 17 and passes
+the current index to the BottomBar slot setter. That setter calls
+`GetSlotByCode`; when the code is `0x0a`, it also updates the dedicated
+`MountSlot` widget. Thus entry 10 is the wire path for mount selection, and the
+generic QuickSlotsInfo exchange also persists it across map changes. The
+handler additionally treats entry 10 as the mount slot when rebuilding the
+sticker shortcut UI.
+
+The `NewPlayerCommand` decoder at `0x140857638` reads the armament value at
+record offset `+0xf8` through `0x1409186ac`, which accepts enum values 0 through
+5. `ClientPlayerManager::HandleNewPlayerCommand` at `0x1401e706c` copies that
+value into `GamePlayer +0x3c0`. Ghidra pseudocode for the exact shipped
+`dro_client64.exe` function at `0x14083a638` resolves to
+`GamePlayer::OnEquipedItem` (its assertion strings include `gameplayer.cc` and
+that exact signature; REA evidence `ev_2ccaec3146be10ead39846d357c4c466518b9fc4a82cd405ecafb9de11dcba38`).
+It reads class id from `GamePlayer +0x3c4` and current
+armament state from `GamePlayer +0x3c0`. For classes 0, 1 and 3, a Weapon with
+one slot sets state 3 only when the initial state is 0; a Weapon using two
+slots sets state 5 only from initial state 0; state 4 is accepted for an
+already paired loadout. Passing 3 or 5 in NewPlayer causes the reported
+unexpected-state warning. Ranger class 2 derives its initial state from the
+weapon/quiver records. R225 now sends 0 for right-hand-only and two-slot
+allocations, and for Ranger; separate right/off-hand items send 4. A two-slot
+weapon is represented by one right-hand allocation so the client derives the
+paired hand state from its static SlotType without processing the same weapon
+twice. Newer profiles retain their 3/4/5 mapping.
+The latest client log showed an unexpected armament state while loading a
+two-handed weapon. R225 login now keeps that allocation at slot 5; if a stale
+off-hand allocation overlaps, the conflicting item is moved into the first
+free normal inventory slot before deriving `NewPlayerCommand` state. The
+client warning indicated that `(5, 6)` ran the same weapon callback after the
+client had already advanced to state 5.
+If the inventory has no free slot, the server leaves the saved loadout intact.
+
+R225's first initialization batch includes the complete equipment allocation
+map: the client calls `ClientInventoryManager::LocateItem` for every supplied
+item and asserts if an equipped item has no primary allocation. Only the mount
+shortcut at entry 10 is deferred until PlayerReady so its BottomBar widget
+exists. Equipment allocations are not replayed after readiness because doing
+so can invoke `OnEquipedItem` twice; the one-time initial equip uses armament
+state 0/4 and normalized two-hand allocations.
+
+Raw PE disassembly of `QuickSlotsInfoCommand::Decode` (`0x140858dd8`) shows it
+delegating to a counted outer array (`0x14083f73c`), whose entries are counted
+inner arrays (`0x140840244`). Each inner entry is a `QuickSlotInfo`
+(`0x140871da8`): a type enum (`-1`, `0`, `1`, or `2`) and, unless empty, a
+resource string. The widget is selected by entry index rather than by a
+separate mount field.
+
+The `HandleQuickSlotsInfoCommand` handler (`0x1401a6b00`) iterates the nested
+bar arrays, checks each bar has exactly `0x12` (18) entries, and passes every
+entry through `0x14087498c` to store it at its `(bar,index)` position. The
+storage helper `0x1408748b4` copies only the entry's type and resource string;
+the later UI rebuild maps entry 10 to `MountSlot` as described above.
+
+The reported `Slot in window %s has icon category %s not being set` diagnostic
+comes from the generic `UI::Slot` category validator at `0x14067fefc` (REA
+evidence `ev_ba601159b6723f68fe5ef791a488f861e6ae3a75cdb4187ee0e16d0c3a5d2afb`).
+That function compares the icon category bit with the receiving slot's allowed
+category mask, then logs the window name, icon category, and allowed
+categories. The message alone does not identify the action-slot index, so it
+does not prove whether the mount reached an ordinary slot or the dedicated
+MountSlot with a runtime category mask that rejects it. `RefreshQuickslots` at
+`0x14011e04c` uses the QuickSlotsInfo array index as the ActionSlot code; for
+item/sticker entries it sends the same index through
+`SetItemTemplateInActionSlot`, and code 10 maps to the MountSlot widget.
+Server-side R225 snapshot validation retains owned mounts only at index 10.
+Initialization and client updates now log the exact bar, slot, and resource
+when a mount is restored or an unsupported item is discarded, to distinguish
+server routing from a client-side MountSlot category rejection on the next
+run.
+
+The active flat client database `dlcache/export_win32/db/static.db4` and the
+server `data/db/static.db4` currently have SHA-256
+`e8c86bb3e2828eefa89e02d82f450786ef371a9bd088d6588c8a72c1ee905bcb7`. The
+original side-by-side backup retains SHA-256
+`5ea91d7d0fc6fe32491530d82077037079e1bf4e634c2ad2f1f367d8dfc2d056`.
+
 ## Validation in this workspace
 
 The three release225 command-table tests passed. The broader character/gameplay  
@@ -73,8 +367,9 @@ vectors at +0x130/+0x150, the +0x170 string vector and six words at
 +0x190..+0x1a4. The level is at +0x110. R225 QuickSlotsInfo
 XP initialization uses +0x118/+0x11c as the lower/upper XP bounds, duplicated
 at +0x124/+0x120 for the local GamePlayer state. QuickSlotsInfo output is also
-constrained to 17 slots, trimming
-a later-build 18th persisted slot in the outgoing view. ItemInfo and remaining
+serialized as 18 entries per bar by the current bootstrap codec. This supersedes
+the earlier 17-slot assumption, which conflicted with the recovered handler
+check. ItemInfo and remaining
 generated layouts  
 still require native-client verification. The broader map-unlock suite has  
 11 failures against legacy content/modern fixtures (17 passes in that run);  
@@ -91,3 +386,14 @@ then atomically replaced with the server DB. Both SHA-256 hashes are now
 The client must be restarted to observe this change. The tool  
 `tools/sync_legacy_client_database.py` performs this operation with a backup,  
 source integrity/attribute checks and hash verification.
+
+## MountSlot action-slot identity
+
+Further local disassembly of the R225 client identifies BottomBar's dedicated
+`MountSlot` as `Game::ActionSlot::SlotCode` `0x0a`. The selector at
+`0x140344098` returns the widget stored at `BottombarWidget + 0x158` for code
+`0x0a`; the reverse lookup at `0x1403441cc` maps that widget pointer back to
+`0x0a`. `HandleQuickSlotsInfo` iterates each bar's 18 entries and passes their
+zero-based indices as action-slot codes; entry 10 therefore selects the
+MountSlot widget. The server now preserves an owned mount at this entry while
+rejecting it from all ordinary quickbar slots.

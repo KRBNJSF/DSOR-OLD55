@@ -18,11 +18,115 @@ from dso_server.protocol.gameplay_protocol import (
     ENCOUNTER_COMMAND,
     NPC_REQUEST_COMMAND,
 )
+from dso_server.protocol.glyph_removal_protocol import (
+    GLYPH_REMOVAL_COMMAND,
+    decode_glyph_removal_request,
+)
+from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
 from dso_server.gameplay.crafting_outputs import resolve_crafting_outputs
+from dso_server.gameplay.stickerbook_state import (
+    release225_mount_quickbar_resources,
+)
 from dso_server.services.recipe_progression import validate_crafting_recipe_access
 
 
 class InventoryInteractionService:
+    def _handle_glyph_removal(self, s: Session, payload: bytes) -> None:
+        request = decode_glyph_removal_request(payload)
+        CharacterService._accept_gameplay_state_command(
+            s, GLYPH_REMOVAL_COMMAND
+        )
+        with s.gameplay_inventory_action_lock:
+            with s.flow_lock:
+                inventory = s.gameplay_inventory
+                currency = s.gameplay_currency_state
+                next_item_id = s.gameplay_next_item_id
+                if s.gameplay_exit_transition_started:
+                    return
+            try:
+                if inventory is None or currency is None:
+                    raise ValueError("player inventory is not initialized")
+                builder = InventoryMutationBuilder(inventory, next_item_id)
+                total_cost = 0
+                total_refund = 0
+                changed_ids = []
+                for item_id in request.item_ids:
+                    item = builder.item(item_id)
+                    if int(item_id) in builder.inventory.equipment_slots:
+                        raise ValueError(
+                            "equipped items cannot have glyphs removed"
+                        )
+                    baseline = int(getattr(item, "upgrade_base_level", 0))
+                    current = int(item.item_level)
+                    if baseline <= 0 or current <= baseline:
+                        raise ValueError(
+                            f"item {item_id} has no refundable server-tracked upgrade"
+                        )
+                    difference = current - baseline
+                    total_cost += baseline + difference // 200
+                    total_refund += difference
+                    item.item_level = baseline
+                    item.upgrade_base_level = 0
+                    builder.changed_items.append(copy.deepcopy(item))
+                    changed_ids.append(int(item_id))
+                if int(currency.gold) < total_cost:
+                    raise ValueError(
+                        f"glyph removal requires {total_cost} gold; "
+                        f"balance is {currency.gold}"
+                    )
+                mutation = builder.finish()
+                changed_items = tuple(
+                    copy.deepcopy(item) for item in builder.changed_items
+                )
+                updated_currency = replace(
+                    currency,
+                    amount=int(currency.gold) - total_cost,
+                    delta=int(currency.glyph_of_power) + total_refund,
+                    notify=True,
+                )
+                commands = [ServerCommand(
+                    INVENTORY_INFO_COMMAND, mutation.delta,
+                    LOCAL_PLAYER_ACTOR_ID,
+                )]
+                commands.extend(
+                    ServerCommand(
+                        ITEM_INFO_COMMAND, item, LOCAL_PLAYER_ACTOR_ID
+                    )
+                    for item in changed_items
+                )
+                commands.extend((
+                    ServerCommand(
+                        CURRENCY_CHANGED_COMMAND, updated_currency,
+                        LOCAL_PLAYER_ACTOR_ID,
+                    ),
+                    ServerCommand(
+                        INVENTORY_INFO_COMMAND, mutation.final,
+                        LOCAL_PLAYER_ACTOR_ID,
+                    ),
+                ))
+                packet, packet_bits = encode_server_command_batch(
+                    tuple(commands), include_terminator=True
+                )
+            except (OSError, ValueError) as exc:
+                print(f"[{GAMEPLAY_SERVICE_NAME}] rejected glyph removal: {exc}")
+                return
+            with s.flow_lock:
+                s.gameplay_inventory = mutation.inventory
+                s.gameplay_currency_state = updated_currency
+                s.gameplay_next_item_id = mutation.next_item_id
+            CharacterService._send_world_loot_state_batch(
+                s, packet, packet_bits, label="glyphs-removed"
+            )
+            CharacterService._refresh_player_combat_vitals(s)
+            CharacterService._request_account_save(
+                s, "glyph removal", flush=True
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] removed glyph upgrades from "
+                f"items {changed_ids}; reset {total_refund} levels, "
+                f"charged {total_cost} gold"
+            )
+
     def _handle_salvage(self, s: Session, payload: bytes) -> None:
         request = decode_salvage_request(payload)
         CharacterService._accept_gameplay_state_command(s, SALVAGE_COMMAND)
@@ -149,8 +253,42 @@ class InventoryInteractionService:
                 )
             slots.append(QuickSlotInfo(kind, resource_id))
 
-        new_slots = tuple(slots)
-        preserved_mount = False
+        # ActionSlot 0x0a (QuickSlotsInfo entry 10) is the dedicated MountSlot.
+        # Validate each resource together with its entry index so that the
+        # selected mount is retained there and rejected from ordinary slots.
+        if is_release225():
+            with s.flow_lock:
+                owned_stickerbook_ids = tuple(
+                    s.gameplay_stickerbook_entries
+                )
+            owned_mount_ids = set(release225_mount_quickbar_resources(
+                self.static_database_path, owned_stickerbook_ids
+            ))
+
+            def slot_allowed(index, slot):
+                if not release225_quickbar_slot_allowed(
+                    self.static_database_path, slot, slot_index=index
+                ):
+                    return False
+                if index == 10 and slot.kind != 0xFFFFFFFF:
+                    return str(slot.resource_id or "") in owned_mount_ids
+                return True
+
+            discarded_unsupported = tuple(
+                (index, str(slot.resource_id or ""))
+                for index, slot in enumerate(slots)
+                if slot.kind != 0xFFFFFFFF
+                and not slot_allowed(index, slot)
+            )
+        else:
+            slot_allowed = lambda index, slot: True
+            discarded_unsupported = ()
+        new_slots = tuple(
+            QuickSlotInfo(0xFFFFFFFF, None)
+            if not slot_allowed(index, slot)
+            else slot
+            for index, slot in enumerate(slots)
+        )
         with s.flow_lock:
             current = s.gameplay_quick_slots
             bars = (
@@ -158,29 +296,30 @@ class InventoryInteractionService:
                 if isinstance(current, QuickSlotsInfo)
                 else []
             )
-            # The client sends an initial full QuickSlots snapshot while
-            # rebuilding the map UI. That snapshot can still contain an empty
-            # O/mount slot even though the authoritative initialization sent
-            # the saved mount shortcut. Do not let that startup echo erase it.
+            # The client emits an initial empty slot snapshot while rebuilding
+            # the BottomBar after a map handoff. Preserve the authoritative
+            # MountSlot entry during that short echo window; subsequent user
+            # edits can clear it normally.
             if (
-                time.monotonic()
+                is_release225()
+                and time.monotonic()
                 < float(getattr(
                     s, "gameplay_quick_slots_init_echo_until", 0.0
                 ))
-                and new_slots[8].kind == 0xFFFFFFFF
+                and len(new_slots) > 10
+                and new_slots[10].kind == 0xFFFFFFFF
             ):
                 saved_mount = next((
-                    bar[8]
+                    bar[10]
                     for bar in bars
-                    if len(bar) > 8
-                    and bar[8].kind != 0xFFFFFFFF
-                    and "mount" in str(bar[8].resource_id or "").casefold()
+                    if len(bar) > 10
+                    and bar[10].kind == 2
+                    and str(bar[10].resource_id or "") in owned_mount_ids
                 ), None)
                 if saved_mount is not None:
-                    updated_slots = list(new_slots)
-                    updated_slots[8] = saved_mount
-                    new_slots = tuple(updated_slots)
-                    preserved_mount = True
+                    mutable_slots = list(new_slots)
+                    mutable_slots[10] = saved_mount
+                    new_slots = tuple(mutable_slots)
             slot_count = len(new_slots)
             empty_bar = tuple(
                 new_slots[i] if i >= 8 else QuickSlotInfo(0xFFFFFFFF, None)
@@ -215,8 +354,15 @@ class InventoryInteractionService:
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] saved {slot_count} quick slots for "
             f"bar {bar_index}"
-            + (" (preserved mount during map initialization)"
-               if preserved_mount else "")
+            + (
+                " (discarded unsupported entries: "
+                + ", ".join(
+                    f"{index}={resource_id}"
+                    for index, resource_id in discarded_unsupported
+                )
+                + ")"
+                if discarded_unsupported else ""
+            )
         )
 
     def _handle_prop_request(self, s: Session, payload: bytes) -> None:

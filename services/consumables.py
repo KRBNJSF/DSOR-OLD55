@@ -11,7 +11,7 @@ from dso_server.protocol.player_init_protocol import XP_CHANGED_COMMAND, XPChang
 
 from dso_server.gameplay.status_modifier_runtime import (
     active_xp_gain_multiplier,
-    snapshot_active_status_entries,
+    snapshot_player_modifier_sources,
 )
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -289,13 +289,7 @@ class ConsumableService:
                 max(1, int(entry.field_18) + 1),
                 max(1, int(definition.max_stack_size)),
             )
-            active_status_effects = snapshot_active_status_entries(
-                s.gameplay_persistent_status_effects,
-                s.gameplay_timed_status_effect_expiries,
-                s.gameplay_runtime_status_effects,
-                s.gameplay_item_set_effects,
-                s.gameplay_socket_effects,
-            )
+            active_status_effects = snapshot_player_modifier_sources(s)
         delta = CharacterService._consumable_modifier_delta(
             definition.tick_modifiers,
             'currxp',

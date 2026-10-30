@@ -266,6 +266,10 @@ def decode_ranking_request(payload: bytes, bit_length: int | None = None) -> Ran
 
 
 def _response_writer(command: int) -> BitWriter:
+    if int(command) == UNAVAILABLE_COMMAND_ID:
+        raise ValueError(
+            "ranking response is unavailable for the selected client build"
+        )
     writer = BitWriter()
     writer.write_uint8(0x84)
     writer.write_bytes(command.to_bytes(2, "little"))

@@ -11,6 +11,7 @@ from dso_server.runtime.context import *
 from dso_server.runtime import hotspot_sampler, latency_stats
 from dso_server.protocol.trade_protocol import TRADE_CLIENT_COMMANDS
 from dso_server.protocol.food_recycling_protocol import SALVAGE_COOK_ITEM_COMMAND
+from dso_server.protocol.glyph_removal_protocol import GLYPH_REMOVAL_COMMAND
 from dso_server.protocol.prop_protocol import (
     PROP_INTERACTION_COMMAND,
     QUEST_TRIGGER_SIGNAL_COMMAND,
@@ -25,7 +26,12 @@ from dso_server.protocol.quest_protocol import (
     DEFEND_COMMAND,
 )
 from dso_server.runtime.transport import Session
-from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id, is_release225
+from dso_server.protocol.command_ids import (
+    UNAVAILABLE_COMMAND_ID,
+    command_id,
+    command_names,
+    is_release225,
+)
 from dso_server.protocol.daily_challenge_protocol import DAILY_CHALLENGE_SELECTION_COMMAND
 from dso_server.protocol.item_customization_protocol import APPLY_ITEM_CUSTOMIZATION_COMMAND
 from dso_server.protocol.ranking_protocol import RANKING_REQUEST_COMMANDS
@@ -61,6 +67,7 @@ from dso_server.protocol.gameplay_protocol import (
     MOVE_COMMAND,
     NPC_REQUEST_COMMAND,
     QUICK_SLOTS_COMMAND,
+    LOCK_QUICKBAR_COMMAND,
     STILL_ALIVE_COMMAND,
     decode_client_log_event, decode_logout,
 )
@@ -650,6 +657,8 @@ class DispatchService:
                 self._handle_activity_signin(s, payload)
             elif command_id == TRANSACTION_COMMAND:
                 self._handle_transaction(s, payload)
+            elif is_release225() and command_id == GLYPH_REMOVAL_COMMAND:
+                self._handle_glyph_removal(s, payload)
             elif command_id == SALVAGE_COMMAND:
                 self._handle_salvage(s, payload)
             elif command_id == SALVAGE_COOK_ITEM_COMMAND:
@@ -679,6 +688,8 @@ class DispatchService:
                 self._handle_use_stickerbook_item(s, payload)
             elif command_id == QUICK_SLOTS_COMMAND:
                 self._handle_quick_slots(s, payload)
+            elif command_id == LOCK_QUICKBAR_COMMAND:
+                self._handle_lock_quickbar(s, payload)
             elif command_id == ADD_STICKER_BOOK_FROM_INVENTORY_COMMAND:
                 self._handle_add_stickerbook_from_inventory(s, payload)
             elif command_id == SET_STICKER_BOOK_FAVORITE_COMMAND:
@@ -691,7 +702,10 @@ class DispatchService:
                 self._handle_select_talent_preselection(s, payload)
             elif command_id == DESELECT_TALENT_COMMAND:
                 self._handle_deselect_talent(s, payload)
-            elif command_id == UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND:
+            elif (
+                not is_release225()
+                and command_id == UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND
+            ):
                 self._handle_unlock_skill_talent_preselection(s, payload)
             elif command_id == RESET_TALENT_PRESELECTION_COMMAND:
                 self._handle_reset_talent_preselection(s, payload)
@@ -740,10 +754,10 @@ class DispatchService:
                 self._handle_quest_monster_indication_request(s, payload)
             elif command_id == QUEST_TRIGGER_INDICATION_REQUEST_COMMAND:
                 self._handle_quest_trigger_indication_request(s, payload)
-            elif command_id == 0x0170:
+            elif not is_release225() and command_id == 0x0170:
                 self._accept_gameplay_state_command(s, command_id)
                 self._send_fractured_planes_effect_choices(s)
-            elif command_id == 0x0174:
+            elif not is_release225() and command_id == 0x0174:
                 self._handle_fractured_planes_first_clear_acceptance(
                     s, payload
                 )
@@ -759,9 +773,15 @@ class DispatchService:
             }:
                 self._handle_simple_gameplay_command(s, payload, command_id)
             else:
+                registered_names = command_names(command_id)
+                command_label = (
+                    ", ".join(registered_names)
+                    if registered_names else "unmapped"
+                )
                 print(
                     f"[{GAMEPLAY_SERVICE_NAME}] ERROR: unimplemented gameplay "
-                    f"command 0x{command_id:04x}; retained raw payload="
+                    f"command 0x{command_id:04x} ({command_label}); "
+                    f"retained raw payload="
                     f"{payload.hex()}"
                 )
             return

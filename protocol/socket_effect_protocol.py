@@ -22,12 +22,20 @@ from dso_server.protocol.gameplay_protocol import StatusEffect, StatusEffectEntr
 
 SERVER_TICKS_PER_SECOND = 25
 PERMANENT_SOCKET_EFFECT_SECONDS = 36_000.0
-SOCKET_ITEM_CATEGORIES = frozenset({"equipmentjewel", "equipmentrune"})
+SOCKET_ITEM_CATEGORIES = frozenset({
+    # R225 stores both socketable stat gems and runes under EquipmentGem; the
+    # RuneGem boolean distinguishes the latter. R261 split these into
+    # EquipmentJewel and EquipmentRune categories.
+    "equipmentgem",
+    "equipmentjewel",
+    "equipmentrune",
+})
 IMMEDIATE_TRIGGERS = frozenset({"", "immediate", "immediatemanaged"})
 DISABLED_TRIGGERS = frozenset({"disabled", "never"})
 SUPPORTED_MODIFIER_KINDS = frozenset({
     "actorstatuseffect",
     "actorvariable",
+    "adornmentspeed",
     "block",
     "cooldown",
     "critical",
@@ -49,6 +57,8 @@ SUPPORTED_MODIFIER_KINDS = frozenset({
     "offhandcritical",
     "resistance",
     "resourcecost",
+    "smallweaponspeed",
+    "largeweaponspeed",
     "skillstatuseffect",
     "smallweaponblock",
     "smallweaponcritical",
@@ -56,11 +66,13 @@ SUPPORTED_MODIFIER_KINDS = frozenset({
     "statuseffectgroupduration",
     "talentlevelbonus",
     "weapondamagefactor",
+    "xpgain",
 })
 SUPPORTED_STATUS_RUNTIME_KINDS = frozenset({
     "actorfeature",
     "actorstatuseffect",
     "cooldown",
+    "critical",
     "criticalvalue",
     "currhealthpoints",
     "currhealthpointsdmg",
@@ -762,7 +774,8 @@ class SocketEffectDatabase:
                 SELECT Id, ItemCategory, BaseModifier, UniqueModifier
                 FROM _Template_Item
                 WHERE lower(ItemCategory) IN (
-                    'equipmentjewel', 'equipmentrune', 'equipmentancient'
+                    'equipmentgem', 'equipmentjewel', 'equipmentrune',
+                    'equipmentancient'
                 )
                 ORDER BY rowid
                 """

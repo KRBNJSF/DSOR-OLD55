@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,8 +35,8 @@ GEM_REMOVAL_RESPONSE_COMMAND = command_id(
 )
 
 
-UNLOCK_GEM_SOCKET_ACTION = 0x0015
-REMOVE_GEM_ACTION = 0x0114
+UNLOCK_GEM_SOCKET_ACTION = 0x0016 if is_release225() else 0x0015
+REMOVE_GEM_ACTION = 0x0215 if is_release225() else 0x0114
 INSERT_GEM_ACTION = 0x0211
 ITEM_INFO_COMMAND = command_id("Commands::ItemUpdateCommand", 0x0030)
 EQUIPMENT_GEM_CATEGORY = "EquipmentGem"

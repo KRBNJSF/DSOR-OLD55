@@ -7,6 +7,7 @@ import { npcShopsPage, npcShopPage } from "./admin_shops.js";
 import { seasonPassPage } from "./admin_season_pass.js";
 
 let generation = 0;
+let clientFeatures = {season_pass: true};
 const THEME_STORAGE_KEY = "dso-admin-theme";
 function applyTheme(theme) {
   const selected = theme === "light" ? "light" : "dark";
@@ -35,9 +36,16 @@ function signedOut() {
 }
 function signedIn(data) {
   setSession(data.csrf);
+  clientFeatures = {...clientFeatures, ...(data.features || {})};
+  const seasonPassLink = document.querySelector('.sidebar nav a[href="#season-pass"]');
+  if (seasonPassLink) seasonPassLink.hidden = !clientFeatures.season_pass;
   $("#identity").textContent = data.account.username;
   $("#login-view").hidden = true;
   $("#app").hidden = false;
+  if (!clientFeatures.season_pass && routeInfo().parts[0] === "season-pass") {
+    window.location.hash = "#status";
+    return;
+  }
   render();
 }
 async function render() {
@@ -54,6 +62,10 @@ async function render() {
   try {
     let result;
     const [name, id] = route.parts;
+    if (name === "season-pass" && !clientFeatures.season_pass) {
+      window.location.hash = "#status";
+      return;
+    }
     if (name === "npc-shops") result = id ? await npcShopPage(route) : await npcShopsPage(route);
     else if (name === "events") result = id === "new" ? await newEventPage(route) : id ? await eventPage(route) : await eventsPage(route);
     else if (name === "season-pass") result = await seasonPassPage(route);

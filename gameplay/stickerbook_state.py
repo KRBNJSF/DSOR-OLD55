@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import copy
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -37,17 +38,22 @@ class StickerDefinition:
 
     @property
     def kind(self) -> str:
+        categories = {
+            category.strip().casefold()
+            for category in str(self.item_category or "").split(";")
+            if category.strip()
+        }
         if self.stickerbook_category_id == 2:
             return "emote"
         if self.stickerbook_category_id == 6:
             return "decoration"
-        if self.mount is not None or self.item_category == "Mount":
+        if self.mount is not None or "mount" in categories:
             return "mount"
-        if self.item_category == "Pet":
+        if "pet" in categories:
             return "pet"
-        if self.item_category in {"Switchable", "Costume", "TempCostume"}:
+        if categories & {"switchable", "costume", "tempcostume"}:
             return "costume"
-        return self.item_category.casefold()
+        return str(self.item_category or "").casefold()
 
 
 @dataclass(frozen=True)
@@ -124,7 +130,12 @@ def _mount_definition_from_item(
 ) -> MountDefinition | None:
     """Resolve an item's cast effect into the paired persistent ride effect."""
 
-    if str(item["ItemCategory"] or "") != "Mount":
+    categories = {
+        category.strip().casefold()
+        for category in str(item["ItemCategory"] or "").split(";")
+        if category.strip()
+    }
+    if "mount" not in categories:
         return None
     cast_resource = str(item["StatusEffectId"] or "")
     if not cast_resource:
@@ -337,7 +348,12 @@ def _load_sticker_definition_cached(
         )
 
         mount = None
-        if str(item["ItemCategory"]) == "Mount":
+        item_categories = {
+            category.strip().casefold()
+            for category in str(item["ItemCategory"] or "").split(";")
+            if category.strip()
+        }
+        if "mount" in item_categories:
             ride_resource = (
                 "ride_" + status_resource.removeprefix("cast_")
                 if status_resource.startswith("cast_")
@@ -530,6 +546,138 @@ def load_cosmetic_definition(
         _load_sticker_definition_cached(path, identifier)
         or _load_item_cosmetic_definition_cached(path, identifier)
     )
+
+
+def release225_quickbar_sticker_allowed(
+    static_database_path: str | Path,
+    resource_id: str,
+) -> bool:
+    """Whether an R225 Bottombar quick slot accepts this sticker icon.
+
+    R225's ordinary sticker quick slots accept pets and Shadow Souls. Mounts
+    use QuickSlotsInfo entry 10, which the BottomBar maps to its dedicated
+    MountSlot widget.
+    """
+
+    definition = load_sticker_definition(
+        static_database_path, str(resource_id)
+    )
+    if definition is None:
+        return False
+    return definition.kind.casefold() in {"pet", "mercenary"}
+
+
+def release225_mount_quickbar_resources(
+    static_database_path: str | Path,
+    owned_resources: Iterable[str],
+) -> tuple[str, ...]:
+    """Return owned mount and item aliases valid for R225 ActionSlot 0x0a."""
+
+    resources: set[str] = set()
+    for resource_id in owned_resources:
+        definition = load_sticker_definition(
+            static_database_path, str(resource_id)
+        )
+        if definition is None or definition.kind.casefold() != "mount":
+            continue
+        resources.add(str(resource_id))
+        resources.update(str(value) for value in definition.source_item_ids)
+        resources.update(str(value) for value in definition.aliases)
+    return tuple(sorted(resources))
+
+
+@lru_cache(maxsize=4096)
+def _load_quickbar_item_category_cached(
+    static_database_path: Path,
+    resource_id: str,
+) -> str:
+    with _open_read_only(static_database_path) as database:
+        row = database.execute(
+            "SELECT ItemCategory FROM _Template_Item WHERE Id=? LIMIT 1",
+            (resource_id,),
+        ).fetchone()
+        if row is not None:
+            return str(row["ItemCategory"] or "")
+
+        # QuickSlots can store either the underlying item id or the
+        # StickerbookEntry id. Resolve the latter through its Items aliases so
+        # compound categories such as "Mount;Crafting" cannot bypass the
+        # R225 MountSlot check merely because the shortcut uses an sb_* id.
+        sticker = database.execute(
+            "SELECT Items FROM _Template_StickerbookItem "
+            "WHERE Id=? LIMIT 1",
+            (resource_id,),
+        ).fetchone()
+        for item_id in _split(sticker["Items"] if sticker is not None else ""):
+            item = database.execute(
+                "SELECT ItemCategory FROM _Template_Item "
+                "WHERE Id=? LIMIT 1",
+                (item_id,),
+            ).fetchone()
+            if item is not None and item["ItemCategory"]:
+                return str(item["ItemCategory"])
+    return ""
+
+
+def release225_quickbar_slot_allowed(
+    static_database_path: str | Path,
+    slot: object,
+    *,
+    slot_index: int | None = None,
+) -> bool:
+    """Validate a R225 quickbar resource against its ActionSlot index.
+
+    ActionSlot code 0x0a selects BottomBar's dedicated MountSlot. It is still
+    represented by entry 10 in QuickSlotsInfo; every other entry is a normal
+    quickbar slot. A mount must be retained at index 10 and rejected elsewhere.
+    """
+
+    resource_id = str(getattr(slot, "resource_id", None) or "")
+    normalized_resource_id = resource_id.casefold()
+    kind = int(getattr(slot, "kind", 0xFFFFFFFF))
+    if not resource_id or kind == 0xFFFFFFFF:
+        return True
+    definition = load_sticker_definition(static_database_path, resource_id)
+    item_categories = {
+        part.strip().casefold()
+        for part in _load_quickbar_item_category_cached(
+            Path(static_database_path), resource_id
+        ).split(";")
+    }
+    definition_categories = {
+        part.strip().casefold()
+        for part in str(
+            getattr(definition, "item_category", "") or ""
+        ).split(";")
+        if part.strip()
+    }
+    # Check the actual database categories even when the resource also
+    # resolves to a sticker definition. Compound ``Mount;Crafting`` entries
+    # are valid only in the dedicated entry 10; elsewhere the client routes
+    # their icon into a generic slot and rejects it.
+    is_mount_resource = (
+        "mount" in item_categories
+        or "mount" in definition_categories
+        or getattr(definition, "mount", None) is not None
+        or "mount" in normalized_resource_id
+    )
+    is_crafting_resource = (
+        "crafting" in item_categories
+        or "crafting" in definition_categories
+    )
+    if is_mount_resource:
+        return slot_index == 10 and kind == 2
+    if is_crafting_resource:
+        return False
+    if slot_index == 10:
+        return False
+    if definition is not None:
+        return kind == 2 and definition.kind.casefold() in {"pet", "mercenary"}
+    # Inventory quick slots can carry the item's template id directly rather
+    # than its sticker-book id. Those mounts have no sticker definition in
+    # some legacy databases, but are still rejected by Bottombar's category
+    # check when routed through a regular quickbar slot.
+    return kind != 2
 
 
 def owned_source_item_ids(

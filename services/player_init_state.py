@@ -29,6 +29,7 @@ from dso_server.protocol.inventory_codec import (
     BOOTSTRAP_SECOND_RUNE_ID,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
+    repair_r225_two_hand_weapon_allocations,
 )
 from dso_server.gameplay.map_unlocks import (
     restored_map_unlocks, saved_quest_map_unlocks, unlocked_travel_map_ids,
@@ -549,6 +550,15 @@ class PlayerInitializationStateService:
         inventory, relocated_essences = repair_ammunition_slot_allocations(
             inventory
         )
+        repaired_two_hand_weapons = repair_r225_two_hand_weapon_allocations(
+            inventory, self.static_database_path
+        )
+        if repaired_two_hand_weapons:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] restored R225 two-hand slot "
+                f"allocations for items {repaired_two_hand_weapons} on "
+                f"character {character.character_id}"
+            )
         if relocated_essences:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] moved {len(relocated_essences)} "
@@ -759,6 +769,9 @@ class PlayerInitializationStateService:
             pvp_kills_group_today = 0
             pvp_kills_battle_today = 0
 
+        armament_state = inventory_armament_state(
+            state.inventory, class_id=character.class_id
+        )
         new_player_packet, new_player_bits = encode_new_player(
             character,
             state.template_row_index,
@@ -793,7 +806,7 @@ class PlayerInitializationStateService:
             honor_points=honor_points,
             title_type=title_type,
             achievement_title=achievement_title,
-            armament_state=inventory_armament_state(state.inventory),
+            armament_state=armament_state,
             pvp_kills_total=pvp_kills_total,
             pvp_kills_today=pvp_kills_today,
             pvp_kills_alone_total=pvp_kills_alone_total,
@@ -870,6 +883,11 @@ class PlayerInitializationStateService:
         active_skill_preselection = int(
             talent_categories[0].preselection
         )
+        # R225 has no UnlockSkillTalentPreselection request/response. Keep
+        # saved paid layouts intact for a later R261 session, but never make
+        # one of those later-build-only slots the active R225 layout.
+        if is_release225() and active_skill_preselection >= 4:
+            active_skill_preselection = 0
         active_skill_selections = tuple(
             skill_talent_presets.setdefault(
                 active_skill_preselection,

@@ -147,7 +147,8 @@ from dso_server.protocol.commerce_protocol import load_purchase_item_definition
 from dso_server.services.base import CharacterService
 from dso_server.services.player_progression import load_player_progression_catalog
 from dso_server.gameplay.status_modifier_runtime import (
-    evaluate_active_status_modifiers, load_status_modifier_catalog, snapshot_active_status_entries,
+    evaluate_active_status_modifiers,
+    load_status_modifier_catalog,
     snapshot_player_modifier_sources,
 )
 from dso_server.services.map_events import (
@@ -2817,9 +2818,7 @@ class QuestService:
             points = tuple(s.gameplay_talent_category_points)
             current = max(int(getattr(character, "progression_u32", 0)),
                           int(points[0]) if len(points) == 4 else 0)
-            effects = snapshot_active_status_entries(
-                s.gameplay_persistent_status_effects, s.gameplay_timed_status_effect_expiries,
-                s.gameplay_runtime_status_effects, s.gameplay_item_set_effects, s.gameplay_socket_effects)
+            effects = snapshot_player_modifier_sources(s)
         amounts = evaluate_active_status_modifiers(
             load_status_modifier_catalog(self.static_database_path), effects).quest_experience
         multiplier = max(0.0, 1.0 + amounts.relative + amounts.absolute)

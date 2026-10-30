@@ -336,10 +336,15 @@ class EventCatalog:
             state = event.state_at(moment)
             if state == "expired":
                 continue
+            is_active = state == "active"
             entries.append(EventUpdateEntry(
                 event_id=event.event_id,
                 event_name=event.template.resource_id,
-                flags=(state == "active", event.template.map_local, False, False),
+                # R225's EventUpdate handler uses flag 0 for the active state
+                # and flag 3 for scheduled/visible state. Keep upcoming
+                # entries scheduled so the client can display their timer;
+                # it applies the active state separately from the schedule.
+                flags=(is_active, event.template.map_local, False, True),
                 starts_at=_wire_time(event.starts_at),
                 ends_at=_wire_time(event.ends_at),
                 tags=event.tags,

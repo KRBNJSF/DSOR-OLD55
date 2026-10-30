@@ -21,6 +21,7 @@ from dso_server.protocol.player_init_protocol import (
     ACTORS_ENTER_VICINITY_COMMAND,
     NEW_NPC_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
+    QuickSlotInfo,
     QuickSlotsInfo,
     SeasonPassRewardsInfoResult,
     TIMED_CHALLENGES_INFO_COMMAND,
@@ -33,6 +34,9 @@ from dso_server.protocol.gameplay_protocol import (
 )
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
 from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
+from dso_server.gameplay.stickerbook_state import (
+    release225_mount_quickbar_resources,
+)
 
 
 @dataclass
@@ -590,6 +594,56 @@ class PlayerInitializationWorldService:
             quick_slots_info = copy.deepcopy(persisted_state.quick_slots)
         else:
             quick_slots_info = None
+        if is_release225() and isinstance(quick_slots_info, QuickSlotsInfo):
+            # The post-PlayerReady restore below resends this same snapshot.
+            # Sanitize by ActionSlot index: entry 10 is the dedicated R225
+            # MountSlot, while a mount in any other entry is invalid.
+            empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
+            sanitized_bars = []
+            discarded_unsupported_icons = []
+            accepted_mounts = []
+            for bar_index, quickbar in enumerate(quick_slots_info.quickbars):
+                slots = list(quickbar)
+                for index, slot in enumerate(slots):
+                    if not release225_quickbar_slot_allowed(
+                        self.static_database_path, slot, slot_index=index
+                    ):
+                        if slot.kind != 0xFFFFFFFF:
+                            discarded_unsupported_icons.append(
+                                (bar_index, index, str(slot.resource_id or ""))
+                            )
+                        slots[index] = empty_slot
+                    elif (
+                        index == 10
+                        and slot.kind == 2
+                        and slot.resource_id
+                    ):
+                        accepted_mounts.append(
+                            (bar_index, str(slot.resource_id))
+                        )
+                sanitized_bars.append(tuple(slots))
+            quick_slots_info = QuickSlotsInfo(tuple(sanitized_bars))
+            with s.flow_lock:
+                s.gameplay_quick_slots = quick_slots_info
+            if discarded_unsupported_icons:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] removed unsupported R225 "
+                    "quickbar entries at "
+                    + ", ".join(
+                        f"bar {bar}:slot {slot}={resource_id}"
+                        for bar, slot, resource_id
+                        in discarded_unsupported_icons
+                    )
+                )
+            if accepted_mounts:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] restoring R225 MountSlot "
+                    "entry 10: "
+                    + ", ".join(
+                        f"bar {bar}={resource_id}"
+                        for bar, resource_id in accepted_mounts
+                    )
+                )
         commands = list(build_local_player_init_commands(
             state.new_player,
             state.inventory,
@@ -616,15 +670,25 @@ class PlayerInitializationWorldService:
                 character.level,
                 getattr(character, 'quickbar_skill_slots', None),
             ),
-            quickbar_stickerbook_ids=(
-                BLACK_BEAR_MOUNT.stickerbook_resource_id,
-            )
-            if (
-                BLACK_BEAR_MOUNT.stickerbook_resource_id
-                in s.gameplay_stickerbook_entries
-            )
-            else (),
             quick_slots_info=quick_slots_info,
+            allowed_quickbar_sticker_ids=(
+                tuple(
+                    resource_id
+                    for resource_id in s.gameplay_stickerbook_entries
+                    if release225_quickbar_sticker_allowed(
+                        self.static_database_path, resource_id
+                    )
+                )
+                if is_release225() else None
+            ),
+            allowed_mount_slot_ids=(
+                release225_mount_quickbar_resources(
+                    self.static_database_path,
+                    tuple(s.gameplay_stickerbook_entries),
+                )
+                if is_release225() else ()
+            ),
+            static_database_path=self.static_database_path,
             stickerbook_entries=tuple(
                 s.gameplay_stickerbook_entries[key]
                 for key in sorted(s.gameplay_stickerbook_entries)
@@ -653,7 +717,9 @@ class PlayerInitializationWorldService:
             ),
             talent_categories=state.talent_categories,
             talent_category_points=state.talent_category_points,
-            unlocked_skill_presets=state.unlocked_skill_presets,
+            unlocked_skill_presets=(
+                0 if is_release225() else state.unlocked_skill_presets
+            ),
             prop_info=world.crafting_props,
             notifications=notifications,
             activity_signin_calendar=ActivitySigninCalendar(
@@ -731,10 +797,30 @@ class PlayerInitializationWorldService:
             )
         with s.flow_lock:
             s.gameplay_quick_slots = copy.deepcopy(quick_slots_snapshot)
-            # Ignore the client's stale empty mount-slot echo while its map
-            # UI is still loading. The first real user edit can clear it once
-            # this short handoff window expires.
-            s.gameplay_quick_slots_init_echo_until = time.monotonic() + 15.0
+            if is_release225():
+                s.gameplay_quick_slots_init_echo_until = (
+                    time.monotonic() + 15.0
+                )
+        if is_release225():
+            # Keep every inventory allocation in the first InventoryInfo:
+            # R225's ClientInventoryManager::LocateItem requires each supplied
+            # GameItem to resolve to a primary slot. Only defer the mount
+            # shortcut until PlayerReady, when the dedicated BottomBar widget
+            # has been created.
+            empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
+            initial_quick_slots = QuickSlotsInfo(tuple(
+                tuple(
+                    empty_slot if index == 10 else slot
+                    for index, slot in enumerate(bar)
+                )
+                for bar in quick_slots_snapshot.quickbars
+            ))
+            commands = [
+                replace(command, value=initial_quick_slots)
+                if command.command_id == QUICK_SLOTS_INFO_COMMAND
+                else command
+                for command in commands
+            ]
         return local_client_player_init_commands(commands)
 
     def _send_initialization_commands(
@@ -793,17 +879,17 @@ class PlayerInitializationWorldService:
                 for key in sorted(s.gameplay_stickerbook_entries)
             )
             quick_slots = copy.deepcopy(s.gameplay_quick_slots)
-        # InventoryInfo arrives inside the split PlayerReady initialization
-        # while the client is rebuilding its inventory widgets. Reapply the
-        # complete allocation map after readiness so equipment-only entries
-        # such as the two essence slots are rendered from the live GameItems.
-        # Keep ItemInfo out of this refresh: the client already owns those
-        # objects, and re-adding them can rebuild neighboring equipment twice.
-        followup_commands = [ServerCommand(
-            INVENTORY_INFO_COMMAND,
-            equipment_allocation_snapshot(state.inventory),
-            state.local_actor_id,
-        )]
+        # Newer profiles need the allocation-only refresh after PlayerReady.
+        # R225 receives allocations with the original ItemInfo array so every
+        # item has a primary slot during LocateItem; replaying the equipment
+        # map would apply each equip twice.
+        followup_commands = []
+        if not is_release225():
+            followup_commands.append(ServerCommand(
+                INVENTORY_INFO_COMMAND,
+                equipment_allocation_snapshot(state.inventory),
+                state.local_actor_id,
+            ))
         if isinstance(quick_slots, QuickSlotsInfo):
             # The client can discard the quickbar snapshot sent inside the
             # initial map batch while it is rebuilding its UI. Reapply the

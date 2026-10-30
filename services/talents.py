@@ -1048,6 +1048,12 @@ class TalentService:
                 unlocked_skill_presets = int(
                     s.gameplay_unlocked_skill_presets
                 )
+                if is_release225():
+                    # The selected R225 command table has no purchase
+                    # command for Skill presets 4..7. Stored R261 unlocks
+                    # remain persisted, but cannot authorize these slots in
+                    # an R225 session.
+                    unlocked_skill_presets = 0
                 gameplay_map = str(s.gameplay_map or "")
                 cooldown_tick = CharacterService._talent_server_tick(s)
                 expiries = dict(s.gameplay_timed_status_effect_expiries)

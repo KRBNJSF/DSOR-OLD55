@@ -7,6 +7,7 @@ from dso_server.protocol.prop_protocol import (
     PROP_INTERACTION_COMMAND,
     QUEST_TRIGGER_SIGNAL_COMMAND,
 )
+from dso_server.protocol.glyph_removal_protocol import GLYPH_REMOVAL_COMMAND
 from dso_server.protocol.gameplay_protocol import (
     PROP_REQUEST_COMMAND,
     SETTINGS_INFO_COMMAND,
@@ -371,6 +372,8 @@ class LoginGameServer(DispatchService, LoginServer):
             CharacterServer._handle_spatial_skill(s, payload)
         elif command_id == INVENTORY_ITEM_ACTION_COMMAND:
             CharacterServer._handle_inventory_item_action(self, s, payload)
+        elif is_release225() and command_id == GLYPH_REMOVAL_COMMAND:
+            CharacterServer._handle_glyph_removal(self, s, payload)
         elif command_id == PICKUP_ITEM_COMMAND:
             CharacterServer._handle_pickup_item(s, payload)
         elif command_id == UNLOCK_MAP_COMMAND:
@@ -465,7 +468,10 @@ class LoginGameServer(DispatchService, LoginServer):
             )
         elif command_id == DESELECT_TALENT_COMMAND:
             CharacterServer._handle_deselect_talent(self, s, payload)
-        elif command_id == UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND:
+        elif (
+            not is_release225()
+            and command_id == UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND
+        ):
             CharacterServer._handle_unlock_skill_talent_preselection(
                 self, s, payload
             )
@@ -485,10 +491,10 @@ class LoginGameServer(DispatchService, LoginServer):
             CharacterServer._handle_quest_trigger_signal(self, s, payload)
         elif command_id == STAGING_SIGNAL_COMMAND:
             CharacterServer._handle_staging_signal(self, s, payload)
-        elif command_id == 0x0170:
+        elif not is_release225() and command_id == 0x0170:
             CharacterServer._accept_gameplay_state_command(s, command_id)
             CharacterServer._send_fractured_planes_effect_choices(self, s)
-        elif command_id == 0x0174:
+        elif not is_release225() and command_id == 0x0174:
             CharacterServer._handle_fractured_planes_first_clear_acceptance(
                 self, s, payload
             )

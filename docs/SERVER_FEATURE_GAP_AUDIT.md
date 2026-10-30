@@ -728,7 +728,7 @@ helpers; their partial-send recovery is not covered by the NPC/exit retry fix.
   whether direct gameplay through 2190 is still an intended supported mode.
   If so, share dispatch instead of maintaining divergent lists. This does not
   imply the normal map-service route lacks those features.
-- **Other retained commands:** currency conversion, glyph removal, vouchers,
+- **Other retained commands:** currency conversion, vouchers,
   payment/promotional calendars, and spectator commands need a current UI or
   capture-backed use case. A registered class alone is insufficient evidence.
 - **`niwalk` skill rows:** 26 rows exist in current data, but that does not
@@ -736,6 +736,35 @@ helpers; their partial-send recovery is not covered by the NPC/exit retry fix.
 - **Retail economy parity:** exact random loot probabilities and some event,
   commerce, and reward policies may be server-only data. Explicitly distinguish
   chosen local rules from recovered retail behavior.
+
+## Confirmed R225 gap: Glyph Removal
+
+The release225 client has an active `GlyphRemovalWidget` and
+`GlyphRemovalCommand` (command ID `0x0032`), so this is a required gameplay
+path rather than an unused registered class. The English client localization
+states that the operation downgrades selected items to their original level,
+refunds spent Glyphs of Power, and charges Gold, Silver, and Copper. The
+`glyphremovalwindow.bxml` contains twelve consumable-category ingredient slots
+and a Power Glyph preview.
+
+The exact R225 command serializer at `dro_client64.exe+0x14085b8e4` writes a
+counted array of 32-bit item instance IDs; its matching decoder is at
+`+0x140856390`. The UI button handler collects selected item IDs before
+submitting the command. Server dispatch now routes this command.
+The client preview calls `Game::ItemUpgrade::ComputeGlyphRemovalPrice` for
+each selected item and accumulates a coin price. Its decompiled formula uses
+the difference between current and template-derived base item level, then
+applies the level-band divisor of 200. It also invokes `ComputeUpgradePrice`
+to validate how many Glyphs of Power were spent. The server supports items
+upgraded by its R225 Smith/Enchanter service: each item records a server-only
+original level in account persistence; removal returns it to that level,
+refunds the level difference as Glyphs of Power, and charges the R225
+level-band price in Gold/Silver/Copper. The server rejects equipped items,
+invalid or duplicate IDs, insufficient Gold, and items without server-tracked
+upgrade provenance. This avoids guessing the base-level and spent-glyph
+fields for untouched retail items, so Glyph Removal for items upgraded outside
+this server remains an open compatibility gap. Client preview values are not
+treated as authoritative.
 
 ## Existing implementation that should be retained
 

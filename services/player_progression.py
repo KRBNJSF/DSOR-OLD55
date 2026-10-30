@@ -22,7 +22,7 @@ from dso_server.protocol.player_init_protocol import (
 from dso_server.runtime.context import *
 from dso_server.gameplay.status_modifier_runtime import (
     active_xp_gain_multiplier,
-    snapshot_active_status_entries,
+    snapshot_player_modifier_sources,
 )
 from dso_server.runtime.transport import Session
 from dso_server.protocol.skill_book_protocol import experience_commands
@@ -337,16 +337,10 @@ class PlayerProgressionService:
                 int(s.gameplay_map_difficulty),
                 int(getattr(s, 'gameplay_scaling_difficulty', 0)),
             )
-            status_effects = snapshot_active_status_entries(
-                s.gameplay_persistent_status_effects,
-                s.gameplay_timed_status_effect_expiries,
-                s.gameplay_runtime_status_effects,
-                s.gameplay_item_set_effects,
-                s.gameplay_socket_effects,
-            )
+            modifier_sources = snapshot_player_modifier_sources(s)
 
         multiplier = active_xp_gain_multiplier(
-            database_path, status_effects
+            database_path, modifier_sources
         )
         requested = sum(
             max(0, int(math.floor(

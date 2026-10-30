@@ -53,8 +53,10 @@ from dso_server.gameplay.quest_content import announced_chapter
 from dso_server.protocol.character_selection import CLASS_NAMES
 from dso_server.protocol.player_init_protocol import (
     ACHIEVEMENT_INFO_COMMAND,
+    ITEM_CUSTOMIZATION_UPDATE_COMMAND,
     Achievement,
     AchievementInfo,
+    ItemCustomizationUpdate,
     ServerCommand,
     encode_server_command_batch,
 )
@@ -525,6 +527,17 @@ class AchievementService:
             _log(f"collected {len(added)} skin(s), {total} in total")
             if not changes:
                 CharacterService._request_account_save(s, "skins collected")
+            packet, packet_bits = encode_server_command_batch(tuple(
+                ServerCommand(
+                    ITEM_CUSTOMIZATION_UPDATE_COMMAND,
+                    ItemCustomizationUpdate(skin_id),
+                    LOCAL_PLAYER_ACTOR_ID,
+                )
+                for skin_id in sorted(added)
+            ))
+            CharacterService._send_world_loot_state_batch(
+                s, packet, packet_bits, label="skin-collection-update"
+            )
 
     def _achievement_on_veteran_status(self, s: Session) -> None:
         """Feed the account's veteran rank (``_Template_VeteranLevel``).
