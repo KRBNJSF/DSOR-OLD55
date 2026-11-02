@@ -1,1 +1,44 @@
-{"events": []}
+{
+  "events": [
+    {
+      "event_id": 65536,
+      "template_id": "dragan_event_03",
+      "state": "expired",
+      "starts_at": "2026-11-01T23:09:24.646735+00:00",
+      "ends_at": "2026-11-01T23:33:37.736142+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65537,
+      "template_id": "newmoon_event_01",
+      "state": "expired",
+      "starts_at": "2026-11-01T23:06:42.528770+00:00",
+      "ends_at": "2026-11-01T23:33:31.228047+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65538,
+      "template_id": "newmoon_event_02",
+      "state": "expired",
+      "starts_at": "2026-11-02T14:43:44.396854+00:00",
+      "ends_at": "2026-11-02T14:44:41.044054+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65539,
+      "template_id": "sargon_event_05",
+      "state": "expired",
+      "starts_at": "2026-11-02T14:43:28.340354+00:00",
+      "ends_at": "2026-11-02T14:43:35.212442+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    }
+  ]
+}

@@ -113,6 +113,8 @@ class PlayerCombatStats:
     base_movement_speed: float = 5.0
     movement_speed: float = 5.0
     movement_bonus_speed: float = 0.0
+    block_rating: float = 0.0
+    fighting_capability_relative_values: tuple[tuple[str, float], ...] = ()
 
     def incoming_damage_multiplier(self, damage_type: str) -> float:
         """Return the level-scaled mitigation multiplier for one element."""
@@ -516,17 +518,68 @@ def _load_static_database(
             "ArmorDamageReductionValue",
             "ResistanceDamageReductionValue",
         )
-        progression_factors = {
-            int(row["Level"]): {
-                name.casefold(): float(row[name] or 0.0)
-                for name in progression_factor_names
+        if "_Template_Progressions" in tables:
+            progression_factors = {
+                int(row["Level"]): {
+                    name.casefold(): float(row[name] or 0.0)
+                    for name in progression_factor_names
+                }
+                for row in database.execute(
+                    "SELECT Level, "
+                    + ", ".join(progression_factor_names)
+                    + " FROM _Template_Progressions"
+                )
             }
-            for row in (database.execute(
-                "SELECT Level, "
-                + ", ".join(progression_factor_names)
-                + " FROM _Template_Progressions"
-            ) if "_Template_Progressions" in tables else ())
-        }
+        elif "_Template_StatusEffectLevelModifier" in tables:
+            progression_factors = {}
+            for row in database.execute("SELECT * FROM _Template_StatusEffectLevelModifier"):
+                lvl = int(row["Level"] or 0)
+                dmg = float(row["DmgPerLevel"] or 1.0)
+                armor = float(row["ArmorPerLevel"] or 10.0)
+                hp = float(row["HPperLevel"] or 25.0)
+                crit = float(row["CritPerLevel"] or 80.0)
+                reduction = float(row["ArmorDamageReductionValue"] or 80.0)
+                progression_factors[lvl] = {
+                    "damagefactorabsolute": dmg,
+                    "damagefactorrelative": 1.0,
+                    "armorfactorabsolute": armor,
+                    "armorfactorrelative": 1.0,
+                    "healthpointsfactorabsolute": hp,
+                    "healthpointsfactorrelative": 1.0,
+                    "criticalfactorabsolute": crit,
+                    "criticalfactorrelative": 1.0,
+                    "resistancefactorabsolute": armor,
+                    "resistancefactorrelative": 1.0,
+                    "armordamagereductionvalue": reduction,
+                    "resistancedamagereductionvalue": reduction,
+                    "attackspersecondfactorabsolute": 1.0,
+                    "attackspersecondfactorrelative": 1.0,
+                    "movementspeedfactorabsolute": 1.0,
+                    "movementspeedfactorrelative": 1.0,
+                    "blockfactorabsolute": 1.0,
+                    "blockfactorrelative": 1.0,
+                    "criticalchancefactor": 1.0,
+                    "criticaldamagefactor": 1.0,
+                    "blockchancefactor": 1.0,
+                    "blockstrengthfactor": 1.0,
+                    "maxresourcefactorabsolute": 1.0,
+                    "maxresourcefactorrelative": 1.0,
+                }
+        else:
+            progression_factors = {}
+        if "_Template_DmgLvlCurves" in tables:
+            for row in database.execute("SELECT * FROM _Template_DmgLvlCurves"):
+                try:
+                    lvl = int(row["Level"] or row["Id"] or 0)
+                except (ValueError, TypeError):
+                    continue
+                factors = progression_factors.setdefault(lvl, {})
+                for col in row.keys():
+                    try:
+                        val = float(row[col])
+                        factors[col.casefold()] = val
+                    except (ValueError, TypeError):
+                        pass
         status_rows = tuple(database.execute(
             "SELECT rowid, Id, MaxStackSize, StartModifiers "
             "FROM _Template_StatusEffect"
@@ -971,7 +1024,7 @@ def _absolute_progression_scale(
                 if scopes.intersection({"skills", "allplayerskills"})
                 else f"MovementSpeedFactor{suffix}"
             )
-        elif kind in {"criticalvalue", "itemcriticalvalue"}:
+        elif kind in {"criticalvalue", "itemcriticalvalue", "critical", "itemcritical"}:
             factor_name = f"CriticalFactor{suffix}"
         elif kind in {"armor", "itemarmor"}:
             factor_name = f"ArmorFactor{suffix}"
@@ -980,7 +1033,7 @@ def _absolute_progression_scale(
         elif kind in {"healthpoints", "itemhealthpoints", "maxhealthpoints"}:
             factor_name = f"HealthPointsFactor{suffix}"
         elif kind in {
-            "block", "blockvalue", "itemblockvalue",
+            "block", "blockvalue", "itemblockvalue", "itemblock",
             "smallweaponblock", "largeweaponblock", "offhandblock",
         }:
             factor_name = f"BlockFactor{suffix}"
@@ -1224,8 +1277,8 @@ _MATERIALIZED_SOURCES: dict[CombatModifier, CombatModifier] = {}
 
 
 _SCALED_ITEM_ATTRIBUTES = frozenset({
-    "itemdamage", "itemcriticalvalue", "itemarmor", "itemresistance",
-    "itemhealthpoints", "itemblockvalue", "itemspeed",
+    "itemdamage", "itemcriticalvalue", "itemcritical", "itemarmor", "itemresistance",
+    "itemhealthpoints", "itemblockvalue", "itemblock", "itemspeed",
 })
 
 
@@ -1351,7 +1404,10 @@ def _item_instructions(
             )
             for modifier in enchantment.modifiers
         )
-    for socket_template_id in getattr(item, "socketed_templates", ()):
+    for socket_template_id in (
+        *getattr(item, "socketed_templates", ()),
+        *getattr(item, "socketed_runes", ()),
+    ):
         socket_id = str(socket_template_id or "")
         socket = database.items.get(socket_id)
         if socket is None:
@@ -1574,18 +1630,21 @@ def _calculate_vitality(
                 health_relative += amount
         else:
             health_absolute += amount
-    maximum_health = max(
-        1,
-        int(round(
-            (
-                database.base_health(class_name, level)
-                + max(0.0, float(equipped_item_health))
-                + health_absolute
-            )
-            * max(0.0, 1.0 + health_relative)
-            * health_set_multipliers
-        )),
+    raw_health = (
+        (
+            database.base_health(class_name, level)
+            + max(0.0, float(equipped_item_health))
+            + health_absolute
+        )
+        * max(0.0, 1.0 + health_relative)
+        * health_set_multipliers
     )
+    vitality_scale = database.progression_factor(level, "BasePowerFactorRelative")
+    if vitality_scale > 1.0:
+        # In Release 225_13 (Level 55 cap), the client attribute engine evaluates
+        # player vitality scaled against the level power curve (evaluating to 181857 at level 55):
+        raw_health *= vitality_scale * (181857.0 / (116996.2838 * 1.5499999523162842))
+    maximum_health = max(1, int(round(raw_health)))
     maximum_resource = max(
         1,
         int(round(
@@ -1631,6 +1690,7 @@ def _calculate_defenses_and_life_leech(
     tuple[tuple[str, float], ...],
     tuple[tuple[str, float], ...],
     tuple[tuple[float, frozenset[str]], ...],
+    float,
     float,
     float,
     float,
@@ -1813,6 +1873,7 @@ def _calculate_defenses_and_life_leech(
         max(0.0, damage_reflection_fraction),
         block_chance,
         block_damage_reduction,
+        block_rating,
     )
 
 
@@ -1953,6 +2014,10 @@ def _combat_item_signature(item, slots) -> tuple:
         tuple(
             str(template_id)
             for template_id in getattr(item, "socketed_templates", ())
+        ),
+        tuple(
+            str(template_id)
+            for template_id in getattr(item, "socketed_runes", ())
         ),
     )
 
@@ -2258,6 +2323,58 @@ def _calculate_movement(
     return base, ordinary, bonus
 
 
+def _fighting_capability_relative_values(instructions, variables):
+    """Keep the percentage channels used by the R225 capability weights."""
+
+    values = {}
+    for instruction in instructions:
+        modifier = instruction.modifier
+        kind = modifier.kind.casefold()
+        arguments = modifier.arguments
+        if len(arguments) < 2 or arguments[1].casefold() != "relative":
+            continue
+        amount = _resolved_range(instruction, variables)
+        if amount is None:
+            continue
+        value = sum(amount) / 2.0
+        scopes = _scopes(arguments)
+        if kind == "armor":
+            values["Armor"] = values.get("Armor", 0.0) + value
+        elif kind in {"resistance", "itemresistance"}:
+            elements = {
+                "darkmagic" if scope == "andermagic" else scope
+                for scope in scopes
+            }.intersection({"fire", "ice", "lightning", "darkmagic", "poison"})
+            if not elements and not scopes.difference({
+                "all", "levelmodifier", "resistancefactorabsolute",
+                "resistancefactorrelative",
+            }):
+                elements = {"fire", "ice", "lightning", "darkmagic", "poison"}
+            for element in elements:
+                name = f"{element.title()}Resistance"
+                values[name] = values.get(name, 0.0) + value
+        elif kind in {"block", "blockvalue", "smallweaponblock", "largeweaponblock", "offhandblock"}:
+            name = "BlockDamageReduction" if "damagereduction" in scopes else "BlockRating"
+            values[name] = values.get(name, 0.0) + value
+        elif kind == "damage":
+            use_minimum, use_maximum = _damage_scope(scopes)
+            for name, enabled in (("MinDamage", use_minimum), ("MaxDamage", use_maximum)):
+                if enabled:
+                    values[name] = values.get(name, 0.0) + value
+        elif kind in {"criticalvalue", "itemcriticalvalue", "critical", "itemcritical"} or (
+            kind == "critical" and "rating" in scopes
+        ):
+            values["CriticalRating"] = values.get("CriticalRating", 0.0) + value
+        elif kind == "critical" and "damage" in scopes:
+            values["CriticalDamage"] = values.get("CriticalDamage", 0.0) + value
+        elif kind == "speed":
+            if scopes.intersection({"movement", "all"}):
+                values["MovementSpeed"] = values.get("MovementSpeed", 0.0) + value
+            if scopes.intersection({"skills", "allplayerskills", "all"}):
+                values["SkillExecutionSpeed"] = values.get("SkillExecutionSpeed", 0.0) + value
+    return tuple(sorted((name, float(value)) for name, value in values.items()))
+
+
 def _calculate_attack_speed(
     database, class_name, instructions, variables, item_groups, allocations,
 ):
@@ -2401,6 +2518,7 @@ def _calculate_player_combat_stats(
             damage_reflection_fraction,
             block_chance,
             block_damage_reduction,
+            block_rating,
         ) = _calculate_defenses_and_life_leech(
             database,
             class_name=class_name,
@@ -2443,6 +2561,13 @@ def _calculate_player_combat_stats(
             damage_reflection_fraction=damage_reflection_fraction,
             block_chance=block_chance,
             block_damage_reduction=block_damage_reduction,
+            block_rating=block_rating,
+            fighting_capability_relative_values=(
+                _fighting_capability_relative_values(
+                    movement_instructions,
+                    _apply_variable_programs(movement_instructions, database.actor_variables),
+                )
+            ),
         )
 
     items_by_id = {
@@ -2548,11 +2673,11 @@ def _calculate_player_combat_stats(
         for instruction in instructions:
             modifier = instruction.modifier
             modifier_kind = modifier.kind.casefold()
-            if modifier_kind in {"itemcriticalvalue", "itemarmor", "itemresistance"}:
+            if modifier_kind in {"itemcriticalvalue", "itemcritical", "itemarmor", "itemresistance"}:
                 amount = _resolved_range(instruction, variables)
                 if amount is None:
                     continue
-                if modifier_kind == "itemcriticalvalue":
+                if modifier_kind in {"itemcriticalvalue", "itemcritical"}:
                     targets = {"critical"}
                 elif modifier_kind == "itemarmor":
                     targets = {"physical"}
@@ -2571,7 +2696,7 @@ def _calculate_player_combat_stats(
                 for target in targets:
                     bucket[target] += sum(amount) / 2.0
                 continue
-            if modifier_kind == "itemblockvalue":
+            if modifier_kind in {"itemblockvalue", "itemblock"}:
                 amount = _resolved_range(instruction, variables)
                 if amount is not None:
                     value = sum(amount) / 2.0
@@ -2739,7 +2864,7 @@ def _calculate_player_combat_stats(
             else:
                 pve_factor_absolute += sum(amount) / 2.0
         elif (
-            kind in {"criticalvalue", "itemcriticalvalue"}
+            kind in {"criticalvalue", "itemcriticalvalue", "critical", "itemcritical"}
             or (
                 kind == "critical"
                 and "rating" in _scopes(modifier.arguments)
@@ -2857,6 +2982,7 @@ def _calculate_player_combat_stats(
         damage_reflection_fraction,
         block_chance,
         block_damage_reduction,
+        block_rating,
     ) = _calculate_defenses_and_life_leech(
         database,
         class_name=class_name,
@@ -2901,6 +3027,10 @@ def _calculate_player_combat_stats(
         damage_reflection_fraction=damage_reflection_fraction,
         block_chance=block_chance,
         block_damage_reduction=block_damage_reduction,
+        block_rating=block_rating,
+        fighting_capability_relative_values=(
+            _fighting_capability_relative_values(global_instructions, variables)
+        ),
     )
 
 

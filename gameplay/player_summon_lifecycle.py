@@ -7,6 +7,7 @@ out of the authoritative damage loop.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import dataclass, replace
 import sqlite3
@@ -133,7 +134,7 @@ def player_summon_aura_entry(
         field_08=start_tick,
         field_18=0,
         field_10=duration_ticks,
-        field_1c=100,
+        field_1c=PLAYER_LEVEL_CAP,
         field_20=int(owner_actor_id),
         field_25=False,
         field_26=False,

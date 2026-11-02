@@ -9,6 +9,7 @@ the actor effects whose trigger explicitly says they are immediate.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -475,7 +476,7 @@ class ItemSetDatabase:
                 field_08=int(server_tick) & 0xFFFFFFFF,
                 field_18=0,
                 field_10=duration,
-                field_1c=100,
+                field_1c=PLAYER_LEVEL_CAP,
                 field_20=int(actor_id),
                 field_25=False,
                 field_26=False,

@@ -401,6 +401,9 @@ def encode_new_player(
     # read the final vector count past the end of NewPlayerCommand.
     writer.write_uint32_le(0)  # empty bulk_records vector at +0x348
     writer.write_uint32_le(0)  # +0x368 scalar
+    # These are the eight constructor-default fields at +0x38c. The team
+    # index is +0x388 and is applied to the decoded NewPlayerWire below;
+    # writing it here would corrupt the last field in this following block.
     _write_zero_block(writer, 8)
     writer.write_uint8(max(0, min(2, int(title_type))))
     writer.write_string(str(achievement_title or ""))

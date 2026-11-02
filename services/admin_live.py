@@ -12,19 +12,20 @@ from dso_server.gameplay.local_map_state import map_database_path
 from dso_server.gameplay.map_difficulty_state import resolve_map_access
 from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
 from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
+from dso_server.runtime import progression_queue
 from dso_server.protocol.currency_protocol import GAME_CURRENCY_BY_NAME, GAME_CURRENCY_CHANGED_COMMAND, GameCurrencyChanged
-from dso_server.protocol.inventory_codec import INVENTORY_INFO_COMMAND
+from dso_server.protocol.inventory_codec import INVENTORY_INFO_COMMAND, InventoryInfo
 from dso_server.protocol.world_loot_protocol import EQUIPMENT_RARITIES
 from dso_server.protocol.player_init_protocol import (
     CURRENCY_CHANGED_COMMAND, ServerCommand, Notification, make_notification_entry, encode_server_command_batch,
     TALENT_CATEGORY_POINTS_INFO_COMMAND, TALENT_SELECTION_INFO_COMMAND,
     TalentCategoryPointsInfo, TalentSelectionInfo, MESSAGE_COMMAND,
 )
-from dso_server.protocol.item_receipt_protocol import ItemReceipt, item_received_message
+from dso_server.protocol.item_receipt_protocol import ItemReceiptGrant, build_item_receipts, item_received_message
+from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.pvp_match_protocol import (
     HonorPointsChanged, encode_honor_points_changed,
 )
-from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.protocol.reward_protocol import (
     NOTIFICATION_COMMAND, OCP_BOOKING_NOTIFICATION_KIND, OCP_BOOKING_NOTIFICATION_VALUES,
     OCPBookingReward, ocp_booking_notification_payload,
@@ -40,6 +41,7 @@ from dso_server.services.player_progression import PlayerXPTransition, player_le
 
 
 BOOKING_GUID_PREFIX = b"DSOCMS01"
+BOOKING_BATCH_GUID_PREFIX = b"DSOCMS\x00"
 _CURRENCY_TEMPLATES = {"andermant": "money_rc", "gold": "money_vc",
                        "badge_of_honor": "money_hc_no_auto_use", "draken": "e_chr_2012_event_currency",
                        "glyph_of_power": "money_gc_no_auto_use"}
@@ -59,7 +61,8 @@ def state_token(s):
             s.gameplay_next_item_id, tuple(s.gameplay_admin_booking_ids),
             s.gameplay_map, id(s.gameplay_combat_state), s.gameplay_chase_generation,
             inventory.health_points if inventory else None,
-            inventory.secondary_resource if inventory else None)
+            inventory.secondary_resource if inventory else None,
+            s.gameplay_remote_actor_id)
 
 
 @lru_cache(maxsize=4)
@@ -80,114 +83,74 @@ def map_catalog(path):
     return tuple(result[key] for key in sorted(result))
 
 
-def booking_packet(after, booking, mutation, details=None):
+def booking_notification_guid(booking_id, index=0):
+    prefix = BOOKING_GUID_PREFIX if index == 0 else BOOKING_BATCH_GUID_PREFIX + bytes([index])
+    return prefix + booking_id.to_bytes(8, 'big')
+
+
+def booking_packet(after, booking, mutation, details=None, *, actor_id, before=None):
+    """Build native deltas and receipts from the final committed grant state."""
+    entries = json.loads(booking['resource']) if booking['kind'] == 'batch' else [booking]
+    mutations = ([entry['mutation'] for entry in (details or {}).get('batch', []) if entry.get('mutation') is not None]
+                 if booking['kind'] == 'batch' else ([mutation] if mutation is not None else []))
     commands = []
-    resource = booking["resource"]
-    notifications = []
-    if booking["kind"] == "batch":
-        entries = json.loads(resource)
-        batch_details = (details or {}).get("batch", [])
-        mutations = [entry.get("mutation") for entry in batch_details if entry.get("mutation") is not None]
-        changed = {item.item_id for current in mutations for item in current.changed_items}
-        replaced = [item_id for current in mutations for item_id in current.replaced_item_ids]
+    if mutations:
+        created = {item.item_id for current in mutations for item in current.changed_items}
         replacements = {key: value for current in mutations for key, value in current.replacements.items()}
-        if changed:
-            delta = copy.deepcopy(after.inventory)
-            delta.items = [item for item in delta.items if item.item_id in changed]
-            delta.changed_item_ids = replaced
-            delta.field_158 = replacements
-            delta.field_1e0 = True
-            final = copy.deepcopy(after.inventory)
-            final.items, final.changed_item_ids, final.field_158, final.field_1e0 = [], [], {}, False
-            receipt_messages = [
-                ServerCommand(
-                    MESSAGE_COMMAND,
-                    item_received_message(
-                        ItemReceipt(
-                            item.item_id,
-                            item.template_id,
-                            item.amount,
-                        )
-                    ),
-                    LOCAL_PLAYER_ACTOR_ID,
-                )
-                for current in mutations
-                for item in current.changed_items
-            ]
-            commands.append(ServerCommand(INVENTORY_INFO_COMMAND, delta, LOCAL_PLAYER_ACTOR_ID))
-            commands.extend(receipt_messages)
-            commands.append(ServerCommand(INVENTORY_INFO_COMMAND, final, LOCAL_PLAYER_ACTOR_ID))
-        fixed_currency_changed = False
-        for entry in entries:
-            entry_resource = entry["resource"]
-            if entry["kind"] == "item":
-                rarity = EQUIPMENT_RARITIES[(entry.get("options") or {}).get("rarity", 0)]
-                notifications.append((entry_resource, entry["amount"], rarity))
-            elif entry_resource in GAME_CURRENCY_BY_NAME:
-                wire_id = GAME_CURRENCY_BY_NAME[entry_resource].wire_id
-                notifications.append((wire_id, entry["amount"], "Common"))
-            else:
-                notifications.append((_CURRENCY_TEMPLATES[entry_resource], entry["amount"], "Common"))
-                fixed_currency_changed = True
-        affected_game_currencies = {
-            GAME_CURRENCY_BY_NAME[entry["resource"]].wire_id
-            for entry in entries
-            if entry["kind"] == "currency" and entry["resource"] in GAME_CURRENCY_BY_NAME
-        }
-        for wire_id in sorted(affected_game_currencies):
-            commands.append(ServerCommand(GAME_CURRENCY_CHANGED_COMMAND,
-                                          GameCurrencyChanged(wire_id, after.game_currencies[wire_id]), LOCAL_PLAYER_ACTOR_ID))
-        if fixed_currency_changed:
-            commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, replace(after.currency, notify=True), LOCAL_PLAYER_ACTOR_ID))
-    elif booking["kind"] == "item":
-        changed = {item.item_id for item in mutation.changed_items}
+        final_ids = {item.item_id for item in after.inventory.items}
+        changed = created & final_ids
         delta = copy.deepcopy(after.inventory)
         delta.items = [item for item in delta.items if item.item_id in changed]
-        delta.changed_item_ids = list(mutation.replaced_item_ids)
-        delta.field_158 = dict(mutation.replacements)
+        delta.changed_item_ids = list(dict.fromkeys(item_id for current in mutations
+                                                    for item_id in current.replaced_item_ids if item_id not in created))
+        # Only final IDs are published. Follow a batch's new->old rekey chain
+        # back to the object the client knew before this transaction.
+        published_replacements = {}
+        for item_id in changed:
+            root, seen = item_id, set()
+            while root in replacements and root not in seen:
+                seen.add(root)
+                root = replacements[root]
+            if root != item_id and root not in created:
+                published_replacements[item_id] = root
+        delta.field_158 = published_replacements
         delta.field_1e0 = True
         final = copy.deepcopy(after.inventory)
         final.items, final.changed_item_ids, final.field_158, final.field_1e0 = [], [], {}, False
-        receipt_messages = [
-            ServerCommand(
-                MESSAGE_COMMAND,
-                item_received_message(
-                    ItemReceipt(
-                        item.item_id,
-                        item.template_id,
-                        booking["amount"],
-                    )
-                ),
-                LOCAL_PLAYER_ACTOR_ID,
-            )
-            for item in mutation.changed_items
-        ]
-        commands.append(ServerCommand(INVENTORY_INFO_COMMAND, delta, LOCAL_PLAYER_ACTOR_ID))
-        commands.extend(receipt_messages)
-        commands.append(ServerCommand(INVENTORY_INFO_COMMAND, final, LOCAL_PLAYER_ACTOR_ID))
-        notifications.append((resource, booking["amount"], EQUIPMENT_RARITIES[(booking.get("options") or {}).get("rarity", 0)]))
-    elif resource in GAME_CURRENCY_BY_NAME:
-        template = GAME_CURRENCY_BY_NAME[resource].wire_id
+        if is_release225():
+            # Bookings only add to storage. Do not replay existing equipped
+            # objects twice through the legacy client's equipment initializer.
+            delta.equipment_slots = {}
+            final.equipment_slots = {}
+        receipts, _ = build_item_receipts(
+            before.inventory if before is not None else InventoryInfo(), after.inventory,
+            changed, replacements,
+            tuple(ItemReceiptGrant(entry['resource'], entry['amount']) for entry in entries if entry['kind'] == 'item'),
+            next_item_id=after.next_item_id,
+        )
+        commands.append(ServerCommand(INVENTORY_INFO_COMMAND, delta, actor_id))
+        commands.extend(ServerCommand(MESSAGE_COMMAND, item_received_message(receipt), actor_id) for receipt in receipts)
+        commands.append(ServerCommand(INVENTORY_INFO_COMMAND, final, actor_id))
+    keyed = {GAME_CURRENCY_BY_NAME[entry['resource']].wire_id for entry in entries
+             if entry['kind'] == 'currency' and entry['resource'] in GAME_CURRENCY_BY_NAME}
+    for wire_id in sorted(keyed):
         commands.append(ServerCommand(GAME_CURRENCY_CHANGED_COMMAND,
-                                       GameCurrencyChanged(template, after.game_currencies[template]), 1))
-        notifications.append((template, booking["amount"], "Common"))
-    else:
-        template = _CURRENCY_TEMPLATES[resource]
-        commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, replace(after.currency, notify=True), 1))
-        notifications.append((template, booking["amount"], "Common"))
-    notification_entries = []
-    for index, (template, amount, rarity) in enumerate(notifications):
-        # Keep each grant visible as an individual notification while sharing
-        # the booking's durable idempotency receipt.
-        guid_id = booking["id"] if index == 0 else (booking["id"] * 64 + index) & 0xFFFFFFFFFFFFFFFF
-        guid = BOOKING_GUID_PREFIX + guid_id.to_bytes(8, "big")
-        payload = ocp_booking_notification_payload(OCPBookingReward("cms", template, amount, rarity), guid)
-        # The grant has already been committed. Acknowledging this notice must
-        # never trigger another credit or require the player to accept a reward.
-        payload["ingameTransactionId"] = ((booking["id"] + index) & 0x7FFFFFFF) or 1
-        notification_entries.append(make_notification_entry(
-            OCP_BOOKING_NOTIFICATION_KIND, guid, OCP_BOOKING_NOTIFICATION_VALUES, payload))
-    commands.append(ServerCommand(NOTIFICATION_COMMAND, Notification(1, tuple(notification_entries)), 0))
+                                      GameCurrencyChanged(wire_id, after.game_currencies[wire_id]), actor_id))
+    if any(entry['kind'] == 'currency' and entry['resource'] not in GAME_CURRENCY_BY_NAME for entry in entries):
+        commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, replace(after.currency, notify=True), actor_id))
+    notices = []
+    for index, entry in enumerate(entries):
+        resource = entry['resource']
+        template = (resource if entry['kind'] == 'item' else
+                    GAME_CURRENCY_BY_NAME[resource].wire_id if resource in GAME_CURRENCY_BY_NAME else _CURRENCY_TEMPLATES[resource])
+        rarity = EQUIPMENT_RARITIES[(entry.get('options') or {}).get('rarity', 0)] if entry['kind'] == 'item' else 'Common'
+        guid = booking_notification_guid(booking['id'], index)
+        payload = ocp_booking_notification_payload(OCPBookingReward('cms', template, entry['amount'], rarity), guid)
+        payload['ingameTransactionId'] = ((booking['id'] + index) & 0x7FFFFFFF) or 1
+        payload['cmsBookingId'] = booking['id']
+        payload['cmsGrantIndex'] = index
+        notices.append(make_notification_entry(OCP_BOOKING_NOTIFICATION_KIND, guid, OCP_BOOKING_NOTIFICATION_VALUES, payload))
+    commands.append(ServerCommand(NOTIFICATION_COMMAND, Notification(1, tuple(notices)), 0))
     return encode_server_command_batch(tuple(commands), include_terminator=True)
 
 
@@ -282,14 +245,23 @@ class LiveAdministration:
                 CustomizationService._set_admin_effect(server, s, effect, enabled)
             elif action == "unlock_maps":
                 MapUnlockService._unlock_all_maps(server, s)
-            elif not server._begin_map_transfer(s, destination, reason="admin-cms", gameplay_switch=True,
-                                               scaling_difficulty=difficulty):
-                raise ValueError("a map transfer is already in progress")
+            else:
+                if not server._begin_map_transfer(
+                        s, destination, reason="admin-cms",
+                        gameplay_switch=True,
+                        scaling_difficulty=difficulty):
+                    raise ValueError("a map transfer is already in progress")
             return {"ok": True, **details}
         # Record the attempt before mutation as well as the outcome afterward.
         repository = self.service.repository
         repository.audit(actor, "character." + action + ".requested", cid, {**details, "reason": reason})
         try:
+            if action == "map":
+                # The admin command worker takes gameplay_mutation_lock; wait
+                # for deferred kill credit before submitting so the queue
+                # worker can acquire that same lock to finish its work.
+                progression_queue.wait_for_session(s)
+                server._flush_monster_kill_progress(s)
             result = call_admin_command(server.admin_commands, execute, session=s)
             self.service.store.flush()
         except Exception as exc:
@@ -327,12 +299,13 @@ class LiveAdministration:
                 next_level_base_xp=next_xp, level_up=level > int(previous_level))
             packet, packet_bits = encode_server_command_batch(experience_commands(
                 path, class_id, transition,
-                actor_id=LOCAL_PLAYER_ACTOR_ID, quick_slots=quick_slots,
+                actor_id=int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid)), quick_slots=quick_slots,
             ), include_terminator=True)
             CharacterService._send_world_loot_state_batch(
                 s, packet, packet_bits, label="admin-cms-level")
+            if level != int(previous_level):
+                CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
             if transition.level_up:
-                CharacterService._refresh_player_combat_vitals(s)
                 CharacterService._achievement_on_level_up(s, class_id, level)
             CharacterService._request_account_save(s, "admin-cms-level")
             return True
@@ -387,7 +360,7 @@ class LiveAdministration:
                     return False
                 s.gameplay_honor_points = int(honor_points)
             packet, packet_bits = encode_honor_points_changed(
-                HonorPointsChanged(int(honor_points), LOCAL_PLAYER_ACTOR_ID)
+                HonorPointsChanged(int(honor_points), int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid)))
             )
             CharacterService._send_world_loot_state_batch(
                 s, packet, packet_bits, label="admin-cms-honor-points")
@@ -438,7 +411,8 @@ class LiveAdministration:
                         return service.repository.booking(booking_id)
                     details = {}
                     after = service.delivery._apply(before, booking, details=details)
-                    packet, bits = booking_packet(after, booking, details.get("mutation"), details=details)
+                    actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid))
+                    packet, bits = booking_packet(after, booking, details.get("mutation"), details=details, actor_id=actor_id, before=before)
                     def commit():
                         if not server.is_session_current(s):
                             raise ValueError("character session changed; booking remains queued")

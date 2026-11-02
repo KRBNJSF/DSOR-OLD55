@@ -9,6 +9,8 @@ from functools import lru_cache
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
+from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.status_modifier_runtime import (
     evaluate_active_status_modifiers, load_status_modifier_catalog,
     snapshot_player_modifier_sources,
@@ -73,6 +75,16 @@ def _resource_bound_effect_ids(database_path: str) -> frozenset[int]:
     return frozenset(ids)
 
 
+def _player_stats_actor_id(actor_id: int) -> int:
+    """ActorStatsUpdate for this connection targets its local actor (1).
+
+    Gameplay and Hit commands use the per-map actor id, but the owning
+    client's health/resource HUD is bound to its local-player alias.
+    """
+
+    return LOCAL_PLAYER_ACTOR_ID
+
+
 class PlayerResourceService:
     """Own live vitality limits, skill payments, and resource regeneration."""
 
@@ -125,7 +137,9 @@ class PlayerResourceService:
             for entry in removed
         ))
         s.send_reliable_ordered(
-            encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID),
+            encode_status_effect_batch(
+                value, actor_id=CharacterService._inventory_actor_id(s)
+            ),
             track=True,
             label=label,
         )
@@ -171,15 +185,20 @@ class PlayerResourceService:
             return
         if inventory_changed:
             invalidate_player_combat_stats(s, inventory_changed=True)
-        stats = calculate_player_combat_stats(
+        database_path = (
             combat.encounter.static_database_path
-            if combat is not None else DEFAULT_STATIC_DB_PATH,
+            if combat is not None else DEFAULT_STATIC_DB_PATH
+        )
+        modifier_sources = CharacterService._active_skill_modifier_sources(s)
+        stats = calculate_player_combat_stats(
+            database_path,
             cache_owner=s,
             class_name=CLASS_NAMES.get(int(character.class_id), "mage"),
             level=max(1, int(getattr(character, "level", 1))),
             inventory=inventory,
-            modifier_sources=CharacterService._active_skill_modifier_sources(s),
+            modifier_sources=modifier_sources,
         )
+        town_rest = str(getattr(s, "gameplay_map", "")) in LEGACY_HUB_MAPS
         CharacterService._refresh_admin_speed(s, stats=stats)
         actor_id = (
             s.gameplay_remote_actor_id
@@ -192,18 +211,64 @@ class PlayerResourceService:
                 )
             )
         )
+        if is_release225():
+            from dso_server.gameplay.fighting_capability import (
+                calculate_fighting_capability,
+            )
+            from dso_server.protocol.player_init_protocol import (
+                FIGHTING_CAPABILITY_UPDATE_COMMAND,
+                FightingCapability,
+                ServerCommand,
+                encode_server_command_batch,
+            )
+
+            capability = calculate_fighting_capability(
+                database_path,
+                class_name=CLASS_NAMES.get(int(character.class_id), "mage"),
+                level=max(1, int(getattr(character, "level", 1))),
+                inventory=inventory,
+                modifier_sources=modifier_sources,
+                stats=stats,
+                pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
+            )
+            with s.flow_lock:
+                previous_capability = getattr(
+                    s, "gameplay_fighting_capability", None
+                )
+                if previous_capability != capability:
+                    s.gameplay_fighting_capability = capability
+                    publish_capability = True
+                else:
+                    publish_capability = False
+            if publish_capability:
+                capability_packet, capability_bits = encode_server_command_batch(
+                    (ServerCommand(
+                        FIGHTING_CAPABILITY_UPDATE_COMMAND,
+                        FightingCapability(capability),
+                        int(actor_id),
+                    ),),
+                    include_terminator=True,
+                )
+                s.send_reliable_ordered_split(
+                    capability_packet,
+                    total_bit_length=capability_bits,
+                    track=True,
+                    label_prefix="fighting-capability-update",
+                )
         if combat is None:
             previous_current = max(1, int(round(inventory.health_points)))
             previous_resource = max(
                 0.0, float(inventory.secondary_resource)
             )
-            current = min(
-                int(stats.maximum_health),
-                previous_current,
+            current = (
+                int(stats.maximum_health)
+                if town_rest
+                else min(int(stats.maximum_health), previous_current)
             )
-            current_resource = min(
-                float(stats.maximum_resource),
-                previous_resource,
+            current_resource = (
+                float(stats.maximum_resource)
+                if town_rest
+                else min(float(stats.maximum_resource), previous_resource)
             )
             publish = (
                 int(current) != previous_current
@@ -231,12 +296,16 @@ class PlayerResourceService:
                     stats.maximum_health,
                     minimum=0.0,
                 )
+                if town_rest:
+                    reconciled_health = int(stats.maximum_health)
                 reconciled_resource = _reconciled_pool_value(
                     previous[2],
                     previous[3],
                     stats.maximum_resource,
                     minimum=0.0,
                 )
+                if town_rest:
+                    reconciled_resource = float(stats.maximum_resource)
                 combat.register_player(
                     actor_id,
                     stats.maximum_health,
@@ -278,7 +347,7 @@ class PlayerResourceService:
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(current, current_resource),
-                    actor_id=getattr(s, "gameplay_actor_id", None) or LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=_player_stats_actor_id(actor_id),
                 ),
                 track=True,
                 label="player-vitals-reconciled",
@@ -355,7 +424,7 @@ class PlayerResourceService:
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(current_health, current),
-                    actor_id=getattr(s, "gameplay_actor_id", None) or LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=_player_stats_actor_id(actor_id),
                 ),
                 track=True,
                 label=(
@@ -417,7 +486,7 @@ class PlayerResourceService:
             (
                 item_id
                 for item_id, slots in active_equipment_slots(inventory).items()
-                if ACTIVE_AMMUNITION_SLOT in slots
+                if active_ammunition_equipment_slot() in slots
             ),
             None,
         )
@@ -531,7 +600,7 @@ class PlayerResourceService:
         s.send_reliable_ordered(
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(current_health, current),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=_player_stats_actor_id(actor_id),
             ),
             track=True,
             label="player-status-resource",
@@ -564,7 +633,7 @@ class PlayerResourceService:
             target_session.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(current_health, current_resource),
-                    actor_id=getattr(target_session, "gameplay_actor_id", None) or actor_id or LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=_player_stats_actor_id(actor_id),
                 ),
                 track=True,
                 label="passive-resource-regeneration",

@@ -531,7 +531,7 @@ class AchievementService:
                 ServerCommand(
                     ITEM_CUSTOMIZATION_UPDATE_COMMAND,
                     ItemCustomizationUpdate(skin_id),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._inventory_actor_id(s),
                 )
                 for skin_id in sorted(added)
             ))

@@ -1,0 +1,5269 @@
+{
+  "client_sha256": "ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f",
+  "revision": "release225_13",
+  "limitations": [
+    "Resolution sites are AST command_id calls, not proof of dispatch or feature completion.",
+    "Numeric opcodes, aliases, imported constants and indirect routing require manual tracing.",
+    "Serializer addresses identify static evidence; field schemas need independent review.",
+    "Verification flags remain false until per-command evidence is recorded."
+  ],
+  "summary": {
+    "no_resolution_site_found": 88,
+    "source_reference_only": 229
+  },
+  "commands": [
+    {
+      "name": "Commands::MasterServerInfoCommand",
+      "id": 1,
+      "opcode": "0x0001",
+      "client_encode": "0x1408884e4",
+      "client_decode": "0x140886a50",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MapServerInfoCommand",
+      "id": 2,
+      "opcode": "0x0002",
+      "client_encode": "0x140887e80",
+      "client_decode": "0x1408865bc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForkCommand",
+      "id": 3,
+      "opcode": "0x0003",
+      "client_encode": "0x1408878f8",
+      "client_decode": "0x140886200",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForkResultCommand",
+      "id": 4,
+      "opcode": "0x0004",
+      "client_encode": "0x140887ae0",
+      "client_decode": "0x140886338",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AcpForceLogoutCommand",
+      "id": 5,
+      "opcode": "0x0005",
+      "client_encode": "0x1408ee330",
+      "client_decode": "0x1408ee0bc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AcpServerShutdownCommand",
+      "id": 6,
+      "opcode": "0x0006",
+      "client_encode": "0x1408ee6e4",
+      "client_decode": "0x1408ee2cc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AcpSendMessageToPlayerCommand",
+      "id": 7,
+      "opcode": "0x0007",
+      "client_encode": "0x1408ee5c8",
+      "client_decode": "0x1408ee220",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AcpSendMessageToAllPlayersCommand",
+      "id": 8,
+      "opcode": "0x0008",
+      "client_encode": "0x1408ee4fc",
+      "client_decode": "0x1408ee1a4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SuspendMasterServerCommand",
+      "id": 9,
+      "opcode": "0x0009",
+      "client_encode": "0x140888ba8",
+      "client_decode": "0x140886edc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ResumeMasterServerCommand",
+      "id": 10,
+      "opcode": "0x000a",
+      "client_encode": "0x1408889dc",
+      "client_decode": "0x140886dd0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::KillMapServerCommand",
+      "id": 13,
+      "opcode": "0x000d",
+      "client_encode": "0x140887d10",
+      "client_decode": "0x1408864a0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MapStatusCommand",
+      "id": 14,
+      "opcode": "0x000e",
+      "client_encode": "0x1408884b0",
+      "client_decode": "0x140886a10",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerStatusCommand",
+      "id": 15,
+      "opcode": "0x000f",
+      "client_encode": "0x1408889a8",
+      "client_decode": "0x140886d90",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerDeletedCommand",
+      "id": 16,
+      "opcode": "0x0010",
+      "client_encode": "0x140888960",
+      "client_decode": "0x140886d50",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/character_selection.py",
+          "line": 82,
+          "requested_name": "Commands::PlayerDeletedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForceTransactionRequestCommand",
+      "id": 17,
+      "opcode": "0x0011",
+      "client_encode": "0x140887888",
+      "client_decode": "0x1408861a4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForceLogoutCommand",
+      "id": 18,
+      "opcode": "0x0012",
+      "client_encode": "0x1408877c4",
+      "client_decode": "0x140886108",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MembershipBookInfoCommand",
+      "id": 19,
+      "opcode": "0x0013",
+      "client_encode": "0x1408887a8",
+      "client_decode": "0x140886bf0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LoginQueueWaitCommand",
+      "id": 20,
+      "opcode": "0x0014",
+      "client_encode": "0x140887de4",
+      "client_decode": "0x140886540",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LoginQueueFullQueueCommand",
+      "id": 21,
+      "opcode": "0x0015",
+      "client_encode": "0x140887dd4",
+      "client_decode": "0x140886518",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LoginQueueFullInstanceCommand",
+      "id": 22,
+      "opcode": "0x0016",
+      "client_encode": "0x140887dcc",
+      "client_decode": "0x140886504",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LoginQueueInstanceNotReadyCommand",
+      "id": 23,
+      "opcode": "0x0017",
+      "client_encode": "0x140887ddc",
+      "client_decode": "0x14088652c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ClientJoinedMapServerCommand",
+      "id": 24,
+      "opcode": "0x0018",
+      "client_encode": "0x140887634",
+      "client_decode": "0x140885fa8",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForcePlayerUpdateCommand",
+      "id": 25,
+      "opcode": "0x0019",
+      "client_encode": "0x140887840",
+      "client_decode": "0x140886164",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::InstanceConfigCommand",
+      "id": 26,
+      "opcode": "0x001a",
+      "client_encode": "0x140887c34",
+      "client_decode": "0x14088640c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::InstanceConfigClientInfoCommand",
+      "id": 27,
+      "opcode": "0x001b",
+      "client_encode": "0x140887c00",
+      "client_decode": "0x1408863cc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 59,
+          "requested_name": "Commands::InstanceConfigClientInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActorRequestCommand",
+      "id": 28,
+      "opcode": "0x001c",
+      "client_encode": "0x14085a59c",
+      "client_decode": "0x14085525c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 31,
+          "requested_name": "Commands::ActorRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewPlayerCommand",
+      "id": 29,
+      "opcode": "0x001d",
+      "client_encode": "0x14085cf4c",
+      "client_decode": "0x140857638",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_commands.py",
+          "line": 22,
+          "requested_name": "Commands::NewPlayerCommand"
+        },
+        {
+          "file": "protocol/new_player_codec.py",
+          "line": 18,
+          "requested_name": "Commands::NewPlayerCommand"
+        },
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 84,
+          "requested_name": "Commands::NewPlayerCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardPlayerCommand",
+      "id": 30,
+      "opcode": "0x001e",
+      "client_encode": "0x14085b0a8",
+      "client_decode": "0x140855c0c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 17,
+          "requested_name": "Commands::DiscardPlayerCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerReadyCommand",
+      "id": 31,
+      "opcode": "0x001f",
+      "client_encode": "0x14085e3a4",
+      "client_decode": "0x14085868c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_commands.py",
+          "line": 23,
+          "requested_name": "Commands::PlayerReadyCommand"
+        },
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 85,
+          "requested_name": "Commands::PlayerReadyCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerUpdateCommand",
+      "id": 32,
+      "opcode": "0x0020",
+      "client_encode": "0x14085e3ac",
+      "client_decode": "0x1408586a0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewRemotePlayerCommand",
+      "id": 33,
+      "opcode": "0x0021",
+      "client_encode": "0x14085d9b0",
+      "client_decode": "0x140857ed8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 18,
+          "requested_name": "Commands::NewRemotePlayerCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RemotePlayerInfoCommand",
+      "id": 34,
+      "opcode": "0x0022",
+      "client_encode": "0x14085ee74",
+      "client_decode": "0x140858fd4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 19,
+          "requested_name": "Commands::RemotePlayerInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UpdateShowPlayerOverheadIconsCommand",
+      "id": 35,
+      "opcode": "0x0023",
+      "client_encode": "0x14085fac8",
+      "client_decode": "0x140859980",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 20,
+          "requested_name": "Commands::UpdateShowPlayerOverheadIconsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MembershipUpdateCommand",
+      "id": 36,
+      "opcode": "0x0024",
+      "client_encode": "0x14085c708",
+      "client_decode": "0x140856fb4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/membership_protocol.py",
+          "line": 18,
+          "requested_name": "Commands::MembershipUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SettingsInfoCommand",
+      "id": 37,
+      "opcode": "0x0025",
+      "client_encode": "0x14085f3ac",
+      "client_decode": "0x140859438",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 23,
+          "requested_name": "Commands::SettingsInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewNPCCommand",
+      "id": 38,
+      "opcode": "0x0026",
+      "client_encode": "0x14085cde0",
+      "client_decode": "0x140857564",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 72,
+          "requested_name": "Commands::NewNPCCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardNPCCommand",
+      "id": 39,
+      "opcode": "0x0027",
+      "client_encode": "0x14085b0a0",
+      "client_decode": "0x140855bf8",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NPCInfoCommand",
+      "id": 40,
+      "opcode": "0x0028",
+      "client_encode": "0x14085c860",
+      "client_decode": "0x140857100",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 73,
+          "requested_name": "Commands::NPCInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NPCRequestCommand",
+      "id": 41,
+      "opcode": "0x0029",
+      "client_encode": "0x14085c980",
+      "client_decode": "0x1408571f4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 32,
+          "requested_name": "Commands::NPCRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewMonsterCommand",
+      "id": 42,
+      "opcode": "0x002a",
+      "client_encode": "0x14085cb80",
+      "client_decode": "0x140857368",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 74,
+          "requested_name": "Commands::NewMonsterCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardMonsterCommand",
+      "id": 43,
+      "opcode": "0x002b",
+      "client_encode": "0x14085b098",
+      "client_decode": "0x140855be4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 48,
+          "requested_name": "Commands::DiscardMonsterCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MonsterUpdateCommand",
+      "id": 44,
+      "opcode": "0x002c",
+      "client_encode": "0x14085c7c8",
+      "client_decode": "0x140857084",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 64,
+          "requested_name": "Commands::MonsterUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewItemCommand",
+      "id": 45,
+      "opcode": "0x002d",
+      "client_encode": "0x14085cb4c",
+      "client_decode": "0x140857328",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 48,
+          "requested_name": "Commands::NewItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardItemCommand",
+      "id": 46,
+      "opcode": "0x002e",
+      "client_encode": "0x14085b050",
+      "client_decode": "0x140855ba4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 49,
+          "requested_name": "Commands::DiscardItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ItemInfoCommand",
+      "id": 47,
+      "opcode": "0x002f",
+      "client_encode": "0x14085c228",
+      "client_decode": "0x140856bb4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ItemUpdateCommand",
+      "id": 48,
+      "opcode": "0x0030",
+      "client_encode": "0x14085c25c",
+      "client_decode": "0x140856bf4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gem_protocol.py",
+          "line": 41,
+          "requested_name": "Commands::ItemUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SalvageCommand",
+      "id": 49,
+      "opcode": "0x0031",
+      "client_encode": "0x14085f280",
+      "client_decode": "0x14085931c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/inventory_economy_protocol.py",
+          "line": 42,
+          "requested_name": "Commands::SalvageCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GlyphRemovalCommand",
+      "id": 50,
+      "opcode": "0x0032",
+      "client_encode": "0x14085b8e4",
+      "client_decode": "0x140856390",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/glyph_removal_protocol.py",
+          "line": 11,
+          "requested_name": "Commands::GlyphRemovalCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewPropCommand",
+      "id": 51,
+      "opcode": "0x0033",
+      "client_encode": "0x14085d798",
+      "client_decode": "0x140857d48",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/prop_protocol.py",
+          "line": 18,
+          "requested_name": "Commands::NewPropCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardPropCommand",
+      "id": 52,
+      "opcode": "0x0034",
+      "client_encode": "0x14085b0b0",
+      "client_decode": "0x140855c20",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/prop_protocol.py",
+          "line": 19,
+          "requested_name": "Commands::DiscardPropCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PropInfoCommand",
+      "id": 53,
+      "opcode": "0x0035",
+      "client_encode": "0x14085e4b4",
+      "client_decode": "0x1408587c0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 63,
+          "requested_name": "Commands::PropInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PropUpdateCommand",
+      "id": 54,
+      "opcode": "0x0036",
+      "client_encode": "0x14085e594",
+      "client_decode": "0x140858870",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/prop_protocol.py",
+          "line": 20,
+          "requested_name": "Commands::PropUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PropRequestCommand",
+      "id": 55,
+      "opcode": "0x0037",
+      "client_encode": "0x14085e58c",
+      "client_decode": "0x14085885c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 34,
+          "requested_name": "Commands::PropRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PropInteractionCommand",
+      "id": 56,
+      "opcode": "0x0038",
+      "client_encode": "0x14085e4e8",
+      "client_decode": "0x140858800",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/prop_protocol.py",
+          "line": 21,
+          "requested_name": "Commands::PropInteractionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewDestroyableCommand",
+      "id": 57,
+      "opcode": "0x0039",
+      "client_encode": "0x14085c9c8",
+      "client_decode": "0x140857234",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/destroyable_protocol.py",
+          "line": 16,
+          "requested_name": "Commands::NewDestroyableCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DestroyablePropUpdateCommand",
+      "id": 58,
+      "opcode": "0x003a",
+      "client_encode": "0x14085ae9c",
+      "client_decode": "0x140855a90",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/destroyable_protocol.py",
+          "line": 19,
+          "requested_name": "Commands::DestroyablePropUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::NewLocationEffectCommand",
+      "id": 59,
+      "opcode": "0x003b",
+      "client_encode": "0x140931028",
+      "client_decode": "0x140930b58",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 66,
+          "requested_name": "StatusEffects::NewLocationEffectCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::DiscardLocationEffectCommand",
+      "id": 60,
+      "opcode": "0x003c",
+      "client_encode": "0x140930f64",
+      "client_decode": "0x140930a98",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 67,
+          "requested_name": "StatusEffects::DiscardLocationEffectCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::LocationEffectInfoCommand",
+      "id": 61,
+      "opcode": "0x003d",
+      "client_encode": "0x140930ff4",
+      "client_decode": "0x140930b18",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 65,
+          "requested_name": "StatusEffects::LocationEffectInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::NewTrapCommand",
+      "id": 62,
+      "opcode": "0x003e",
+      "client_encode": "0x14093105c",
+      "client_decode": "0x140930b98",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 68,
+          "requested_name": "StatusEffects::NewTrapCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::DiscardTrapCommand",
+      "id": 63,
+      "opcode": "0x003f",
+      "client_encode": "0x140930fac",
+      "client_decode": "0x140930ad8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 69,
+          "requested_name": "StatusEffects::DiscardTrapCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::TrapInfoCommand",
+      "id": 64,
+      "opcode": "0x0040",
+      "client_encode": "0x140931170",
+      "client_decode": "0x140930ca0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::TrapTrippedCommand",
+      "id": 65,
+      "opcode": "0x0041",
+      "client_encode": "0x1409311a4",
+      "client_decode": "0x140930ce0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 70,
+          "requested_name": "StatusEffects::TrapTrippedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::VariationInfoCommand",
+      "id": 66,
+      "opcode": "0x0042",
+      "client_encode": "0x14085fd38",
+      "client_decode": "0x140859b64",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 117,
+          "requested_name": "Commands::VariationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ExitInfoCommand",
+      "id": 67,
+      "opcode": "0x0043",
+      "client_encode": "0x14085b270",
+      "client_decode": "0x140855dc8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 118,
+          "requested_name": "Commands::ExitInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PositionMarkerInfoCommand",
+      "id": 68,
+      "opcode": "0x0044",
+      "client_encode": "0x14085e44c",
+      "client_decode": "0x140858740",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "SkillCommand",
+      "id": 69,
+      "opcode": "0x0045",
+      "client_encode": "0x1408d9668",
+      "client_decode": "0x1408d943c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 27,
+          "requested_name": "SkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "TargetSkillCommand",
+      "id": 70,
+      "opcode": "0x0046",
+      "client_encode": "0x140960c4c",
+      "client_decode": "0x140960bfc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 28,
+          "requested_name": "TargetSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "BulletSkillCommand",
+      "id": 71,
+      "opcode": "0x0047",
+      "client_encode": "0x14092a6a4",
+      "client_decode": "0x14092a630",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 29,
+          "requested_name": "BulletSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "TargetPointBulletSkillCommand",
+      "id": 72,
+      "opcode": "0x0048",
+      "client_encode": "0x1409611d4",
+      "client_decode": "0x140961148",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 30,
+          "requested_name": "TargetPointBulletSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "ShiftedSkillCommand",
+      "id": 73,
+      "opcode": "0x0049",
+      "client_encode": "0x140960544",
+      "client_decode": "0x1409604c4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 31,
+          "requested_name": "ShiftedSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "TargetBulletSkillCommand",
+      "id": 74,
+      "opcode": "0x004a",
+      "client_encode": "0x140960ee4",
+      "client_decode": "0x140960e2c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 32,
+          "requested_name": "TargetBulletSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "SustainedSkillCommand",
+      "id": 75,
+      "opcode": "0x004b",
+      "client_encode": "0x1409608c4",
+      "client_decode": "0x140960750",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 33,
+          "requested_name": "SustainedSkillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "SkillStopCommand",
+      "id": 76,
+      "opcode": "0x004c",
+      "client_encode": "0x14092a1dc",
+      "client_decode": "0x14092a168",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::StatusEffectInfoCommand",
+      "id": 77,
+      "opcode": "0x004d",
+      "client_encode": "0x140931100",
+      "client_decode": "0x140930c3c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "StatusEffects::StatusEffectCommand",
+      "id": 78,
+      "opcode": "0x004e",
+      "client_encode": "0x140931090",
+      "client_decode": "0x140930bd8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 71,
+          "requested_name": "StatusEffects::StatusEffectCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuickSlotsInfoCommand",
+      "id": 79,
+      "opcode": "0x004f",
+      "client_encode": "0x14085eba0",
+      "client_decode": "0x140858dd8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_commands.py",
+          "line": 24,
+          "requested_name": "Commands::QuickSlotsInfoCommand"
+        },
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 103,
+          "requested_name": "Commands::QuickSlotsInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuickSlotsCommand",
+      "id": 80,
+      "opcode": "0x0050",
+      "client_encode": "0x14085eb38",
+      "client_decode": "0x140858d74",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 44,
+          "requested_name": "Commands::QuickSlotsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuickbarInfoCommand",
+      "id": 81,
+      "opcode": "0x0051",
+      "client_encode": "0x14085ebd4",
+      "client_decode": "0x140858e18",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_commands.py",
+          "line": 25,
+          "requested_name": "Commands::QuickbarInfoCommand"
+        },
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 104,
+          "requested_name": "Commands::QuickbarInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LockQuickbarCommand",
+      "id": 82,
+      "opcode": "0x0052",
+      "client_encode": "0x14085c5fc",
+      "client_decode": "0x140856ed8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 45,
+          "requested_name": "Commands::LockQuickbarCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::InventoryInfoCommand",
+      "id": 83,
+      "opcode": "0x0053",
+      "client_encode": "0x14085bf18",
+      "client_decode": "0x140856890",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_commands.py",
+          "line": 26,
+          "requested_name": "Commands::InventoryInfoCommand"
+        },
+        {
+          "file": "protocol/inventory_codec.py",
+          "line": 22,
+          "requested_name": "Commands::InventoryInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::InventoryCommand",
+      "id": 84,
+      "opcode": "0x0054",
+      "client_encode": "0x14085be4c",
+      "client_decode": "0x1408567e4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 47,
+          "requested_name": "Commands::InventoryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GemRemovalResponseCommand",
+      "id": 85,
+      "opcode": "0x0055",
+      "client_encode": "0x14085b874",
+      "client_decode": "0x140856334",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gem_protocol.py",
+          "line": 33,
+          "requested_name": "Commands::GemRemovalResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CurrencyConversionCommand",
+      "id": 86,
+      "opcode": "0x0056",
+      "client_encode": "0x14085ab5c",
+      "client_decode": "0x1408557c0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "SkillBookInfoCommand",
+      "id": 87,
+      "opcode": "0x0057",
+      "client_encode": "0x1408e251c",
+      "client_decode": "0x1408e241c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 102,
+          "requested_name": "SkillBookInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RequestOfferCommand",
+      "id": 88,
+      "opcode": "0x0058",
+      "client_encode": "0x14085f07c",
+      "client_decode": "0x140859188",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 53,
+          "requested_name": "Commands::RequestOfferCommand"
+        },
+        {
+          "file": "protocol/shop_protocol.py",
+          "line": 23,
+          "requested_name": "Commands::RequestOfferCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OfferCommand",
+      "id": 89,
+      "opcode": "0x0059",
+      "client_encode": "0x14085e090",
+      "client_decode": "0x140858440",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/shop_protocol.py",
+          "line": 24,
+          "requested_name": "Commands::OfferCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TransactionCommand",
+      "id": 90,
+      "opcode": "0x005a",
+      "client_encode": "0x140888c9c",
+      "client_decode": "0x140886f80",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/commerce_protocol.py",
+          "line": 35,
+          "requested_name": "Commands::TransactionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CraftingCommand",
+      "id": 91,
+      "opcode": "0x005b",
+      "client_encode": "0x14085a824",
+      "client_decode": "0x14085551c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/inventory_economy_protocol.py",
+          "line": 43,
+          "requested_name": "Commands::CraftingCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CraftingResultCommand",
+      "id": 92,
+      "opcode": "0x005c",
+      "client_encode": "0x14085a970",
+      "client_decode": "0x140855624",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 105,
+          "requested_name": "Commands::CraftingResultCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CraftingResultAcceptanceCommand",
+      "id": 93,
+      "opcode": "0x005d",
+      "client_encode": "0x14085a920",
+      "client_decode": "0x1408555e4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/inventory_economy_protocol.py",
+          "line": 44,
+          "requested_name": "Commands::CraftingResultAcceptanceCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "MoveCommand",
+      "id": 94,
+      "opcode": "0x005e",
+      "client_encode": "0x14088e230",
+      "client_decode": "0x14088df68",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 21,
+          "requested_name": "MoveCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UnlockMapCommand",
+      "id": 95,
+      "opcode": "0x005f",
+      "client_encode": "0x14085f924",
+      "client_decode": "0x1408598a4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 49,
+          "requested_name": "Commands::UnlockMapCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TravelCommand",
+      "id": 96,
+      "opcode": "0x0060",
+      "client_encode": "0x14085f7c8",
+      "client_decode": "0x140859808",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 50,
+          "requested_name": "Commands::TravelCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RespawnCommand",
+      "id": 97,
+      "opcode": "0x0061",
+      "client_encode": "0x14085f114",
+      "client_decode": "0x140859204",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 52,
+          "requested_name": "Commands::RespawnCommand"
+        },
+        {
+          "file": "protocol/respawn_protocol.py",
+          "line": 13,
+          "requested_name": "Commands::RespawnCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::LogoutCommand",
+      "id": 98,
+      "opcode": "0x0062",
+      "client_encode": "0x14085c674",
+      "client_decode": "0x140856f3c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 22,
+          "requested_name": "Commands::LogoutCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PickupItemCommand",
+      "id": 99,
+      "opcode": "0x0063",
+      "client_encode": "0x14085e314",
+      "client_decode": "0x14085860c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 50,
+          "requested_name": "Commands::PickupItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PickupInfoCommand",
+      "id": 100,
+      "opcode": "0x0064",
+      "client_encode": "0x14085e2e0",
+      "client_decode": "0x1408585cc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 51,
+          "requested_name": "Commands::PickupInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EncounterCommand",
+      "id": 101,
+      "opcode": "0x0065",
+      "client_encode": "0x14085b0f8",
+      "client_decode": "0x140855c60",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 33,
+          "requested_name": "Commands::EncounterCommand"
+        },
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 51,
+          "requested_name": "Commands::EncounterCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TalkCommand",
+      "id": 102,
+      "opcode": "0x0066",
+      "client_encode": "0x14085f634",
+      "client_decode": "0x1408596bc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 47,
+          "requested_name": "Commands::TalkCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DeliverCommand",
+      "id": 103,
+      "opcode": "0x0067",
+      "client_encode": "0x14085adf8",
+      "client_decode": "0x140855a34",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 48,
+          "requested_name": "Commands::DeliverCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PayCommand",
+      "id": 104,
+      "opcode": "0x0068",
+      "client_encode": "0x14085e23c",
+      "client_decode": "0x140858570",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 49,
+          "requested_name": "Commands::PayCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DefendCommand",
+      "id": 105,
+      "opcode": "0x0069",
+      "client_encode": "0x14085ad54",
+      "client_decode": "0x1408559d8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 50,
+          "requested_name": "Commands::DefendCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::HitCommand",
+      "id": 106,
+      "opcode": "0x006a",
+      "client_encode": "0x14085bb6c",
+      "client_decode": "0x1408565e0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 34,
+          "requested_name": "Commands::HitCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::KillCommand",
+      "id": 107,
+      "opcode": "0x006b",
+      "client_encode": "0x14085c4a0",
+      "client_decode": "0x140856dbc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/combat_protocol.py",
+          "line": 35,
+          "requested_name": "Commands::KillCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ReviveCommand",
+      "id": 108,
+      "opcode": "0x006c",
+      "client_encode": "0x14085f238",
+      "client_decode": "0x1408592dc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/respawn_protocol.py",
+          "line": 14,
+          "requested_name": "Commands::ReviveCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ResurrectCommand",
+      "id": 109,
+      "opcode": "0x006d",
+      "client_encode": "0x14085f1a0",
+      "client_decode": "0x140859268",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::StillAliveCommand",
+      "id": 110,
+      "opcode": "0x006e",
+      "client_encode": "0x14085f5ec",
+      "client_decode": "0x14085967c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 35,
+          "requested_name": "Commands::StillAliveCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SwitchMapCommand",
+      "id": 111,
+      "opcode": "0x006f",
+      "client_encode": "0x140888bf0",
+      "client_decode": "0x140886f1c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/map_packets.py",
+          "line": 14,
+          "requested_name": "Commands::SwitchMapCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ForceTransformCommand",
+      "id": 112,
+      "opcode": "0x0070",
+      "client_encode": "0x14085b328",
+      "client_decode": "0x140855e9c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 62,
+          "requested_name": "Commands::ForceTransformCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ObstacleUpdateCommand",
+      "id": 113,
+      "opcode": "0x0071",
+      "client_encode": "0x14085e05c",
+      "client_decode": "0x140858400",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 154,
+          "requested_name": "Commands::ObstacleUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActorsLeftVicinityCommand",
+      "id": 114,
+      "opcode": "0x0072",
+      "client_encode": "0x14085a690",
+      "client_decode": "0x140855340",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 21,
+          "requested_name": "Commands::ActorsLeftVicinityCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActorsEnterVicinityCommand",
+      "id": 115,
+      "opcode": "0x0073",
+      "client_encode": "0x14085a65c",
+      "client_decode": "0x140855300",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 60,
+          "requested_name": "Commands::ActorsEnterVicinityCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SpectatorCameraCommand",
+      "id": 116,
+      "opcode": "0x0074",
+      "client_encode": "0x14085f454",
+      "client_decode": "0x1408594e0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SpectateActorCommand",
+      "id": 117,
+      "opcode": "0x0075",
+      "client_encode": "0x14085f40c",
+      "client_decode": "0x1408594a0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UpdateSpectatorCameraCommand",
+      "id": 118,
+      "opcode": "0x0076",
+      "client_encode": "0x14085fb4c",
+      "client_decode": "0x1408599e4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SetEventParticipationCommand",
+      "id": 119,
+      "opcode": "0x0077",
+      "client_encode": "0x14085f2e8",
+      "client_decode": "0x140859380",
+      "server_resolution_sites": [
+        {
+          "file": "services/events.py",
+          "line": 21,
+          "requested_name": "Commands::SetEventParticipationCommand"
+        },
+        {
+          "file": "runtime/context.py",
+          "line": 634,
+          "requested_name": "Commands::SetEventParticipationCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UseTravelItemCommand",
+      "id": 120,
+      "opcode": "0x0078",
+      "client_encode": "0x14085fc94",
+      "client_decode": "0x140859b08",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 51,
+          "requested_name": "Commands::UseTravelItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::FactionInfoCommand",
+      "id": 121,
+      "opcode": "0x0079",
+      "client_encode": "0x14085b2a4",
+      "client_decode": "0x140855e08",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 79,
+          "requested_name": "Commands::FactionInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActorStatsUpdateCommand",
+      "id": 122,
+      "opcode": "0x007a",
+      "client_encode": "0x14085a5e4",
+      "client_decode": "0x14085529c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 28,
+          "requested_name": "Commands::ActorStatsUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerLevelUpdateCommand",
+      "id": 123,
+      "opcode": "0x007b",
+      "client_encode": "0x14085e35c",
+      "client_decode": "0x14085864c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 100,
+          "requested_name": "Commands::PlayerLevelUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::XPChangedCommand",
+      "id": 124,
+      "opcode": "0x007c",
+      "client_encode": "0x14085fd6c",
+      "client_decode": "0x140859ba4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 101,
+          "requested_name": "Commands::XPChangedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupXPChangedCommand",
+      "id": 125,
+      "opcode": "0x007d",
+      "client_encode": "0x14085ba60",
+      "client_decode": "0x140856500",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::HonorPointsChangedCommand",
+      "id": 126,
+      "opcode": "0x007e",
+      "client_encode": "0x14085be04",
+      "client_decode": "0x1408567a4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 59,
+          "requested_name": "Commands::HonorPointsChangedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CurrencyChangedCommand",
+      "id": 127,
+      "opcode": "0x007f",
+      "client_encode": "0x14085aa1c",
+      "client_decode": "0x1408556dc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 99,
+          "requested_name": "Commands::CurrencyChangedCommand"
+        },
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 52,
+          "requested_name": "Commands::CurrencyChangedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ShowDeathDialogCommand",
+      "id": 128,
+      "opcode": "0x0080",
+      "client_encode": "0x14085f3fc",
+      "client_decode": "0x140859478",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/respawn_protocol.py",
+          "line": 15,
+          "requested_name": "Commands::ShowDeathDialogCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TimedOffersInfoCommand",
+      "id": 129,
+      "opcode": "0x0081",
+      "client_encode": "0x14085f768",
+      "client_decode": "0x1408597ac",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 113,
+          "requested_name": "Commands::TimedOffersInfoCommand"
+        },
+        {
+          "file": "protocol/shop_protocol.py",
+          "line": 25,
+          "requested_name": "Commands::TimedOffersInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TimedChallengesInfoCommand",
+      "id": 130,
+      "opcode": "0x0082",
+      "client_encode": "0x14085f6d8",
+      "client_decode": "0x140859718",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 111,
+          "requested_name": "Commands::TimedChallengesInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "SpecialOfferCommand",
+      "id": 131,
+      "opcode": "0x0083",
+      "client_encode": "0x140911384",
+      "client_decode": "0x140910960",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 112,
+          "requested_name": "SpecialOfferCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ConversionStoryInfoCommand",
+      "id": 132,
+      "opcode": "0x0084",
+      "client_encode": "0x14085a7f0",
+      "client_decode": "0x1408554dc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 61,
+          "requested_name": "Commands::ConversionStoryInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "CharacterGenerationCommand",
+      "id": 133,
+      "opcode": "0x0085",
+      "client_encode": "0x14090e798",
+      "client_decode": "0x14090e418",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/character_generation.py",
+          "line": 27,
+          "requested_name": "CharacterGenerationCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CharacterSelectionCommand",
+      "id": 134,
+      "opcode": "0x0086",
+      "client_encode": "0x14090f6e0",
+      "client_decode": "0x14090ef38",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/character_selection.py",
+          "line": 30,
+          "requested_name": "Commands::CharacterSelectionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NotificationCommand",
+      "id": 135,
+      "opcode": "0x0087",
+      "client_encode": "0x140913718",
+      "client_decode": "0x14091353c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 86,
+          "requested_name": "Commands::NotificationCommand"
+        },
+        {
+          "file": "protocol/reward_protocol.py",
+          "line": 27,
+          "requested_name": "Commands::NotificationCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MessageCommand",
+      "id": 136,
+      "opcode": "0x0088",
+      "client_encode": "0x14085c780",
+      "client_decode": "0x140857028",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 26,
+          "requested_name": "Commands::MessageCommand"
+        },
+        {
+          "file": "protocol/world_loot_protocol.py",
+          "line": 53,
+          "requested_name": "Commands::MessageCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestCommand",
+      "id": 137,
+      "opcode": "0x0089",
+      "client_encode": "0x14085e888",
+      "client_decode": "0x140858a78",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 29,
+          "requested_name": "Commands::QuestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestUpdateCommand",
+      "id": 138,
+      "opcode": "0x008a",
+      "client_encode": "0x14085ea88",
+      "client_decode": "0x140858cb8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 30,
+          "requested_name": "Commands::QuestUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestLogInfoCommand",
+      "id": 139,
+      "opcode": "0x008b",
+      "client_encode": "0x14085e900",
+      "client_decode": "0x140858b00",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 107,
+          "requested_name": "Commands::QuestLogInfoCommand"
+        },
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 31,
+          "requested_name": "Commands::QuestLogInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestMonsterIndicationRequestCommand",
+      "id": 140,
+      "opcode": "0x008c",
+      "client_encode": "0x14085e968",
+      "client_decode": "0x140858b80",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 32,
+          "requested_name": "Commands::QuestMonsterIndicationRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestMonsterIndicationInfoCommand",
+      "id": 141,
+      "opcode": "0x008d",
+      "client_encode": "0x14085e934",
+      "client_decode": "0x140858b40",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 35,
+          "requested_name": "Commands::QuestMonsterIndicationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestTriggerIndicationRequestCommand",
+      "id": 142,
+      "opcode": "0x008e",
+      "client_encode": "0x14085e9f8",
+      "client_decode": "0x140858c1c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 38,
+          "requested_name": "Commands::QuestTriggerIndicationRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestTriggerIndicationInfoCommand",
+      "id": 143,
+      "opcode": "0x008f",
+      "client_encode": "0x14085e9c4",
+      "client_decode": "0x140858bdc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 41,
+          "requested_name": "Commands::QuestTriggerIndicationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestDisableCommand",
+      "id": 144,
+      "opcode": "0x0090",
+      "client_encode": "0x14085e8f8",
+      "client_decode": "0x140858aec",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 44,
+          "requested_name": "Commands::QuestDisableCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ChapterUnlockedCommand",
+      "id": 145,
+      "opcode": "0x0091",
+      "client_encode": "0x14085a7bc",
+      "client_decode": "0x14085549c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 45,
+          "requested_name": "Commands::ChapterUnlockedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ChapterProgressCommand",
+      "id": 146,
+      "opcode": "0x0092",
+      "client_encode": "0x14085a768",
+      "client_decode": "0x140855438",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 108,
+          "requested_name": "Commands::ChapterProgressCommand"
+        },
+        {
+          "file": "protocol/quest_protocol.py",
+          "line": 46,
+          "requested_name": "Commands::ChapterProgressCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DailyChallengeSelectionCommand",
+      "id": 147,
+      "opcode": "0x0093",
+      "client_encode": "0x14085abd8",
+      "client_decode": "0x140855840",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/daily_challenge_protocol.py",
+          "line": 9,
+          "requested_name": "Commands::DailyChallengeSelectionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DailyChallengeProgressCommand",
+      "id": 148,
+      "opcode": "0x0094",
+      "client_encode": "0x14085aba4",
+      "client_decode": "0x140855800",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 110,
+          "requested_name": "Commands::DailyChallengeProgressCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupListCommand",
+      "id": 149,
+      "opcode": "0x0095",
+      "client_encode": "0x1408ac730",
+      "client_decode": "0x1408aab3c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 29,
+          "requested_name": "Commands::GroupListCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupStatusCommand",
+      "id": 150,
+      "opcode": "0x0096",
+      "client_encode": "0x1408acb48",
+      "client_decode": "0x1408aae8c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 28,
+          "requested_name": "Commands::GroupStatusCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupFoundationCommand",
+      "id": 151,
+      "opcode": "0x0097",
+      "client_encode": "0x1408abfc8",
+      "client_decode": "0x1408aa704",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 22,
+          "requested_name": "Commands::GroupFoundationCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupFoundationResponseCommand",
+      "id": 152,
+      "opcode": "0x0098",
+      "client_encode": "0x1408ac0f8",
+      "client_decode": "0x1408aa79c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 23,
+          "requested_name": "Commands::GroupFoundationResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupInviteCommand",
+      "id": 153,
+      "opcode": "0x0099",
+      "client_encode": "0x1408ac284",
+      "client_decode": "0x1408aa89c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 24,
+          "requested_name": "Commands::GroupInviteCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupMultipleInviteCommand",
+      "id": 154,
+      "opcode": "0x009a",
+      "client_encode": "0x1408ac97c",
+      "client_decode": "0x1408aad3c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 70,
+          "requested_name": "Commands::GroupMultipleInviteCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupInvitationResponseCommand",
+      "id": 155,
+      "opcode": "0x009b",
+      "client_encode": "0x1408ac1ac",
+      "client_decode": "0x1408aa810",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 25,
+          "requested_name": "Commands::GroupInvitationResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupJoinRequestCommand",
+      "id": 156,
+      "opcode": "0x009c",
+      "client_encode": "0x1408ac388",
+      "client_decode": "0x1408aa91c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 71,
+          "requested_name": "Commands::GroupJoinRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupJoinRequestResponseCommand",
+      "id": 157,
+      "opcode": "0x009d",
+      "client_encode": "0x1408ac4e4",
+      "client_decode": "0x1408aa9d4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 72,
+          "requested_name": "Commands::GroupJoinRequestResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupKickCommand",
+      "id": 158,
+      "opcode": "0x009e",
+      "client_encode": "0x1408ac61c",
+      "client_decode": "0x1408aaa80",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 73,
+          "requested_name": "Commands::GroupKickCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupLeaveCommand",
+      "id": 159,
+      "opcode": "0x009f",
+      "client_encode": "0x1408ac6e8",
+      "client_decode": "0x1408aaafc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 26,
+          "requested_name": "Commands::GroupLeaveCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupEditCommand",
+      "id": 160,
+      "opcode": "0x00a0",
+      "client_encode": "0x1408abd30",
+      "client_decode": "0x1408aa5a0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 74,
+          "requested_name": "Commands::GroupEditCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupEditResponseCommand",
+      "id": 161,
+      "opcode": "0x00a1",
+      "client_encode": "0x1408abe60",
+      "client_decode": "0x1408aa638",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 75,
+          "requested_name": "Commands::GroupEditResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupingFailedCommand",
+      "id": 162,
+      "opcode": "0x00a2",
+      "client_encode": "0x1408acc90",
+      "client_decode": "0x1408aafa8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 27,
+          "requested_name": "Commands::GroupingFailedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupCandidatesRequestCommand",
+      "id": 163,
+      "opcode": "0x00a3",
+      "client_encode": "0x1408abc3c",
+      "client_decode": "0x1408aa4c8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 76,
+          "requested_name": "Commands::GroupCandidatesRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupCandidatesResponseCommand",
+      "id": 164,
+      "opcode": "0x00a4",
+      "client_encode": "0x1408abcd4",
+      "client_decode": "0x1408aa544",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 77,
+          "requested_name": "Commands::GroupCandidatesResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildListCommand",
+      "id": 165,
+      "opcode": "0x00a5",
+      "client_encode": "0x1408ad328",
+      "client_decode": "0x1408ab36c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 39,
+          "requested_name": "Commands::GuildListCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildStatusCommand",
+      "id": 166,
+      "opcode": "0x00a6",
+      "client_encode": "0x1408ad7a8",
+      "client_decode": "0x1408ab684",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 75,
+          "requested_name": "Commands::GuildStatusCommand"
+        },
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 40,
+          "requested_name": "Commands::GuildStatusCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildFoundationCommand",
+      "id": 167,
+      "opcode": "0x00a7",
+      "client_encode": "0x1408acd4c",
+      "client_decode": "0x1408ab024",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 50,
+          "requested_name": "Commands::GuildFoundationCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildFoundationResponseCommand",
+      "id": 168,
+      "opcode": "0x00a8",
+      "client_encode": "0x1408ace7c",
+      "client_decode": "0x1408ab0bc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 51,
+          "requested_name": "Commands::GuildFoundationResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildInviteCommand",
+      "id": 169,
+      "opcode": "0x00a9",
+      "client_encode": "0x1408ad098",
+      "client_decode": "0x1408ab1f8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 52,
+          "requested_name": "Commands::GuildInviteCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildInvitationResponseCommand",
+      "id": 170,
+      "opcode": "0x00aa",
+      "client_encode": "0x1408acfc0",
+      "client_decode": "0x1408ab16c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 53,
+          "requested_name": "Commands::GuildInvitationResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildKickCommand",
+      "id": 171,
+      "opcode": "0x00ab",
+      "client_encode": "0x1408ad214",
+      "client_decode": "0x1408ab2b0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 78,
+          "requested_name": "Commands::GuildKickCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildLeaveCommand",
+      "id": 172,
+      "opcode": "0x00ac",
+      "client_encode": "0x1408ad2e0",
+      "client_decode": "0x1408ab32c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 54,
+          "requested_name": "Commands::GuildLeaveCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildNameEditCommand",
+      "id": 173,
+      "opcode": "0x00ad",
+      "client_encode": "0x1408ad50c",
+      "client_decode": "0x1408ab520",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 79,
+          "requested_name": "Commands::GuildNameEditCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildNameEditResponseCommand",
+      "id": 174,
+      "opcode": "0x00ae",
+      "client_encode": "0x1408ad63c",
+      "client_decode": "0x1408ab5b8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 80,
+          "requested_name": "Commands::GuildNameEditResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::BuddyListCommand",
+      "id": 175,
+      "opcode": "0x00af",
+      "client_encode": "0x1408abae4",
+      "client_decode": "0x1408aa3c0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 47,
+          "requested_name": "Commands::BuddyListCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::BuddyStatusCommand",
+      "id": 176,
+      "opcode": "0x00b0",
+      "client_encode": "0x1408abbcc",
+      "client_decode": "0x1408aa454",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 48,
+          "requested_name": "Commands::BuddyStatusCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::IgnoredListCommand",
+      "id": 177,
+      "opcode": "0x00b1",
+      "client_encode": "0x1408ad920",
+      "client_decode": "0x1408ab784",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 81,
+          "requested_name": "Commands::IgnoredListCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::IgnoredStatusCommand",
+      "id": 178,
+      "opcode": "0x00b2",
+      "client_encode": "0x1408ad9d4",
+      "client_decode": "0x1408ab7f8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 76,
+          "requested_name": "Commands::IgnoredStatusCommand"
+        },
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 49,
+          "requested_name": "Commands::IgnoredStatusCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerQueryCommand",
+      "id": 179,
+      "opcode": "0x00b3",
+      "client_encode": "0x1408ada44",
+      "client_decode": "0x1408ab86c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 29,
+          "requested_name": "Commands::PlayerQueryCommand"
+        },
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 55,
+          "requested_name": "Commands::PlayerQueryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PlayerQueryResultCommand",
+      "id": 180,
+      "opcode": "0x00b4",
+      "client_encode": "0x1408adaf8",
+      "client_decode": "0x1408ab8e0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 30,
+          "requested_name": "Commands::PlayerQueryResultCommand"
+        },
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 87,
+          "requested_name": "Commands::PlayerQueryResultCommand"
+        },
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 56,
+          "requested_name": "Commands::PlayerQueryResultCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupQueryCommand",
+      "id": 181,
+      "opcode": "0x00b5",
+      "client_encode": "0x1408aca38",
+      "client_decode": "0x1408aadbc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 57,
+          "requested_name": "Commands::GroupQueryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupQueryResultCommand",
+      "id": 182,
+      "opcode": "0x00b6",
+      "client_encode": "0x1408acaec",
+      "client_decode": "0x1408aae30",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 58,
+          "requested_name": "Commands::GroupQueryResultCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupMemberQueryCommand",
+      "id": 183,
+      "opcode": "0x00b7",
+      "client_encode": "0x1408ac874",
+      "client_decode": "0x1408aac54",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 59,
+          "requested_name": "Commands::GroupMemberQueryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupMemberQueryResultCommand",
+      "id": 184,
+      "opcode": "0x00b8",
+      "client_encode": "0x1408ac8e4",
+      "client_decode": "0x1408aacb0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 60,
+          "requested_name": "Commands::GroupMemberQueryResultCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildMessageOfTheDayCommand",
+      "id": 185,
+      "opcode": "0x00b9",
+      "client_encode": "0x1408ad468",
+      "client_decode": "0x1408ab484",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 82,
+          "requested_name": "Commands::GuildMessageOfTheDayCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildMessageOfTheDayRequestCommand",
+      "id": 186,
+      "opcode": "0x00ba",
+      "client_encode": "0x1408ad4c4",
+      "client_decode": "0x1408ab4e0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 36,
+          "requested_name": "Commands::GuildMessageOfTheDayRequestCommand"
+        },
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 83,
+          "requested_name": "Commands::GuildMessageOfTheDayRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GuildMessageOfTheDayChangeCommand",
+      "id": 187,
+      "opcode": "0x00bb",
+      "client_encode": "0x1408ad40c",
+      "client_decode": "0x1408ab428",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/social_protocol.py",
+          "line": 84,
+          "requested_name": "Commands::GuildMessageOfTheDayChangeCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SocialUpdateLevelCommand",
+      "id": 188,
+      "opcode": "0x00bc",
+      "client_encode": "0x1408adc1c",
+      "client_decode": "0x1408ab9b0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SocialRenamePlayerCommand",
+      "id": 189,
+      "opcode": "0x00bd",
+      "client_encode": "0x1408adb54",
+      "client_decode": "0x1408ab93c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::TeamStatusCommand",
+      "id": 190,
+      "opcode": "0x00be",
+      "client_encode": "0x1408adcdc",
+      "client_decode": "0x1408aba44",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPFlagCommand",
+      "id": 191,
+      "opcode": "0x00bf",
+      "client_encode": "0x1408b4bcc",
+      "client_decode": "0x1408b3d40",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_protocol.py",
+          "line": 11,
+          "requested_name": "PVP::PVPFlagCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPMatchOverCommand",
+      "id": 192,
+      "opcode": "0x00c0",
+      "client_encode": "0x1408b4da8",
+      "client_decode": "0x1408b3ed4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 44,
+          "requested_name": "PVP::PVPMatchOverCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPMatchStartCommand",
+      "id": 193,
+      "opcode": "0x00c1",
+      "client_encode": "0x1408b4e48",
+      "client_decode": "0x1408b3f50",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 45,
+          "requested_name": "PVP::PVPMatchStartCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPMatchCountdownCommand",
+      "id": 194,
+      "opcode": "0x00c2",
+      "client_encode": "0x1408b4c50",
+      "client_decode": "0x1408b3da4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 46,
+          "requested_name": "PVP::PVPMatchCountdownCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPMatchInfoCommand",
+      "id": 195,
+      "opcode": "0x00c3",
+      "client_encode": "0x1408b4cdc",
+      "client_decode": "0x1408b3e28",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 47,
+          "requested_name": "PVP::PVPMatchInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPEventCommand",
+      "id": 196,
+      "opcode": "0x00c4",
+      "client_encode": "0x1408b4b50",
+      "client_decode": "0x1408b3cc0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 60,
+          "requested_name": "PVP::PVPEventCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPStateCommand",
+      "id": 197,
+      "opcode": "0x00c5",
+      "client_encode": "0x1408b4ee8",
+      "client_decode": "0x1408b3fc4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 61,
+          "requested_name": "PVP::PVPStateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::LeavePVPCommand",
+      "id": 198,
+      "opcode": "0x00c6",
+      "client_encode": "0x1408b4a38",
+      "client_decode": "0x1408b3bf4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 48,
+          "requested_name": "PVP::LeavePVPCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::RefillPVPServerCommand",
+      "id": 199,
+      "opcode": "0x00c7",
+      "client_encode": "0x1408b4f30",
+      "client_decode": "0x1408b4020",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::StageInfoCommand",
+      "id": 200,
+      "opcode": "0x00c8",
+      "client_encode": "0x1408b5038",
+      "client_decode": "0x1408b4118",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 62,
+          "requested_name": "PVP::StageInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPMatchDescriptionCommand",
+      "id": 201,
+      "opcode": "0x00c9",
+      "client_encode": "0x1408b4c58",
+      "client_decode": "0x1408b3db8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 50,
+          "requested_name": "PVP::PVPMatchDescriptionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::SetBattlegroundIdCommand",
+      "id": 202,
+      "opcode": "0x00ca",
+      "client_encode": "0x1408b4fbc",
+      "client_decode": "0x1408b4098",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 49,
+          "requested_name": "PVP::SetBattlegroundIdCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::ShowPVPDeathDialogCommand",
+      "id": 203,
+      "opcode": "0x00cb",
+      "client_encode": "0x1408b4ff0",
+      "client_decode": "0x1408b40d8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 51,
+          "requested_name": "PVP::ShowPVPDeathDialogCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::PVPEventProgressUpdateCommand",
+      "id": 204,
+      "opcode": "0x00cc",
+      "client_encode": "0x1408b4b84",
+      "client_decode": "0x1408b3d00",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 63,
+          "requested_name": "PVP::PVPEventProgressUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::JoinMatchQueueCommand",
+      "id": 205,
+      "opcode": "0x00cd",
+      "client_encode": "0x1408b48a0",
+      "client_decode": "0x1408b3a78",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 52,
+          "requested_name": "PVP::JoinMatchQueueCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::JoinMatchQueueResponseCommand",
+      "id": 206,
+      "opcode": "0x00ce",
+      "client_encode": "0x1408b49d4",
+      "client_decode": "0x1408b3b98",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 53,
+          "requested_name": "PVP::JoinMatchQueueResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::JoinMatchQueueInfoCommand",
+      "id": 207,
+      "opcode": "0x00cf",
+      "client_encode": "0x1408b4910",
+      "client_decode": "0x1408b3aec",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 54,
+          "requested_name": "PVP::JoinMatchQueueInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::AbortMatchQueueCommand",
+      "id": 208,
+      "opcode": "0x00d0",
+      "client_encode": "0x1408b42a0",
+      "client_decode": "0x1408b35a4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 55,
+          "requested_name": "PVP::AbortMatchQueueCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::JoinBattleGroundCommand",
+      "id": 209,
+      "opcode": "0x00d1",
+      "client_encode": "0x1408b46fc",
+      "client_decode": "0x1408b3920",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 56,
+          "requested_name": "PVP::JoinBattleGroundCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::JoinBattlegroundResponseCommand",
+      "id": 210,
+      "opcode": "0x00d2",
+      "client_encode": "0x1408b47bc",
+      "client_decode": "0x1408b39cc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 57,
+          "requested_name": "PVP::JoinBattlegroundResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::BattlegroundInviteCommand",
+      "id": 211,
+      "opcode": "0x00d3",
+      "client_encode": "0x1408b4420",
+      "client_decode": "0x1408b36ec",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::BattlegroundInviteResponseCommand",
+      "id": 212,
+      "opcode": "0x00d4",
+      "client_encode": "0x1408b44a4",
+      "client_decode": "0x1408b3760",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::BattlegroundEventCommand",
+      "id": 213,
+      "opcode": "0x00d5",
+      "client_encode": "0x1408b439c",
+      "client_decode": "0x1408b3678",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::MatchMakingInfoCommand",
+      "id": 214,
+      "opcode": "0x00d6",
+      "client_encode": "0x1408b4a88",
+      "client_decode": "0x1408b3c34",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/pvp_match_protocol.py",
+          "line": 58,
+          "requested_name": "PVP::MatchMakingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::AutoBalanceRequestCommand",
+      "id": 215,
+      "opcode": "0x00d7",
+      "client_encode": "0x1408b4368",
+      "client_decode": "0x1408b3638",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::EnableAutoBalanceCommand",
+      "id": 216,
+      "opcode": "0x00d8",
+      "client_encode": "0x1408b4684",
+      "client_decode": "0x1408b38bc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::BattlegroundRegistrationResultCommand",
+      "id": 217,
+      "opcode": "0x00d9",
+      "client_encode": "0x1408b45d8",
+      "client_decode": "0x1408b3828",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::NewEventCommand",
+      "id": 218,
+      "opcode": "0x00da",
+      "client_encode": "0x140888840",
+      "client_decode": "0x140886c7c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DiscardEventCommand",
+      "id": 219,
+      "opcode": "0x00db",
+      "client_encode": "0x140887748",
+      "client_decode": "0x140886088",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EventUpdateCommand",
+      "id": 220,
+      "opcode": "0x00dc",
+      "client_encode": "0x140887790",
+      "client_decode": "0x1408860c8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 109,
+          "requested_name": "Commands::EventUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActiveEventsCommand",
+      "id": 221,
+      "opcode": "0x00dd",
+      "client_encode": "0x140887324",
+      "client_decode": "0x140885d44",
+      "server_resolution_sites": [
+        {
+          "file": "runtime/context.py",
+          "line": 635,
+          "requested_name": "Commands::ActiveEventsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EventParticipationInfoCommand",
+      "id": 222,
+      "opcode": "0x00de",
+      "client_encode": "0x14085b148",
+      "client_decode": "0x140855cb4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 116,
+          "requested_name": "Commands::EventParticipationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EventProgressInfoCommand",
+      "id": 223,
+      "opcode": "0x00df",
+      "client_encode": "0x14085b23c",
+      "client_decode": "0x140855d88",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 115,
+          "requested_name": "Commands::EventProgressInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EventProgressChangedCommand",
+      "id": 224,
+      "opcode": "0x00e0",
+      "client_encode": "0x14085b17c",
+      "client_decode": "0x140855cf4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 88,
+          "requested_name": "Commands::EventProgressChangedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "ChatClientLoggedInCommand",
+      "id": 225,
+      "opcode": "0x00e1",
+      "client_encode": "0x14081df18",
+      "client_decode": "0x14081deb0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 37,
+          "requested_name": "ChatClientLoggedInCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "ChatErrorReportCommand",
+      "id": 226,
+      "opcode": "0x00e2",
+      "client_encode": "0x14081e278",
+      "client_decode": "0x14081e12c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "ChatServiceStartedCommand",
+      "id": 229,
+      "opcode": "0x00e5",
+      "client_encode": "0x140bba4bc",
+      "client_decode": "0x140bba4b8",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PreloadRessourceCommand",
+      "id": 230,
+      "opcode": "0x00e6",
+      "client_encode": "0x14085e480",
+      "client_decode": "0x140858780",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ClientAverageFrameInfoTrackingCommand",
+      "id": 231,
+      "opcode": "0x00e7",
+      "client_encode": "0x1408873a0",
+      "client_decode": "0x140885dc4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 56,
+          "requested_name": "Commands::ClientAverageFrameInfoTrackingCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ClientCurrentPositionFrameInfoTrackingCommand",
+      "id": 232,
+      "opcode": "0x00e8",
+      "client_encode": "0x140887494",
+      "client_decode": "0x140885e70",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 57,
+          "requested_name": "Commands::ClientCurrentPositionFrameInfoTrackingCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ClientLogEventCommand",
+      "id": 233,
+      "opcode": "0x00e9",
+      "client_encode": "0x1408876e0",
+      "client_decode": "0x140886024",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 55,
+          "requested_name": "Commands::ClientLogEventCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorRankingInfoCommand",
+      "id": 234,
+      "opcode": "0x00ea",
+      "client_encode": "0x1409246e4",
+      "client_decode": "0x14092346c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 64,
+          "requested_name": "Ranking::HonorRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorRankingResponseCommand",
+      "id": 235,
+      "opcode": "0x00eb",
+      "client_encode": "0x140924a5c",
+      "client_decode": "0x140923764",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 65,
+          "requested_name": "Ranking::HonorRankingResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorRankingMatchUpdateCommand",
+      "id": 236,
+      "opcode": "0x00ec",
+      "client_encode": "0x1409247c8",
+      "client_decode": "0x140923544",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 66,
+          "requested_name": "Ranking::HonorRankingMatchUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorRankingMatchUpdateResponseCommand",
+      "id": 237,
+      "opcode": "0x00ed",
+      "client_encode": "0x1409249b0",
+      "client_decode": "0x1409236d0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorRankingUpdateCommand",
+      "id": 238,
+      "opcode": "0x00ee",
+      "client_encode": "0x140924b74",
+      "client_decode": "0x140923880",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 68,
+          "requested_name": "Ranking::HonorRankingUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorOverallUserRankingInfoCommand",
+      "id": 239,
+      "opcode": "0x00ef",
+      "client_encode": "0x140924534",
+      "client_decode": "0x1409232e4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 69,
+          "requested_name": "Ranking::HonorOverallUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorOverallUserRankingResponseCommand",
+      "id": 240,
+      "opcode": "0x00f0",
+      "client_encode": "0x1409245f4",
+      "client_decode": "0x140923388",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 71,
+          "requested_name": "Ranking::HonorOverallUserRankingResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorLocalUserRankingInfoCommand",
+      "id": 241,
+      "opcode": "0x00f1",
+      "client_encode": "0x14092427c",
+      "client_decode": "0x140923094",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 73,
+          "requested_name": "Ranking::HonorLocalUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorLocalUserRankingInfoResponseCommand",
+      "id": 242,
+      "opcode": "0x00f2",
+      "client_encode": "0x1409242d8",
+      "client_decode": "0x1409230f0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 75,
+          "requested_name": "Ranking::HonorLocalUserRankingInfoResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorOverallLocalUserRankingInfoCommand",
+      "id": 243,
+      "opcode": "0x00f3",
+      "client_encode": "0x140924468",
+      "client_decode": "0x140923228",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 77,
+          "requested_name": "Ranking::HonorOverallLocalUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::HonorOverallLocalUserRankingInfoResponseCommand",
+      "id": 244,
+      "opcode": "0x00f4",
+      "client_encode": "0x1409244b0",
+      "client_decode": "0x140923268",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 79,
+          "requested_name": "Ranking::HonorOverallLocalUserRankingInfoResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldUserRankingInfoCommand",
+      "id": 245,
+      "opcode": "0x00f5",
+      "client_encode": "0x1409250dc",
+      "client_decode": "0x140923d68",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 81,
+          "requested_name": "Ranking::ParallelWorldUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldUserRankingResponseCommand",
+      "id": 246,
+      "opcode": "0x00f6",
+      "client_encode": "0x1409251d8",
+      "client_decode": "0x140923e5c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 83,
+          "requested_name": "Ranking::ParallelWorldUserRankingResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldLocalUserRankingInfoCommand",
+      "id": 247,
+      "opcode": "0x00f7",
+      "client_encode": "0x140924f4c",
+      "client_decode": "0x140923bf4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 85,
+          "requested_name": "Ranking::ParallelWorldLocalUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldLocalUserRankingResponseCommand",
+      "id": 248,
+      "opcode": "0x00f8",
+      "client_encode": "0x140924fbc",
+      "client_decode": "0x140923c68",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 87,
+          "requested_name": "Ranking::ParallelWorldLocalUserRankingResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldUserRankingUpdateCommand",
+      "id": 249,
+      "opcode": "0x00f9",
+      "client_encode": "0x140925304",
+      "client_decode": "0x140923f94",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 89,
+          "requested_name": "Ranking::ParallelWorldUserRankingUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::ParallelWorldUserRankingUpdateResponseCommand",
+      "id": 250,
+      "opcode": "0x00fa",
+      "client_encode": "0x1409254d4",
+      "client_decode": "0x140924120",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::OverallUserRankingInfoCommand",
+      "id": 251,
+      "opcode": "0x00fb",
+      "client_encode": "0x140924d74",
+      "client_decode": "0x140923a38",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 91,
+          "requested_name": "Ranking::OverallUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::OverallUserRankingResponseCommand",
+      "id": 252,
+      "opcode": "0x00fc",
+      "client_encode": "0x140924e48",
+      "client_decode": "0x140923af4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 93,
+          "requested_name": "Ranking::OverallUserRankingResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::OverallLocalUserRankingInfoCommand",
+      "id": 253,
+      "opcode": "0x00fd",
+      "client_encode": "0x140924c80",
+      "client_decode": "0x140923948",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 95,
+          "requested_name": "Ranking::OverallLocalUserRankingInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Ranking::OverallLocalUserRankingInfoResponseCommand",
+      "id": 254,
+      "opcode": "0x00fe",
+      "client_encode": "0x140924cdc",
+      "client_decode": "0x1409239a4",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/ranking_protocol.py",
+          "line": 97,
+          "requested_name": "Ranking::OverallLocalUserRankingInfoResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ActivateGodModeCommand",
+      "id": 255,
+      "opcode": "0x00ff",
+      "client_encode": "0x14085a54c",
+      "client_decode": "0x14085521c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GodModeKillCommand",
+      "id": 256,
+      "opcode": "0x0100",
+      "client_encode": "0x14085b97c",
+      "client_decode": "0x14085642c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GodModeTeleportCommand",
+      "id": 257,
+      "opcode": "0x0101",
+      "client_encode": "0x14085b9ec",
+      "client_decode": "0x140856488",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GodModeCreateItemCommand",
+      "id": 258,
+      "opcode": "0x0102",
+      "client_encode": "0x14085b918",
+      "client_decode": "0x1408563d0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GodModeToggleLootDropCommand",
+      "id": 259,
+      "opcode": "0x0103",
+      "client_encode": "0x14085ba58",
+      "client_decode": "0x1408564ec",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DebugMonsterInfoCommand",
+      "id": 260,
+      "opcode": "0x0104",
+      "client_encode": "0x14085aca4",
+      "client_decode": "0x14085591c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DebugMonsterRequestCommand",
+      "id": 261,
+      "opcode": "0x0105",
+      "client_encode": "0x14085ad0c",
+      "client_decode": "0x140855998",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "DebugSpecialOfferCommand",
+      "id": 262,
+      "opcode": "0x0106",
+      "client_encode": "0x140911e60",
+      "client_decode": "0x140911de8",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DebugDamageComputationSkillCommand",
+      "id": 263,
+      "opcode": "0x0107",
+      "client_encode": "0x14085ac70",
+      "client_decode": "0x1408558dc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::DebugDamageComputationEffectCommand",
+      "id": 264,
+      "opcode": "0x0108",
+      "client_encode": "0x14085ac3c",
+      "client_decode": "0x14085589c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::PaymentForceLogoutCommand",
+      "id": 265,
+      "opcode": "0x0109",
+      "client_encode": "0x140888874",
+      "client_decode": "0x140886cbc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OCPOfferRequestCommand",
+      "id": 266,
+      "opcode": "0x010a",
+      "client_encode": "0x14085dfd0",
+      "client_decode": "0x14085836c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 38,
+          "requested_name": "Commands::OCPOfferRequestCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OCPMethodsCommand",
+      "id": 267,
+      "opcode": "0x010b",
+      "client_encode": "0x14085df9c",
+      "client_decode": "0x14085832c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 77,
+          "requested_name": "Commands::OCPMethodsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OCPOffersChangedCommand",
+      "id": 268,
+      "opcode": "0x010c",
+      "client_encode": "0x14085e054",
+      "client_decode": "0x1408583ec",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OCPOfferResponseCommand",
+      "id": 269,
+      "opcode": "0x010d",
+      "client_encode": "0x14085e020",
+      "client_decode": "0x1408583ac",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 78,
+          "requested_name": "Commands::OCPOfferResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OCPBookingCommand",
+      "id": 270,
+      "opcode": "0x010e",
+      "client_encode": "0x14085dec8",
+      "client_decode": "0x1408582c8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/reward_protocol.py",
+          "line": 29,
+          "requested_name": "Commands::OCPBookingCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RedeemVoucherCommand",
+      "id": 271,
+      "opcode": "0x010f",
+      "client_encode": "0x14085ecac",
+      "client_decode": "0x140858efc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RedeemVoucherResponseCommand",
+      "id": 272,
+      "opcode": "0x0110",
+      "client_encode": "0x14085ed24",
+      "client_decode": "0x140858f3c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::OpenPaymentDeeplinkCommand",
+      "id": 273,
+      "opcode": "0x0111",
+      "client_encode": "0x14085e1c4",
+      "client_decode": "0x140858530",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::StagingSignalCommand",
+      "id": 274,
+      "opcode": "0x0112",
+      "client_encode": "0x14085f4ec",
+      "client_decode": "0x14085955c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 39,
+          "requested_name": "Commands::StagingSignalCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Achievements::AchievementInfoCommand",
+      "id": 275,
+      "opcode": "0x0113",
+      "client_encode": "0x1407609e8",
+      "client_decode": "0x14076094c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 89,
+          "requested_name": "Achievements::AchievementInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SetTitleCommand",
+      "id": 276,
+      "opcode": "0x0114",
+      "client_encode": "0x14085f364",
+      "client_decode": "0x1408593dc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 54,
+          "requested_name": "Commands::SetTitleCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Achievements::ClearDungeonInfoCommand",
+      "id": 277,
+      "opcode": "0x0115",
+      "client_encode": "0x140760a1c",
+      "client_decode": "0x14076098c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::SelectTalentCommand",
+      "id": 278,
+      "opcode": "0x0116",
+      "client_encode": "0x1409368c0",
+      "client_decode": "0x140936678",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/talent_protocol.py",
+          "line": 18,
+          "requested_name": "Talents::SelectTalentCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::DeselectTalentCommand",
+      "id": 279,
+      "opcode": "0x0117",
+      "client_encode": "0x140936764",
+      "client_decode": "0x14093650c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/talent_protocol.py",
+          "line": 22,
+          "requested_name": "Talents::DeselectTalentCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::EnableTalentPreselectionCommand",
+      "id": 280,
+      "opcode": "0x0118",
+      "client_encode": "0x140936798",
+      "client_decode": "0x14093654c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/talent_protocol.py",
+          "line": 19,
+          "requested_name": "Talents::EnableTalentPreselectionCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::TalentCategoryPointsInfoCommand",
+      "id": 281,
+      "opcode": "0x0119",
+      "client_encode": "0x1409368f4",
+      "client_decode": "0x1409366b8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 90,
+          "requested_name": "Talents::TalentCategoryPointsInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "TalentSelectionInfoCommand",
+      "id": 282,
+      "opcode": "0x011a",
+      "client_encode": "0x140935a44",
+      "client_decode": "0x1409355cc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 91,
+          "requested_name": "TalentSelectionInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::ResetTalentsCommand",
+      "id": 283,
+      "opcode": "0x011b",
+      "client_encode": "0x140936864",
+      "client_decode": "0x14093661c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/talent_protocol.py",
+          "line": 20,
+          "requested_name": "Talents::ResetTalentsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Talents::ResetTalentCategoryCommand",
+      "id": 284,
+      "opcode": "0x011c",
+      "client_encode": "0x1409367f4",
+      "client_decode": "0x1409365a8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/talent_protocol.py",
+          "line": 21,
+          "requested_name": "Talents::ResetTalentCategoryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::FightingCapabilityUpdateCommand",
+      "id": 285,
+      "opcode": "0x011d",
+      "client_encode": "0x14085b2e0",
+      "client_decode": "0x140855e5c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RequestFindRandomMonsterCommand",
+      "id": 286,
+      "opcode": "0x011e",
+      "client_encode": "0x14085f074",
+      "client_decode": "0x140859174",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::BeginAutoplayCommand",
+      "id": 287,
+      "opcode": "0x011f",
+      "client_encode": "0x14085a760",
+      "client_decode": "0x140855424",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::EndAutoplayCommand",
+      "id": 288,
+      "opcode": "0x0120",
+      "client_encode": "0x14085b140",
+      "client_decode": "0x140855ca0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuickResurrectGroupMemberCommand",
+      "id": 289,
+      "opcode": "0x0121",
+      "client_encode": "0x14085eaf0",
+      "client_decode": "0x140858d34",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::CharacterServiceAccountLogoutCommand",
+      "id": 290,
+      "opcode": "0x0122",
+      "client_encode": "0x140887358",
+      "client_decode": "0x140885d84",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::QuestTriggerSignalCommand",
+      "id": 291,
+      "opcode": "0x0123",
+      "client_encode": "0x14085ea54",
+      "client_decode": "0x140858c78",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/prop_protocol.py",
+          "line": 24,
+          "requested_name": "Commands::QuestTriggerSignalCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletInfoCommand",
+      "id": 292,
+      "opcode": "0x0124",
+      "client_encode": "0x14085b46c",
+      "client_decode": "0x140855fd4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletResultCommand",
+      "id": 293,
+      "opcode": "0x0125",
+      "client_encode": "0x14085b5bc",
+      "client_decode": "0x1408560f8",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletAbortionCommand",
+      "id": 294,
+      "opcode": "0x0126",
+      "client_encode": "0x14085b3f4",
+      "client_decode": "0x140855f5c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletConversionCommand",
+      "id": 295,
+      "opcode": "0x0127",
+      "client_encode": "0x14085b464",
+      "client_decode": "0x140855fc0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletStartCommand",
+      "id": 296,
+      "opcode": "0x0128",
+      "client_encode": "0x14085b82c",
+      "client_decode": "0x1408562f4",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletNotificationInfoCommand",
+      "id": 297,
+      "opcode": "0x0129",
+      "client_encode": "0x14085b4dc",
+      "client_decode": "0x140856030",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 24,
+          "requested_name": "Commands::GauntletNotificationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GauntletNotificationResponseCommand",
+      "id": 298,
+      "opcode": "0x012a",
+      "client_encode": "0x14085b54c",
+      "client_decode": "0x140856094",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 25,
+          "requested_name": "Commands::GauntletNotificationResponseCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::FastPayPurchaseSuccessfulCommand",
+      "id": 299,
+      "opcode": "0x012b",
+      "client_encode": "0x14085b2d8",
+      "client_decode": "0x140855e48",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SendQuickbarsCommand",
+      "id": 300,
+      "opcode": "0x012c",
+      "client_encode": "0x140888ba0",
+      "client_decode": "0x140886ec8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 46,
+          "requested_name": "Commands::SendQuickbarsCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::StickerbookInfoCommand",
+      "id": 301,
+      "opcode": "0x012d",
+      "client_encode": "0x14085f520",
+      "client_decode": "0x14085959c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 96,
+          "requested_name": "Commands::StickerbookInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::StickerbookItemInfoCommand",
+      "id": 302,
+      "opcode": "0x012e",
+      "client_encode": "0x14085f57c",
+      "client_decode": "0x140859600",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 97,
+          "requested_name": "Commands::StickerbookItemInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UpdateStickerbookFavoriteCommand",
+      "id": 303,
+      "opcode": "0x012f",
+      "client_encode": "0x14085fb80",
+      "client_decode": "0x140859a24",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 42,
+          "requested_name": "Commands::UpdateStickerbookFavoriteCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AddStickerbookFromInventoryCommand",
+      "id": 304,
+      "opcode": "0x0130",
+      "client_encode": "0x14085a6c4",
+      "client_decode": "0x140855380",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 41,
+          "requested_name": "Commands::AddStickerbookFromInventoryCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UpgradeStickerbookItemCommand",
+      "id": 305,
+      "opcode": "0x0131",
+      "client_encode": "0x14085fc2c",
+      "client_decode": "0x140859a88",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 43,
+          "requested_name": "Commands::UpgradeStickerbookItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UseStickerBookItemCommand",
+      "id": 306,
+      "opcode": "0x0132",
+      "client_encode": "0x14085fc60",
+      "client_decode": "0x140859ac8",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/gameplay_protocol.py",
+          "line": 40,
+          "requested_name": "Commands::UseStickerBookItemCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GameCurrencyChangedCommand",
+      "id": 307,
+      "opcode": "0x0133",
+      "client_encode": "0x14085b394",
+      "client_decode": "0x140855f00",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/currency_protocol.py",
+          "line": 25,
+          "requested_name": "Commands::GameCurrencyChangedCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RecipeBookInfoCommand",
+      "id": 308,
+      "opcode": "0x0134",
+      "client_encode": "0x14085ec44",
+      "client_decode": "0x140858e7c",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 98,
+          "requested_name": "Commands::RecipeBookInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RecipeUpdateCommand",
+      "id": 309,
+      "opcode": "0x0135",
+      "client_encode": "0x14085ec78",
+      "client_decode": "0x140858ebc",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::AcceptedTierSpenderChallengesCommand",
+      "id": 310,
+      "opcode": "0x0136",
+      "client_encode": "0x14085a518",
+      "client_decode": "0x1408551dc",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/reward_protocol.py",
+          "line": 23,
+          "requested_name": "Commands::AcceptedTierSpenderChallengesCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::UpdateProgressTierSpenderChallengesCommand",
+      "id": 311,
+      "opcode": "0x0137",
+      "client_encode": "0x14085fa80",
+      "client_decode": "0x140859940",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 114,
+          "requested_name": "Commands::UpdateProgressTierSpenderChallengesCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::MapAccessLockedCommand",
+      "id": 312,
+      "opcode": "0x0138",
+      "client_encode": "0x14085c700",
+      "client_decode": "0x140856fa0",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "PVP::ResetMatchQueuesCommand",
+      "id": 313,
+      "opcode": "0x0139",
+      "client_encode": "0x1408b4fb4",
+      "client_decode": "0x1408b4084",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupXPFactorChangeCommand",
+      "id": 314,
+      "opcode": "0x013a",
+      "client_encode": "0x14085bb00",
+      "client_decode": "0x14085657c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::GroupMemberEqiupmentInfoCommand",
+      "id": 315,
+      "opcode": "0x013b",
+      "client_encode": "0x1408ac7dc",
+      "client_decode": "0x1408aabc8",
+      "server_resolution_sites": [
+        {
+          "file": "services/dispatch.py",
+          "line": 955,
+          "requested_name": "Commands::GroupMemberEqiupmentInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::RevenueRecognitionCommand",
+      "id": 316,
+      "opcode": "0x013c",
+      "client_encode": "0x140888a24",
+      "client_decode": "0x140886e10",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ItemCustomizationInfoCommand",
+      "id": 317,
+      "opcode": "0x013d",
+      "client_encode": "0x14085c1c0",
+      "client_decode": "0x140856b34",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 92,
+          "requested_name": "Commands::ItemCustomizationInfoCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ItemCustomizationUpdateCommand",
+      "id": 318,
+      "opcode": "0x013e",
+      "client_encode": "0x14085c1f4",
+      "client_decode": "0x140856b74",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/player_init_protocol.py",
+          "line": 93,
+          "requested_name": "Commands::ItemCustomizationUpdateCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::ApplyItemCustomizationChangesCommand",
+      "id": 319,
+      "opcode": "0x013f",
+      "client_encode": "0x14085a70c",
+      "client_decode": "0x1408553c0",
+      "server_resolution_sites": [
+        {
+          "file": "protocol/item_customization_protocol.py",
+          "line": 16,
+          "requested_name": "Commands::ApplyItemCustomizationChangesCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Commands::SkinPurchaseResponseCommand",
+      "id": 320,
+      "opcode": "0x0140",
+      "client_encode": "0x14085f404",
+      "client_decode": "0x14085948c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    },
+    {
+      "name": "Chat::BuiltinChatCommand",
+      "id": 1234,
+      "opcode": "0x04d2",
+      "client_encode": "0x140bb5a30",
+      "client_decode": "0x140bb5a0c",
+      "server_resolution_sites": [],
+      "status": "no_resolution_site_found",
+      "wire_layout_verified": false,
+      "native_session_verified": false
+    }
+  ],
+  "absent_in_client": {
+    "AcceptWantedThiefMissionCommand": [
+      {
+        "file": "protocol/wanted_thief_protocol.py",
+        "line": 22,
+        "requested_name": "Commands::AcceptWantedThiefMissionCommand"
+      }
+    ],
+    "AddSeasonPassExpCommand": [
+      {
+        "file": "protocol/season_pass_protocol.py",
+        "line": 22,
+        "requested_name": "Commands::AddSeasonPassExpCommand"
+      }
+    ],
+    "CameBackBindUser2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 168,
+        "requested_name": "Commands::CameBackBindUser2026Command"
+      }
+    ],
+    "GetCameBackSigninAward2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 155,
+        "requested_name": "Commands::GetCameBackSigninAward2026Command"
+      }
+    ],
+    "GetCameBackSigninAwardCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 140,
+        "requested_name": "Commands::GetCameBackSigninAwardCommand"
+      }
+    ],
+    "GetCameBackSigninInfo2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 149,
+        "requested_name": "Commands::GetCameBackSigninInfo2026Command"
+      }
+    ],
+    "GetCameBackSigninInfoCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 134,
+        "requested_name": "Commands::GetCameBackSigninInfoCommand"
+      }
+    ],
+    "GetCameBackSigninInfoResult2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 152,
+        "requested_name": "Commands::GetCameBackSigninInfoResult2026Command"
+      }
+    ],
+    "GetCameBackSigninInfoResultCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 137,
+        "requested_name": "Commands::GetCameBackSigninInfoResultCommand"
+      }
+    ],
+    "GetCameBackUserBindOrPointsAward2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 164,
+        "requested_name": "Commands::GetCameBackUserBindOrPointsAward2026Command"
+      }
+    ],
+    "GetCameBackUserInfo2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 158,
+        "requested_name": "Commands::GetCameBackUserInfo2026Command"
+      }
+    ],
+    "GetCameBackUserInfoResult2026Command": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 161,
+        "requested_name": "Commands::GetCameBackUserInfoResult2026Command"
+      }
+    ],
+    "GetCraftingCakesAwardCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 131,
+        "requested_name": "Commands::GetCraftingCakesAwardCommand"
+      }
+    ],
+    "GetCraftingCakesInfoCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 125,
+        "requested_name": "Commands::GetCraftingCakesInfoCommand"
+      }
+    ],
+    "GetCraftingCakesInfoResultCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 128,
+        "requested_name": "Commands::GetCraftingCakesInfoResultCommand"
+      }
+    ],
+    "GetEndlessTowerAllBuffsResultCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 139,
+        "requested_name": "Commands::GetEndlessTowerAllBuffsResultCommand"
+      }
+    ],
+    "GetHighScoreRankAllDataCommand": [
+      {
+        "file": "protocol/ranking_protocol.py",
+        "line": 101,
+        "requested_name": "Commands::GetHighScoreRankAllDataCommand"
+      }
+    ],
+    "GetHighScoreRankAllDataResultCommand": [
+      {
+        "file": "protocol/ranking_protocol.py",
+        "line": 103,
+        "requested_name": "Commands::GetHighScoreRankAllDataResultCommand"
+      }
+    ],
+    "GetHighScoreRankGroupDataCommand": [
+      {
+        "file": "protocol/ranking_protocol.py",
+        "line": 105,
+        "requested_name": "Commands::GetHighScoreRankGroupDataCommand"
+      }
+    ],
+    "GetHighScoreRankGroupDataResultCommand": [
+      {
+        "file": "protocol/ranking_protocol.py",
+        "line": 107,
+        "requested_name": "Commands::GetHighScoreRankGroupDataResultCommand"
+      }
+    ],
+    "GetSeasonPassAwardCommand": [
+      {
+        "file": "protocol/season_pass_protocol.py",
+        "line": 19,
+        "requested_name": "Commands::GetSeasonPassAwardCommand"
+      }
+    ],
+    "GetSeasonPassMissionsInfoCommand": [
+      {
+        "file": "protocol/season_pass_protocol.py",
+        "line": 25,
+        "requested_name": "Commands::GetSeasonPassMissionsInfoCommand"
+      }
+    ],
+    "GetSeasonPassMissionsInfoResultCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 152,
+        "requested_name": "Commands::GetSeasonPassMissionsInfoResultCommand"
+      }
+    ],
+    "GetSeasonPassRewardsInfoCommand": [
+      {
+        "file": "protocol/season_pass_protocol.py",
+        "line": 16,
+        "requested_name": "Commands::GetSeasonPassRewardsInfoCommand"
+      }
+    ],
+    "GetSeasonPassRewardsInfoResultCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 151,
+        "requested_name": "Commands::GetSeasonPassRewardsInfoResultCommand"
+      }
+    ],
+    "GetSecondDaySignedAwardCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 153,
+        "requested_name": "Commands::GetSecondDaySignedAwardCommand"
+      }
+    ],
+    "GetSelfEndlessTowerDataCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 136,
+        "requested_name": "Commands::GetSelfEndlessTowerDataCommand"
+      }
+    ],
+    "GetWantedThiefInfoCommand": [
+      {
+        "file": "protocol/wanted_thief_protocol.py",
+        "line": 19,
+        "requested_name": "Commands::GetWantedThiefInfoCommand"
+      }
+    ],
+    "GetWantedThiefInfoResultCommand": [
+      {
+        "file": "protocol/wanted_thief_protocol.py",
+        "line": 20,
+        "requested_name": "Commands::GetWantedThiefInfoResultCommand"
+      }
+    ],
+    "KickOutToHubLimitTimeLeftCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 124,
+        "requested_name": "Commands::KickOutToHubLimitTimeLeftCommand"
+      }
+    ],
+    "KillMonsterGetTotalScoresCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 133,
+        "requested_name": "Commands::KillMonsterGetTotalScoresCommand"
+      }
+    ],
+    "OperateHatchEggsCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 143,
+        "requested_name": "Commands::OperateHatchEggsCommand"
+      }
+    ],
+    "PlayerLogoutInfoCommand": [
+      {
+        "file": "protocol/gameplay_protocol.py",
+        "line": 140,
+        "requested_name": "Commands::PlayerLogoutInfoCommand"
+      }
+    ],
+    "RefreshWantedThiefMissionCommand": [
+      {
+        "file": "protocol/wanted_thief_protocol.py",
+        "line": 24,
+        "requested_name": "Commands::RefreshWantedThiefMissionCommand"
+      }
+    ],
+    "SalvageCookItemCommand": [
+      {
+        "file": "protocol/food_recycling_protocol.py",
+        "line": 29,
+        "requested_name": "Commands::SalvageCookItemCommand"
+      }
+    ],
+    "SelectWishingWellMsgCommand": [
+      {
+        "file": "protocol/seasonal_activity_protocol.py",
+        "line": 146,
+        "requested_name": "Commands::SelectWishingWellMsgCommand"
+      }
+    ],
+    "ServerToClientMsgCommand": [
+      {
+        "file": "protocol/gameplay_protocol.py",
+        "line": 27,
+        "requested_name": "Commands::ServerToClientMsgCommand"
+      }
+    ],
+    "UnlockSkillTalentPreselectionCommand": [
+      {
+        "file": "protocol/talent_protocol.py",
+        "line": 23,
+        "requested_name": "Talents::UnlockSkillTalentPreselectionCommand"
+      }
+    ],
+    "UnlockSkillTalentPreselectionInfoCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 106,
+        "requested_name": "Talents::UnlockSkillTalentPreselectionInfoCommand"
+      }
+    ],
+    "UserHatchEggsInfoCommand": [
+      {
+        "file": "protocol/player_init_protocol.py",
+        "line": 150,
+        "requested_name": "Commands::UserHatchEggsInfoCommand"
+      }
+    ]
+  }
+}

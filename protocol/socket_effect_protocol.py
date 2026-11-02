@@ -9,6 +9,7 @@ SQLite work and scan only rules indexed for the event being raised.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
@@ -818,7 +819,10 @@ class SocketEffectDatabase:
             str(socket_id)
             for item in getattr(inventory, "items", ())
             if int(getattr(item, "item_id", -1)) in equipped_ids
-            for socket_id in getattr(item, "socketed_templates", ())
+            for socket_id in (
+                *getattr(item, "socketed_templates", ()),
+                *getattr(item, "socketed_runes", ()),
+            )
             if str(socket_id) in self.programs
         )
         programs = tuple(self.programs[item_id] for item_id in socket_ids)
@@ -1022,7 +1026,7 @@ class SocketEffectDatabase:
                     field_08=int(previous.field_08),
                     field_18=int(previous.field_18),
                     field_10=0,
-                    field_1c=100,
+                    field_1c=PLAYER_LEVEL_CAP,
                     field_20=int(actor_id),
                     field_25=False,
                     field_26=False,
@@ -1045,7 +1049,7 @@ class SocketEffectDatabase:
                 field_08=int(server_tick) & 0xFFFFFFFF,
                 field_18=0,
                 field_10=duration,
-                field_1c=100,
+                field_1c=PLAYER_LEVEL_CAP,
                 field_20=int(actor_id),
                 field_25=False,
                 field_26=False,

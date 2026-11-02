@@ -93,6 +93,13 @@ map, its resolved difficulty and monster level, and the walkable component the
 spawn position lands on. Keying it on the raw spawn position missed on every
 real entry.
 
+For map density pools, resolve `_Template_Monster.Rank` through
+`_Template_MonsterRanks.Rank` when that category table exists. Older content
+stores normal mobs as named rows such as `monster_1to14`; requiring the newer
+literal `Rank_monster` value empties those pools and makes density areas reuse
+their fixed spawn-point templates, which can leave a map with one visible mob
+species.
+
 ## Supporting layers
 
 - `runtime/transport.py` owns RakNet framing, `Session`, retransmission,
@@ -121,6 +128,83 @@ real entry.
   fixtures. Runtime code and packaged builds exclude these fixtures.
 
 See [README](../README.md) for the directory and data-file layout.
+
+## Gameplay continuity in old-dso
+
+The release261 reference drawing describes a single-writer map runtime and
+separate transport channels. old-dso currently uses the following concrete
+pipeline instead; this is the server-side equivalent to use when tracing a
+gameplay action:
+
+```mermaid
+flowchart LR
+    C[Client] -->|ordered gameplay input, ch 0| T[RakNet receive / ACK / NAK / RTO]
+    T --> I[Per-session ingress FIFO]
+    I --> H[CharacterServer dispatch and domain handler]
+    H <-->|movement, cast, pickup, target state| M[Shared map combat state and 25 Hz monster worker]
+    M -->|hit, health, skill resources, death| O1[Reliable ordered combat, ch 1]
+    H -->|loot lifecycle, inventory, currency, vendor result| O2[Reliable ordered transaction, ch 2]
+    M -->|actor creation| O0[Reliable ordered world state, ch 0]
+    O0 --> C
+    O1 --> C
+    O2 --> C
+    P -->|quest, NPC, achievement progress| O3[Reliable ordered progression/UI, ch 3]
+    M -->|kill, collect, map signal| P[Progression queue]
+    H -->|NPC, quest, shop, travel| D[Quest / interaction / map services]
+    D -->|NPCInfo, quest progress| O3
+    D -->|actor creation, map transition| O0
+    D -->|atomic inventory/currency result| O2
+    P --> Q[Quests, achievements, daily challenges, rankings, XP, map events]
+    P -->|detached account snapshot request| A[Account state snapshot]
+    H -->|inventory, currency, quest mutation| A
+    A --> W[Background SQLite writer]
+    W --> DB[(SQLite player database)]
+```
+
+The 25 Hz map worker owns monster simulation, while player commands enter
+through a per-session FIFO and run under a per-session mutation gate. Map combat
+state is shared between those paths and protected by its current locks; old-dso
+has not migrated to the reference diagram's single-writer map actor yet.
+Channel 0 carries world and structural state whose ordering creates or removes
+map actors. Channel 1 carries self-contained combat and player-vital results.
+Channel 2 carries the complete world-item lifecycle (NewItem, vicinity
+DiscardItem, pickup), plus atomic inventory, currency, vendor, and event reward
+transactions. Keeping NewItem and DiscardItem on one channel prevents movement
+auto-pickup from removing an item before its spawn is registered by the client.
+An inventory or currency mutation uses channel 2 only when its coupled deltas
+are in the same server-command batch. Channel 3 carries quest, NPC,
+achievement, and other progression UI updates. Quest batches that create or
+reveal actors stay on channel 0 so those actors cannot be created after their
+NPCInfo. RakNet orders each channel independently,
+so a missing result packet cannot hold back another result family or the
+world-state stream. The
+progression queue is a best-effort asynchronous side-effect lane with explicit
+guards; it does not own the original hit or pickup result. Durable account
+snapshots are detached from live state and written by the background SQLite
+writer.
+
+| Player action | Authoritative path | Immediate client result | Follow-up state |
+| --- | --- | --- | --- |
+| Kill a monster | player hit -> combat resolution -> monster health/death | hit/death packet and world-loot registration | XP, quest/achievement/daily/ranking/map-event credit, then snapshot |
+| Pick up loot or currency | pickup command or movement auto-pickup -> inventory/currency transaction | pickup response, inventory delta, currency/resource update | collect quest/achievement/event credit and event reward, then snapshot |
+| Talk to NPC / accept quest | NPC request -> encounter/decorate NPC info; quest command -> quest transition | NPCInfo / quest update and refreshed interactions | quest event state, revealed actors/props, snapshot |
+| Enter another map | travel/unlock -> source snapshot -> destination initialization | map transition and destination state batch | destination map events and actor/materialization state |
+| Monster attacks player | map combat tick -> target/resource/health transition | monster hit and player status update | death/respawn state and snapshot |
+
+When investigating a report, trace the command ID through `services/dispatch.py`,
+the owning service handler, the state mutation, the response encoder/send, and
+the persistence request. A log line saying a command was accepted only proves
+dispatch; it does not prove the state transition or client publication.
+
+NPC, quest, map-travel, respawn, logout, PvP handoff, chat-admin travel, and
+CMS travel wait for earlier progression work submitted by the same session.
+The short achievement kill batch is flushed at those boundaries too. Session
+retirement drains that session's queued work before cleanup and its final
+persistence snapshot; graceful shutdown drains the whole queue before retiring
+sessions. This keeps in-tree transitions from racing committed loot or kill
+input. `same_map_instance` remains a backstop: any future code that changes a
+session's map generation directly must use the same fence or it can skip
+already committed kill credit.
 
 ## Concurrency ownership
 

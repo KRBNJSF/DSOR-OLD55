@@ -32,6 +32,7 @@ dso_server = [
     "docs/command_ids_rel261_1024.json",
     "data/catalogs/*.json",
     "data/events.json",
+    "data/events_rel225_13.json",
     "data/quests.xml",
     "services/admin_static/*.html",
     "services/admin_static/*.css",

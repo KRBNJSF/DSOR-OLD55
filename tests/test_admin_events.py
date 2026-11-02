@@ -23,7 +23,7 @@ def event_cms(cms, tmp_path, monkeypatch):
         {"event_id": 41, "template_id": "newmoon_event_02", "state": "active",
          "tags": ["newmoon"], "collectible_maps": ["e_newmoon_blakborg_city_dun"],
          "collectible_drop_chance": 0.75},
-        {"event_id": 42, "template_id": "desert_of_essences_02", "state": "expired"},
+        {"event_id": 42, "template_id": "halloween_event_01", "state": "expired"},
     ]}), encoding="utf-8")
     monkeypatch.setattr(game_events, "EVENT_SCHEDULE_PATH", schedule)
     cms.service.events = EventAdministration(cms.service, schedule)

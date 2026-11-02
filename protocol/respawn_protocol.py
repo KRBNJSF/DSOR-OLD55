@@ -23,7 +23,8 @@ def decode_respawn(payload: bytes, bit_length: int | None = None) -> RespawnRequ
     # RakNet supplies 26 bits; direct callers may only have the padded bytes.
     if len(payload) != 4 or bit_length not in (None, 26, 32):
         raise ValueError("RespawnCommand requires exactly two flags")
-    if payload[:3] != b"\x8b\x62\x00" or payload[3] & 0x3F:
+    expected_header = b"\x8b" + RESPAWN_COMMAND.to_bytes(2, "little")
+    if payload[:3] != expected_header or payload[3] & 0x3F:
         raise ValueError("invalid RespawnCommand header or padding")
     reader = BitReader(payload, 26)
     reader.read_bytes(3)
@@ -35,8 +36,11 @@ def decode_respawn(payload: bytes, bit_length: int | None = None) -> RespawnRequ
 
 def encode_revive(*, actor_id: int, duration_ticks: int = 0) -> tuple[bytes, int]:
     """Revive Encode 0x14094541c: uint32 duration, then the actor wrapper."""
+    if REVIVE_COMMAND == 0xFFFF:
+        raise ValueError("ReviveCommand is unavailable for this client")
     writer = BitWriter()
-    writer.write_bytes(b"\x85\x6d\x00")
+    writer.write_uint8(0x85)
+    writer.write_bytes(REVIVE_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(duration_ticks)
     writer.write_uint32_le(actor_id)
     writer.write_uint8(0xFF)
@@ -44,5 +48,15 @@ def encode_revive(*, actor_id: int, duration_ticks: int = 0) -> tuple[bytes, int
 
 
 def encode_death_dialog() -> tuple[bytes, int]:
-    # Fieldless command with actor wrapper zero, exactly as captured.
-    return b"\x85\x81\x00\x00\x00\x00\x00\xff", 64
+    # The command id is release-specific: R225 uses 0x80, while the newer
+    # patch5 table uses 0x81. Sending the latter to R225 is decoded as
+    # TimedOffersInfoCommand, which causes a client stream-read warning and
+    # leaves the death dialog unopened.
+    if SHOW_DEATH_DIALOG_COMMAND == 0xFFFF:
+        raise ValueError("ShowDeathDialogCommand is unavailable for this client")
+    writer = BitWriter()
+    writer.write_uint8(0x85)
+    writer.write_bytes(SHOW_DEATH_DIALOG_COMMAND.to_bytes(2, "little"))
+    writer.write_uint32_le(0)  # generated actor wrapper
+    writer.write_uint8(0xFF)
+    return writer.finish()

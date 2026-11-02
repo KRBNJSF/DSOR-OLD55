@@ -2,9 +2,12 @@
 
 from contextlib import closing
 from functools import lru_cache
+import html
 import os
 from pathlib import Path
+import re
 import sqlite3
+import unicodedata
 import xml.etree.ElementTree as ElementTree
 
 from dataclasses import replace
@@ -12,7 +15,10 @@ from dso_server.paths import DEFAULT_LANGUAGE_ROOT, PACKAGE_ROOT
 from dso_server.protocol.commerce_protocol import load_purchase_item_definition, add_purchased_item
 from dso_server.protocol.inventory_codec import InventoryInfo
 from dso_server.protocol.character_selection import CLASS_NAMES
-from dso_server.protocol.world_loot_protocol import _is_equipment_row, EQUIPMENT_RARITIES, roll_new_equipment_enchantments
+from dso_server.protocol.world_loot_protocol import (
+    _is_equipment_row, EQUIPMENT_RARITIES, MERCENARY_EQUIPMENT_CATEGORIES,
+    roll_new_equipment_enchantments,
+)
 
 
 # Locales are only used to label item templates, so the first readable one wins.
@@ -101,6 +107,28 @@ def _display_name(titles, template_id, name, locale_key):
     return str(name or "").strip() or str(template_id)
 
 
+def _normalize_item_search(value):
+    """Normalize plain user input and rich-text localized item titles alike."""
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]*>", " ", text)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return " ".join(text.casefold().replace("ı", "i").split())
+
+
+def item_search_match(query, value):
+    """Match a query against a localized name, including names with markup."""
+    wanted = _normalize_item_search(query)
+    candidate = _normalize_item_search(value)
+    if not wanted or not candidate:
+        return False
+    if wanted in candidate:
+        return True
+    # In-game titles can insert rarity or formatting tokens between words.
+    # Matching all query words also allows a user to omit those separators.
+    return all(token in candidate for token in wanted.split())
+
+
 @lru_cache(maxsize=4)
 def _catalog(static_database_path, language_directory, search_language_directories):
     titles = locale_titles(language_directory)
@@ -140,6 +168,15 @@ def item_catalog(static_database_path):
                     item_language_directories())
 
 
+def item_slot_catalog(static_database_path):
+    """Slot types present in this build's item templates, in stable order."""
+    slots = set()
+    for item in item_catalog(static_database_path):
+        slots.update(value.strip() for value in str(item["slot_types"] or "").replace(";", ",").split(",")
+                     if value.strip())
+    return tuple(sorted(slots, key=str.casefold))
+
+
 def socket_limit(schedule, level):
     """Resolve either a constant or the game's level:value socket progression."""
     text = str(schedule or "0")
@@ -166,6 +203,8 @@ def item_metadata(path, template_id):
         ).fetchone())
         tiers = sorted({0, *(int(r[0]) for r in db.execute("SELECT Tier FROM _Template_EnchantmentTiers"))})
     equipment = _is_equipment_row(row)
+    item_tiers = ([16] if str(row["ItemCategory"] or "") in MERCENARY_EQUIPMENT_CATEGORIES
+                  else tiers)
     rarities = list(range(5)) if definition.rarity < 5 else [definition.rarity]
     return {
         "template_id": template_id, "category": definition.item_category,
@@ -182,6 +221,7 @@ def item_metadata(path, template_id):
                           for level in range(definition.maximum_item_level + 1)],
         "rarities": [{"value": value, "name": EQUIPMENT_RARITIES[value]} for value in rarities],
         "enchantment_tiers": tiers,
+        "item_tiers": item_tiers,
         "bookable": definition.item_category not in {"Currency", "InstantConsumable"},
         "destination": "Ingredients" if definition.ingredient_bag else "Inventory",
     }
@@ -196,11 +236,12 @@ def equipment_options(metadata, options, *, level=1):
         if options:
             raise ValueError("non-equipment items support stack size only")
         return {}
-    allowed = {"item_level", "rarity", "socket_count", "enchantment_tier", "roll_quality"}
+    allowed = {"item_level", "rarity", "socket_count", "item_tier", "enchantment_tier", "roll_quality"}
     if options.keys() - allowed:
         raise ValueError("unknown equipment option")
     result = {"item_level": min(metadata["max_level"], max(metadata["min_level"], level)),
               "rarity": metadata["rarity"], "socket_count": 0,
+              "item_tier": metadata["item_tiers"][0],
               "enchantment_tier": 0, "roll_quality": None, **options}
     for field in allowed - {"roll_quality"}:
         if type(result[field]) is not int:
@@ -209,6 +250,8 @@ def equipment_options(metadata, options, *, level=1):
         raise ValueError("item level is outside the template's allowed range")
     if result["rarity"] not in [r["value"] for r in metadata["rarities"]]:
         raise ValueError("rarity is not supported by this template")
+    if result["item_tier"] not in metadata["item_tiers"]:
+        raise ValueError("unknown item tier")
     if not 0 <= result["socket_count"] <= metadata["socket_limits"][result["item_level"]]:
         raise ValueError("socket count exceeds this template's limit at the selected level")
     if result["enchantment_tier"] not in metadata["enchantment_tiers"]:

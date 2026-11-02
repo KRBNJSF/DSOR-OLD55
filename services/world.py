@@ -1507,6 +1507,14 @@ class WorldService:
             remote_actor_id = s.gameplay_remote_actor_id
             event_catalog = s.gameplay_event_catalog
             modifier_sources = snapshot_player_modifier_sources(s)
+        pickup_actor_id = int(
+            remote_actor_id
+            or (
+                CharacterService._remote_actor_id(character.character_id)
+                if character is not None else 0
+            )
+            or LOCAL_PLAYER_ACTOR_ID
+        )
         if candidate_drop is None:
             return False
         event_collectible = bool(
@@ -1673,7 +1681,7 @@ class WorldService:
                     )
                     response_packet, response_bits = (
                         encode_wisdom_pickup_response(
-                            drop, actor_id=LOCAL_PLAYER_ACTOR_ID
+                            drop, actor_id=pickup_actor_id
                         )
                     )
                 elif drop.item_category == 'Currency':
@@ -1683,7 +1691,7 @@ class WorldService:
                     response_packet, response_bits = (
                         encode_world_pickup_response(
                             drop,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=pickup_actor_id,
                             currency=currency,
                         )
                     )
@@ -1704,7 +1712,7 @@ class WorldService:
                     response_packet, response_bits = (
                         encode_world_pickup_response(
                             drop,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=pickup_actor_id,
                         )
                     )
                     if healed is not None and inventory is not None:
@@ -1729,7 +1737,7 @@ class WorldService:
                     response_packet, response_bits = (
                         encode_world_pickup_response(
                             drop,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=pickup_actor_id,
                             inventory=mutation,
                             # Retail announced auto-picked keys and Draken;
                             # a clicked pickup stayed silent.
@@ -1793,6 +1801,40 @@ class WorldService:
                 database_path=instant_database_path,
                 apply_health=not health_globe,
             )
+        if health_globe and healed is not None and candidate_combat is not None:
+            # Installing the globe's status effect refreshes live combat
+            # maxima. Build both outgoing health packets from that final pool
+            # so a pre-effect maximum cannot pull the client HP display back.
+            with candidate_combat.lock:
+                pool = candidate_combat.player_health.get(healed_actor_id)
+                if pool is not None:
+                    current, maximum = max(0, int(pool[0])), max(1, int(pool[1]))
+                else:
+                    current, maximum = healed[1], healed[2]
+            previous = int(healed[0])
+            healed = (previous, current, maximum)
+            recovered = max(0, current - previous)
+            with s.flow_lock:
+                inventory = s.gameplay_inventory
+                if inventory is not None:
+                    inventory.health_points = float(current)
+                    current_resource = float(inventory.secondary_resource)
+                else:
+                    current_resource = (
+                        float(restored_resource[1])
+                        if restored_resource is not None else 0.0
+                    )
+                if recovered > 0:
+                    next_tick = max(
+                        int(s.gameplay_chase_server_tick),
+                        int(s.gameplay_last_heal_server_tick) + 1,
+                    ) & 0xFFFFFFFF
+                    s.gameplay_last_heal_server_tick = next_tick
+                    heal_transition = (
+                        current, maximum, recovered, next_tick
+                    )
+                else:
+                    heal_transition = None
         event_progressed = False
         if event_collectible:
             with s.flow_lock:
@@ -1803,6 +1845,28 @@ class WorldService:
                     drop.item.template_id,
                     max(1, int(drop.item.amount)),
                 ))
+        if health_globe and healed is not None:
+            # Publish the direct stats first, then the Hit carrying the final
+            # current/max pair. The R225 HUD refreshes its health bar from Hit.
+            with s.flow_lock:
+                inventory = s.gameplay_inventory
+                current = int(healed[1])
+                current_resource = float(
+                    inventory.secondary_resource
+                    if inventory is not None else (
+                        restored_resource[1]
+                        if restored_resource is not None else 0.0
+                    )
+                )
+            s.send_reliable_ordered(
+                encode_actor_stats_update_batch(
+                    ActorStatsUpdate(int(current), current_resource),
+                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                ),
+                track=True,
+                label=("health-sphere-resource" if restored_resource is not None
+                       else "health-sphere-vitals"),
+            )
         if heal_transition is not None:
             current, maximum, recovered, server_tick = heal_transition
             CharacterService._send_player_heal_transition(
@@ -1812,17 +1876,6 @@ class WorldService:
                 recovered=recovered,
                 server_tick=server_tick,
                 label="health-sphere-heal",
-            )
-        if restored_resource is not None and healed is not None:
-            # The Hit above carries health only; publish the committed
-            # HealthGlobeBonus resource like other CurrSkillResource gains.
-            s.send_reliable_ordered(
-                encode_actor_stats_update_batch(
-                    ActorStatsUpdate(int(healed[1]), float(restored_resource[1])),
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
-                ),
-                track=True,
-                label="health-sphere-resource",
             )
         if wisdom_pickup:
             with s.flow_lock:

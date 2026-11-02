@@ -7,7 +7,7 @@ captured packet bodies are never used by the runtime.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from dataclasses import dataclass
 import os
 import struct
@@ -44,14 +44,15 @@ KILL_COMMAND = command_id("Commands::KillCommand", 0x006C)
 # it; captured payloads that do carry it still round-trip.
 SKILL_COMMAND_DERIVED_FLAG: bool | None = None
 
-# On by default: the release261_192 client this server targets (the xm1rth
+# On for release261: the release261_192 client (the xm1rth
 # fork's) always reads the skill inheritance marker and the Hit rift-hit flag
 # (+0x4a); without them it logs "invalid command ending in multi command 71/107" and
 # the misread actor ids and positions end in a matrix44 assertion.
 # DSO_SKILL_HIT_MARKER_BITS=0 writes both only when a value carries them, the
 # layout of dro_client64-patch5 and the DSOR client (crates/proto combat.rs).
+# R225 defaults to zero, matching the recovered native decoders.
 SKILL_HIT_MARKER_BITS = os.getenv(
-    "DSO_SKILL_HIT_MARKER_BITS", "1"
+    "DSO_SKILL_HIT_MARKER_BITS", "0" if is_release225() else "1"
 ).strip().lower() in {"1", "true", "yes"}
 
 # One owner ``MoveCommand`` followed by one summon ``SustainedSkillCommand``.
@@ -538,6 +539,8 @@ def _write_skill_base(writer: BitWriter, value) -> None:
     writer.write_float(value.aim_angle)
     writer.write_uint32_le(value.server_tick)
     writer.write_uint32_le(value.cast_id)
+    if is_release225():
+        return
     if value.derived_flag is not None:
         writer.write_bool(value.derived_flag)
     elif SKILL_HIT_MARKER_BITS:
@@ -556,9 +559,14 @@ def _write_skill_context(
     writer.write_uint32_le(value.hit_frame)
     writer.write_uint32_le(value.motion_unblock_frame)
     writer.write_uint32_le(value.skill_unblock_frame)
-    writer.write_uint32_le(value.reserved)
-    for component in value.position:
+    if not is_release225():
+        writer.write_uint32_le(value.reserved)
+    for component in value.position[:3]:
         writer.write_float(component)
+    if len(value.position) >= 4:
+        writer.write_float(value.position[3])
+    else:
+        writer.write_float(1.0)
     writer.write_bool(value.predicted)
 
 
@@ -572,7 +580,11 @@ def _read_target_skill_body(reader: BitReader) -> tuple[
 
 
 def _read_skill_context(reader: BitReader) -> SkillExecutionContext:
-    integers = tuple(reader.read_uint32_le() for _ in range(5))
+    if is_release225():
+        first4 = tuple(reader.read_uint32_le() for _ in range(4))
+        integers = (*first4, 0)
+    else:
+        integers = tuple(reader.read_uint32_le() for _ in range(5))
     position = tuple(reader.read_float() for _ in range(4))
     return SkillExecutionContext(*integers, position, reader.read_bool())
 
@@ -612,8 +624,12 @@ def encode_monster_attack_batch(
             writer.write_bytes(BULLET_SKILL_COMMAND.to_bytes(2, "little"))
             value = attack.value
             _write_skill_base(writer, value)
-            for component in value.direction:
+            for component in value.direction[:3]:
                 writer.write_float(component)
+            if len(value.direction) >= 4:
+                writer.write_float(value.direction[3])
+            else:
+                writer.write_float(1.0)
             writer.write_uint8(value.variant)
             writer.write_uint32_le(attack.actor_id)
             _write_skill_context(writer, attack.context)
@@ -623,8 +639,12 @@ def encode_monster_attack_batch(
             )
             value = attack.value
             _write_skill_base(writer, value)
-            for component in value.direction:
+            for component in value.direction[:3]:
                 writer.write_float(component)
+            if len(value.direction) >= 4:
+                writer.write_float(value.direction[3])
+            else:
+                writer.write_float(1.0)
             writer.write_uint8(value.variant)
             positions = (
                 value.target_position,
@@ -636,7 +656,7 @@ def encode_monster_attack_batch(
                 )
             writer.write_uint8(len(positions))
             for position in positions:
-                for component in position:
+                for component in position[:3]:
                     writer.write_float(component)
             writer.write_uint32_le(attack.actor_id)
             _write_skill_context(writer, attack.context)
@@ -748,30 +768,39 @@ def decode_monster_attack_batch(
             move = Move(*struct.unpack("<hhhBBB I H", reader.read_bytes(15)))
             movements.append(MoveServerCommand(move, reader.read_uint32_le()))
         elif command_id == SKILL_COMMAND:
-            value = SkillCast(*_read_skill_base(reader))
-            actor_id = reader.read_uint32_le()
-            attacks.append(
-                SkillServerCommand(
-                    value, actor_id, _read_skill_context(reader)
+            base_vals = _read_skill_base(reader)
+            value = SkillCast(*base_vals[:5])
+            if is_release225():
+                attacks.append(
+                    SkillServerCommand(
+                        value, 0, SkillExecutionContext(0, 0, 0, 0, 0, (0.0, 0.0, 0.0), False)
+                    )
                 )
-            )
+            else:
+                actor_id = reader.read_uint32_le()
+                attacks.append(
+                    SkillServerCommand(
+                        value, actor_id, _read_skill_context(reader)
+                    )
+                )
         elif command_id == TARGET_SKILL_COMMAND:
-            level, index, angle, tick, cast_id, flag, target = (
-                _read_target_skill_body(reader)
-            )
+            base_vals = _read_skill_base(reader)
+            target = reader.read_uint32_le()
             actor_id = reader.read_uint32_le()
             context = _read_skill_context(reader)
             attacks.append(
                 TargetSkillServerCommand(
                     TargetSkill(
-                        level, index, angle, tick, cast_id, target,
-                        context, flag,
+                        base_vals[0], base_vals[1], base_vals[2], base_vals[3], base_vals[4], target,
+                        context, base_vals[5] if len(base_vals) > 5 else None,
                     ),
                     actor_id,
                 )
             )
         elif command_id == BULLET_SKILL_COMMAND:
-            level, index, angle, tick, cast_id, flag = _read_skill_base(reader)
+            base_vals = _read_skill_base(reader)
+            level, index, angle, tick, cast_id = base_vals[:5]
+            flag = base_vals[5] if len(base_vals) > 5 else None
             value = BulletSkillServer(
                 skill_level=level,
                 skill_index=index,
@@ -789,7 +818,9 @@ def decode_monster_attack_batch(
                 )
             )
         elif command_id == TARGET_POINT_BULLET_SKILL_COMMAND:
-            level, index, angle, tick, cast_id, flag = _read_skill_base(reader)
+            base_vals = _read_skill_base(reader)
+            level, index, angle, tick, cast_id = base_vals[:5]
+            flag = base_vals[5] if len(base_vals) > 5 else None
             direction = tuple(reader.read_float() for _ in range(4))
             variant = reader.read_uint8()
             target_position_count = reader.read_uint8()
@@ -1079,6 +1110,19 @@ def _write_hit_body(
         writer.write_uint8(tag)
     writer.write_bool(value.field_48)
     writer.write_bool(value.field_49)
+    if is_release225():
+        writer.write_uint32_le(int(value.current_health) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.maximum_health) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.damage) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.damage_type) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.attacker_actor_id) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.source_actor_id) & 0xFFFFFFFF)
+        writer.write_uint32_le(int(value.skill_id) & 0xFFFFFFFF)
+        writer.write_float(float(value.impact_strength))
+        writer.write_bool(bool(value.field_80))
+        writer.write_bool(bool(value.field_81))
+        writer.write_string(value.combat_text_type or "")
+        return
     if (SKILL_HIT_MARKER_BITS if legacy_hit_tag_boundary_bit is None
             else legacy_hit_tag_boundary_bit):
         writer.write_bool(value.rift_hit)
@@ -1104,6 +1148,38 @@ def _read_hit_body(
     tags = tuple(reader.read_uint8() for _ in range(reader.read_uint32_le()))
     field_48 = reader.read_bool()
     field_49 = reader.read_bool()
+    if is_release225():
+        current_health = reader.read_uint32_le()
+        maximum_health = reader.read_uint32_le()
+        damage = reader.read_uint32_le()
+        damage_type = reader.read_uint32_le()
+        attacker_actor_id = reader.read_uint32_le()
+        source_actor_id = reader.read_uint32_le()
+        skill_id = reader.read_uint32_le()
+        impact_strength = reader.read_float()
+        field_80 = reader.read_bool()
+        field_81 = reader.read_bool()
+        combat_text_type = reader.read_string()
+        return Hit(
+            server_tick=server_tick,
+            hit_tags=tags,
+            field_48=field_48,
+            field_49=field_49,
+            current_health=current_health,
+            maximum_health=maximum_health,
+            absorbed_damage=0,
+            shield_damage=0,
+            damage=damage,
+            damage_type=damage_type,
+            attacker_actor_id=attacker_actor_id,
+            source_actor_id=source_actor_id,
+            skill_id=skill_id,
+            impact_strength=impact_strength,
+            field_80=field_80,
+            field_81=field_81,
+            combat_text_type=combat_text_type,
+            rift_hit=False,
+        )
     rift_hit = (
         reader.read_bool()
         if (SKILL_HIT_MARKER_BITS if legacy_hit_tag_boundary_bit is None

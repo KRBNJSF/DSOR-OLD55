@@ -11,8 +11,10 @@ import sqlite3
 import threading
 
 from dso_server.runtime import resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.persistence import static_schema_compat as compat
-from dso_server.protocol.inventory_codec import AMMUNITION_SLOTS
+from dso_server.protocol.inventory_codec import ammunition_equipment_slots
+from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.character_selection import (
     CLASS_NAMES,
     CLIENT_SKILL_MANAGER_ROW_OFFSET,
@@ -217,12 +219,9 @@ class StaticGameDatabase:
         """Resolve an item's generated SlotType to Inventory slot ids.
 
         Equivalent physical slots choose the explicitly replaced slot first,
-        then the first unoccupied slot. The numeric mapping is recovered from
-        retail InventoryInfo equipment records: rings are 8/9, amulet 10,
-        belt 11, weapon modifier/banner 12, and the hand pair is 5/6. The
-        essence pair is 35 (active) and 36 (secondary), confirmed on the
-        live client; 35 comes first so a lone essence lands in the active
-        slot.
+        then the first unoccupied slot. Later clients use essence allocations
+        35/36; release225_13 uses its older EquipmentSlotId pair 13/14. The
+        first id is active so a lone essence lands in the active slot.
         """
 
         with closing(self._connect()) as connection:
@@ -264,7 +263,7 @@ class StaticGameDatabase:
             "RingSlot": (8, 9),
             "RuneTrinketSlot": (13, 14, 15, 16, 17, 18, 19),
             "JewelTrinketSlot": (20, 21, 22),
-            "AmmoSlot": AMMUNITION_SLOTS,
+            "AmmoSlot": ammunition_equipment_slots(),
             "ConsumableSlot": (37, 38, 39, 40),
         }
         try:
@@ -512,12 +511,12 @@ class StaticGameDatabase:
         return str(row[0])
 
     def gameplay_map_ruleset(self, map_id: str) -> int:
-        """Return the client ruleset used by the map-load packet.
+        """Return the server's area category, before client-build translation.
 
         The retail protocol does not use one ruleset for every gameplay map:
-        hubs are announced with ruleset 5, while combat PvE maps are announced
-        with ruleset 1. ``AreaType`` is the database-owned distinction, so do
-        not infer this from a map-name suffix.
+        Server hub checks use 5, while combat PvE uses 1. R225's wire value
+        for a hub is 3; the map-load services apply that translation without
+        changing server safe-zone checks. ``AreaType`` owns the distinction.
         """
 
         with closing(self._connect()) as connection:
@@ -529,13 +528,8 @@ class StaticGameDatabase:
             raise CharacterSelectionError(
                 f"no map template found for {map_id!r}"
             )
-        # UNRESOLVED for the legacy build: AreaType exists nowhere in that
-        # content generation -- not in _Template_MapConfig, not in the per-map
-        # _Instance_MapConfig, not even in its _Attributes registry -- so this
-        # reads NULL and every map, hubs included, is announced with the combat
-        # ruleset. Whether that build drew the distinction at all is a question
-        # about its map-load packet rather than about its database. See
-        # dso_server_legacy/docs/LEGACY_FORK.md.
+        # The legacy projection supplies Hub for explicitly reviewed urban
+        # maps when AreaType is absent. Authored modern AreaType takes priority.
         return 5 if str(row[0]) == "Hub" else 1
 
     def gameplay_map_chat_region(self, map_id: str) -> str:
@@ -617,9 +611,10 @@ class StaticGameDatabase:
             if using_fallback
             else tuple(saved_slots)
         )
-        if len(requested) > 8:
+        max_skill_slots = 10 if is_release225() else 8
+        if len(requested) > max_skill_slots:
             raise CharacterSelectionError(
-                "quickbar supports at most eight saved skill positions"
+                f"quickbar supports at most {max_skill_slots} saved skill positions"
             )
         resource_ids = tuple(
             resource_id for resource_id in requested if resource_id is not None
@@ -788,10 +783,10 @@ class StaticGameDatabase:
         if class_name is None:
             raise CharacterSelectionError(f"unknown class id {class_id}")
         level = int(level)
-        if level < 1 or level > 100:
+        if level < 1 or level > PLAYER_LEVEL_CAP:
             raise CharacterSelectionError(f"invalid player level {level}")
 
-        next_level = min(level + 1, 100)
+        next_level = min(level + 1, PLAYER_LEVEL_CAP)
         with closing(self._connect()) as connection:
             rows = connection.execute(
                 'SELECT "Level", "LevelXP" FROM "_Template_XPLevels" '
@@ -800,7 +795,7 @@ class StaticGameDatabase:
             ).fetchall()
         xp_by_level = {int(row[0]): int(row[1]) for row in rows}
         if level not in xp_by_level or next_level not in xp_by_level:
-            if level == 100 and level in xp_by_level:
+            if level == PLAYER_LEVEL_CAP and level in xp_by_level:
                 return xp_by_level[level], xp_by_level[level] + 1
             raise CharacterSelectionError(
                 f"missing XP progression for {class_name} level {level}"

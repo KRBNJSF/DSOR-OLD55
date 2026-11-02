@@ -10,6 +10,7 @@ import sqlite3
 import threading
 
 from dso_server.persistence.player_database import AsyncPlayerDatabase
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dso_server.protocol.currency_protocol import (
     named_game_currency_balances,
@@ -112,7 +113,7 @@ class CharacterProfile:
             beard_style=character.beard_style,
             body_style=character.body_style,
             body_stature=character.body_stature,
-            level=character.level,
+            level=min(PLAYER_LEVEL_CAP, max(1, int(character.level))),
             premium_currency=character.premium_currency,
             gold=max(0, int(gold)),
             admin_privileges=character.admin_privileges,
@@ -1058,7 +1059,10 @@ def _profile_from_document(document: dict) -> CharacterProfile:
         beard_style=int(document["beard_style"]),
         body_style=int(document["body_style"]),
         body_stature=int(document["body_stature"]),
-        level=int(document.get("level", 1)),
+        level=min(
+            PLAYER_LEVEL_CAP,
+            max(1, int(document.get("level", 1))),
+        ),
         premium_currency=int(document.get("premium_currency", 9_999_999)),
         gold=max(0, int(document.get("gold", 0))),
         admin_privileges=bool(document.get("admin_privileges", False)),

@@ -752,7 +752,10 @@ class PlayerPersistenceService:
                 level_base_xp, next_level_base_xp = (
                     database.player_xp_bounds(
                         int(getattr(character, 'class_id', 0)),
-                        max(1, int(getattr(character, 'level', 1))),
+                        min(
+                            PLAYER_LEVEL_CAP,
+                            max(1, int(getattr(character, 'level', 1))),
+                        ),
                     )
                 )
             except (OSError, ValueError) as exc:
@@ -760,8 +763,14 @@ class PlayerPersistenceService:
                     f"[{GAMEPLAY_SERVICE_NAME}] WARNING: cannot resolve "
                     f"player XP bounds: {exc}; using safe fallback"
                 )
+        current_level = min(
+            PLAYER_LEVEL_CAP,
+            max(1, int(getattr(character, 'level', 1))),
+        )
         current_xp = min(
-            max(current_xp, level_base_xp), next_level_base_xp
+            max(current_xp, level_base_xp),
+            level_base_xp if current_level >= PLAYER_LEVEL_CAP
+            else next_level_base_xp,
         )
         return {
             'current_xp': current_xp,
@@ -810,8 +819,10 @@ class PlayerPersistenceService:
                     merged_slots.append(QuickSlotInfo(0xFFFFFFFF, None))
             merged_bars.append(tuple(merged_slots))
 
-        # Ensure common bottombar slots (8..slot_count-1) are mirrored across all bars
-        for slot_idx in range(8, slot_count):
+        # Ensure common bottombar slots are mirrored across all bars.
+        # In R225, skill slots are 0..9 (LMB, RMB, Tab, 1..7); common slots start at 10.
+        common_slot_start = 10 if is_release225() else 8
+        for slot_idx in range(common_slot_start, slot_count):
             populated = next(
                 (bar[slot_idx] for bar in merged_bars if bar[slot_idx].kind != 0xFFFFFFFF),
                 None,

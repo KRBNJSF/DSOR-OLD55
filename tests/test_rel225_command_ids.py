@@ -11,6 +11,26 @@ def test_legacy_table_ids_are_distinct():
     assert len(ids) == len(set(ids))
     assert all(0 < value < 65535 for value in ids)
 
+
+def test_legacy_select_talent_has_no_modern_rank_word(monkeypatch):
+    import pytest
+    from dso_server.protocol.character_selection import BitWriter
+    from dso_server.protocol.talent_protocol import (
+        SELECT_TALENT_COMMAND, SelectTalent, decode_select_talent, encode_select_talent,
+    )
+    monkeypatch.setenv('DSO_COMMAND_IDS', str(TABLE))
+    writer = BitWriter()
+    writer.write_uint8(0x8b)
+    writer.write_bytes(SELECT_TALENT_COMMAND.to_bytes(2, 'little'))
+    writer.write_string('mage_fireball_talent1')
+    packet, bits = writer.finish()
+    assert decode_select_talent(packet, bits) == SelectTalent('mage_fireball_talent1', 1)
+    assert encode_select_talent(SelectTalent('mage_fireball_talent1', 1)) == (packet, bits)
+    with pytest.raises(ValueError, match='exactly one rank'):
+        encode_select_talent(SelectTalent('mage_fireball_talent1', 2))
+    with pytest.raises(ValueError, match='trailing'):
+        decode_select_talent(packet + b'\x01\x00\x00\x00', bits + 32)
+
 def test_legacy_table_resolves_changed_commands(monkeypatch):
     monkeypatch.setenv('DSO_COMMAND_IDS', str(TABLE))
     assert command_ids.command_id('MoveCommand', 95) == 94
@@ -81,4 +101,4 @@ def test_rel225_shop_loading():
 def test_rel225_booking_packet(monkeypatch):
     monkeypatch.setenv('DSO_COMMAND_IDS', str(TABLE))
     from protocol.reward_protocol import OCP_BOOKING_NOTIFICATION_KIND
-    assert OCP_BOOKING_NOTIFICATION_KIND == 1
+    assert OCP_BOOKING_NOTIFICATION_KIND == 13

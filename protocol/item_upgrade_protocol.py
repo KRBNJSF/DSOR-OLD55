@@ -80,6 +80,57 @@ def _open_static_db(path: str | Path) -> sqlite3.Connection:
     return connection
 
 
+def _maximum_client_item_level(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT MAX(Level) FROM _Template_DynamicLevelCosts"
+    ).fetchone()
+    maximum = int(row[0] or 0) if row is not None else 0
+    if maximum <= 0:
+        raise ValueError("R225 dynamic-level cost table has no levels")
+    return maximum
+
+
+def normalize_server_upgraded_item_levels(
+    inventory: InventoryInfo,
+    *,
+    static_database_path: str | Path,
+) -> tuple[int, ...]:
+    """Undo unsupported server upgrades and cap items to client data."""
+
+    candidates = [
+        item
+        for item in (
+            *inventory.items,
+            *inventory.premium_inventory_overflow,
+            *inventory.premium_storage_overflow,
+        )
+        if int(getattr(item, "upgrade_base_level", 0)) > 0
+    ]
+    if not candidates:
+        return ()
+    connection = _open_static_db(static_database_path)
+    try:
+        maximum_level = _maximum_client_item_level(connection)
+    finally:
+        connection.close()
+    changed = []
+    for item in candidates:
+        did_change = False
+        # Older server builds wrote the absolute base level into field_04
+        # while leaving item_level absolute too. The R225 wire representation
+        # is now encoded as base level + upgrade delta, so keep the server's
+        # absolute level model clean and discard that malformed cached field.
+        if int(getattr(item, "field_04", 0)) != 0:
+            item.field_04 = 0
+            did_change = True
+        if int(item.item_level) > maximum_level:
+            item.item_level = maximum_level
+            did_change = True
+        if did_change:
+            changed.append(int(item.item_id))
+    return tuple(changed)
+
+
 def _item_upgrade_cost(
     connection: sqlite3.Connection,
     item: ItemInfo,
@@ -180,8 +231,8 @@ def upgrade_item_level(
 ) -> ItemUpgradeMutation:
     """Upgrade an owned item and debit its authored Andermant price."""
 
-    count = int(upgrade_count)
-    if count <= 0 or count > 255:
+    requested_delta = int(upgrade_count)
+    if requested_delta <= 0 or requested_delta > 255:
         raise ValueError("item upgrade count must be in [1, 255]")
     builder = InventoryMutationBuilder(inventory, next_item_id)
     item = builder.item(item_id)
@@ -190,14 +241,32 @@ def upgrade_item_level(
     old_level = int(item.item_level)
     if old_level <= 0:
         raise ValueError("items at level zero cannot be upgraded")
-    new_level = old_level + count
-
+    base_level = int(getattr(item, "upgrade_base_level", 0))
+    if base_level <= 0:
+        base_level = old_level
+    # R225 sends the selected cumulative upgrade delta from the item's
+    # original level (e.g. base 55, current 58, selected delta 4 => target 59),
+    # not the number of additional levels to apply from the current level.
+    new_level = base_level + requested_delta
+    applied_count = new_level - old_level
+    if applied_count <= 0:
+        raise ValueError(
+            f"selected upgrade delta {requested_delta} already targets "
+            f"level {new_level}; current item level is {old_level}"
+        )
     connection = _open_static_db(static_database_path)
     try:
+        maximum_level = _maximum_client_item_level(connection)
+        if new_level > maximum_level:
+            raise ValueError(
+                f"selected upgrade delta {requested_delta} from base level "
+                f"{base_level} targets level {new_level}; R225 client "
+                f"maximum is {maximum_level}"
+            )
         cost = _item_upgrade_cost(
             connection,
             item,
-            upgrade_count=count,
+            upgrade_count=applied_count,
             price_kind=price_kind,
         )
     finally:
@@ -209,7 +278,10 @@ def upgrade_item_level(
         )
 
     if int(getattr(item, "upgrade_base_level", 0)) <= 0:
-        item.upgrade_base_level = old_level
+        item.upgrade_base_level = base_level
+    # Keep the server model's opaque wire field clean. The R225 serializer
+    # emits upgrade_base_level plus the level delta for the client.
+    item.field_04 = 0
     item.item_level = new_level
     builder.changed_items.append(copy.deepcopy(item))
     mutation = builder.finish()

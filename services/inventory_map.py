@@ -4,10 +4,22 @@ from __future__ import annotations
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
 
 
 class InventoryMapService:
     """Inventory actions, NPC/prop interaction, and map transitions."""
+
+    @staticmethod
+    def _inventory_actor_id(s: Session) -> int:
+        actor_id = int(getattr(s, "gameplay_remote_actor_id", 0) or 0)
+        if actor_id:
+            return actor_id
+        character = getattr(s, "gameplay_character", None)
+        if character is not None:
+            return int(CharacterService._remote_actor_id(character.character_id))
+        return LOCAL_PLAYER_ACTOR_ID
+
 
     def _activate_season_pass_item(
             self, s: Session, item_id: int, template_id: str) -> bool:
@@ -61,17 +73,18 @@ class InventoryMapService:
                 int(state["level"]), int(state["experience"]),
                 tuple(state["pass_types"]), tuple(state["claimed_awards"]),
             )
+            actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch((
                 ServerCommand(
                     INVENTORY_INFO_COMMAND, mutation.delta,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     SEASON_PASS_REWARDS_INFO_RESULT_COMMAND, result, 0,
                 ),
                 ServerCommand(
                     INVENTORY_INFO_COMMAND, mutation.final,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ), include_terminator=True)
             s.gameplay_inventory = mutation.inventory
@@ -167,7 +180,7 @@ class InventoryMapService:
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         response_inventory,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        self._inventory_actor_id(s),
                     ),
                 ),
                 include_terminator=True,
@@ -224,17 +237,18 @@ class InventoryMapService:
                 storage_slot=storage_slot,
             )
             mutation = builder.finish()
+            actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         mutation.delta,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         mutation.final,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                 ),
                 include_terminator=True,
@@ -297,7 +311,7 @@ class InventoryMapService:
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         equipment_allocation_snapshot(mutation.inventory),
-                        LOCAL_PLAYER_ACTOR_ID,
+                        self._inventory_actor_id(s),
                     ),
                 ),
                 include_terminator=True,
@@ -356,7 +370,7 @@ class InventoryMapService:
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         equipment_allocation_snapshot(mutation.inventory),
-                        LOCAL_PLAYER_ACTOR_ID,
+                        self._inventory_actor_id(s),
                     ),
                 ),
                 include_terminator=True,
@@ -457,6 +471,7 @@ class InventoryMapService:
                 s.gameplay_next_status_effect_instance_id
             )
         CharacterService._accept_gameplay_state_command(s, 0x0055)
+        actor_id = self._inventory_actor_id(s)
 
         if action.operation == 0x19:
             self._handle_inventory_sort(s, action, inventory)
@@ -494,22 +509,22 @@ class InventoryMapService:
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.delta,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                         ServerCommand(
                             ITEM_INFO_COMMAND,
                             mutation.item,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                         ServerCommand(
                             CURRENCY_CHANGED_COMMAND,
                             mutation.currency,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.final,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                     ),
                     include_terminator=True,
@@ -563,7 +578,7 @@ class InventoryMapService:
                     mutation.inventory,
                     equipment_item=mutation.equipment_item,
                     currency=updated_currency,
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=actor_id,
                 )
             except (OSError, ValueError) as exc:
                 print(
@@ -622,7 +637,7 @@ class InventoryMapService:
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.delta,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                     ),
                     include_terminator=True,
@@ -684,7 +699,7 @@ class InventoryMapService:
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.delta,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                     ),
                     include_terminator=True,
@@ -728,6 +743,7 @@ class InventoryMapService:
                         static_database_path=self.static_database_path,
                         next_item_id=next_item_id,
                         socket_index=action.removal_socket_index,
+                        socket_is_rune=action.removal_is_rune,
                     )
                     next_item_id = mutation.next_item_id
                 else:
@@ -759,12 +775,12 @@ class InventoryMapService:
                         ),
                         equipment_item=mutation.equipment_item,
                         currency=currency,
-                        actor_id=LOCAL_PLAYER_ACTOR_ID,
+                        actor_id=actor_id,
                     )
                 else:
                     packet, packet_bits = encode_item_info_response(
                         mutation.equipment_item,
-                        actor_id=LOCAL_PLAYER_ACTOR_ID,
+                        actor_id=actor_id,
                     )
                 if self.socket_effect_database is not None:
                     socket_effect_evaluation = (
@@ -776,7 +792,7 @@ class InventoryMapService:
                         self.socket_effect_database.reconcile_effects(
                             socket_effect_evaluation,
                             socket_effects,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=actor_id,
                             next_instance_id=(
                                 next_status_effect_instance_id
                             ),
@@ -836,7 +852,7 @@ class InventoryMapService:
                 s.send_reliable_ordered(
                     encode_status_effect_batch(
                         socket_effect_transition.status_effect,
-                        actor_id=LOCAL_PLAYER_ACTOR_ID,
+                        actor_id=actor_id,
                     ),
                     track=True,
                     label="socket-effects-updated",
@@ -870,7 +886,7 @@ class InventoryMapService:
                 inventory = copy.deepcopy(current)
                 item = next(i for i in inventory.items if i.item_id == action.item_id)
                 item.field_3c = False
-                packet, packet_bits = encode_item_info_response(item, actor_id=LOCAL_PLAYER_ACTOR_ID)
+                packet, packet_bits = encode_item_info_response(item, actor_id=actor_id)
                 s.gameplay_inventory = inventory
             CharacterService._send_world_loot_state_batch(
                 s, packet, packet_bits, label="inventory-item-identified")
@@ -988,9 +1004,13 @@ class InventoryMapService:
                         # slot. Treat that request as the supported partner;
                         # the item's SlotType resolver still rejects items
                         # that cannot occupy an essence slot.
+                        active_ammo_slot, secondary_ammo_slot = (
+                            ammunition_equipment_slots()
+                        )
                         preferred_slots = tuple(
-                            SECONDARY_AMMUNITION_SLOT
+                            secondary_ammo_slot
                             if slot == LEGACY_SECONDARY_AMMUNITION_SLOT
+                            and not is_release225()
                             else slot
                             for slot in preferred_slots
                         )
@@ -1021,14 +1041,14 @@ class InventoryMapService:
                             for slot in inventory.equipment_slots.get(
                                 int(action.item_id), ()
                             )
-                            if int(slot) in AMMUNITION_SLOTS
+                            if int(slot) in ammunition_equipment_slots()
                         )
                         if former_ammunition_slots:
                             current_slot = former_ammunition_slots[0]
                             preferred_slots = (
-                                SECONDARY_AMMUNITION_SLOT
-                                if current_slot == ACTIVE_AMMUNITION_SLOT
-                                else ACTIVE_AMMUNITION_SLOT,
+                                secondary_ammo_slot
+                                if current_slot == active_ammo_slot
+                                else active_ammo_slot,
                             )
                     occupied_slots = tuple(
                         int(slot)
@@ -1134,7 +1154,7 @@ class InventoryMapService:
                         self.item_set_database.reconcile_effects(
                             item_set_evaluation,
                             item_set_effects,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=actor_id,
                             next_instance_id=(
                                 next_status_effect_instance_id
                             ),
@@ -1154,7 +1174,7 @@ class InventoryMapService:
                         self.socket_effect_database.reconcile_effects(
                             socket_effect_evaluation,
                             socket_effects,
-                            actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=actor_id,
                             next_instance_id=(
                                 item_set_transition.next_instance_id
                                 if item_set_transition is not None
@@ -1170,7 +1190,7 @@ class InventoryMapService:
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         response_inventory,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     )
                 ]
                 if (
@@ -1181,7 +1201,7 @@ class InventoryMapService:
                         ServerCommand(
                             STATUS_EFFECT_COMMAND,
                             item_set_transition.status_effect,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         )
                     )
                 if (
@@ -1192,7 +1212,7 @@ class InventoryMapService:
                         ServerCommand(
                             STATUS_EFFECT_COMMAND,
                             socket_effect_transition.status_effect,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         )
                     )
                 packet, packet_bits = encode_server_command_batch(
@@ -1299,12 +1319,12 @@ class InventoryMapService:
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.delta,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             mutation.final,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                     ),
                     include_terminator=True,
@@ -1451,12 +1471,12 @@ class InventoryMapService:
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             currency_mutation.delta,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                         ServerCommand(
                             CURRENCY_CHANGED_COMMAND,
                             currency_credit.currency,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         ),
                     ]
                     if currency_credit.game_currency_update is not None:
@@ -1464,14 +1484,14 @@ class InventoryMapService:
                             ServerCommand(
                                 GAME_CURRENCY_CHANGED_COMMAND,
                                 currency_credit.game_currency_update,
-                                LOCAL_PLAYER_ACTOR_ID,
+                                actor_id,
                             )
                         )
                     commands.append(
                         ServerCommand(
                             INVENTORY_INFO_COMMAND,
                             currency_mutation.final,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         )
                     )
                 if currency_credit is not None:
@@ -1667,19 +1687,19 @@ class InventoryMapService:
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     mutation.delta,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     mutation.currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ]
             commands.extend(
                 ServerCommand(
                     GAME_CURRENCY_CHANGED_COMMAND,
                     update,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 )
                 for update in game_currency_updates
             )
@@ -1687,7 +1707,7 @@ class InventoryMapService:
                 ServerCommand(
                     MESSAGE_COMMAND,
                     item_received_message(receipt),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 )
                 for receipt in receipts
             )
@@ -1695,17 +1715,17 @@ class InventoryMapService:
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     mutation.final,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     QUICKBAR_INFO_COMMAND,
                     s.gameplay_quickbar_info,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     mutation.currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ))
             packet, packet_bits = encode_server_command_batch(
@@ -1729,7 +1749,7 @@ class InventoryMapService:
                             ServerCommand(
                                 INVENTORY_INFO_COMMAND,
                                 inventory,
-                                LOCAL_PLAYER_ACTOR_ID,
+                                actor_id,
                             ),
                         ),
                         include_terminator=True,

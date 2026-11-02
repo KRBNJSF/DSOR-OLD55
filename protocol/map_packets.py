@@ -5,13 +5,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitWriter
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 
 # Written into the two SwitchMapCommand batches below. The legacy client
 # registers 121 for this class where the current one registers 112, and an id it
 # cannot resolve makes it drop the whole batch:
 #   "Client command factory could not create command (ID: '112')!"
 SWITCH_MAP_COMMAND = command_id("Commands::SwitchMapCommand", 0x0070)
+
+
+def client_area_ruleset(ruleset: int) -> int:
+    """Translate server area categories before applying any PvP override.
+
+    Server safe-zone checks use 5. R225 GameRuleSet::FromString at
+    0x140741ae0 maps hub to 3 and teamdeathmatch to 5; InteractWidget at
+    0x14051ebf0 also labels 3/4 as MapTypeHub and 5 as MapTypeArena.
+    Explicit battle ruleset overrides are applied separately and bypass this
+    area-category translation.
+    """
+    return 3 if is_release225() and ruleset == 5 else ruleset
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,7 @@ from dso_server.protocol.inventory_codec import (
     INVENTORY_INFO_COMMAND,
     InventoryInfo,
     ItemInfo,
+    item_info_wire_levels,
     write_inventory_info_body,
 )
 from dso_server.protocol.player_init_protocol import (
@@ -115,6 +116,16 @@ def _normalize_sockets(item: ItemInfo) -> None:
         )
     elif len(item.socketed_templates) > item.socket_count:
         del item.socketed_templates[item.socket_count :]
+    if len(item.socketed_runes) < item.socket_count:
+        item.socketed_runes.extend(
+            "" for _ in range(item.socket_count - len(item.socketed_runes))
+        )
+    elif len(item.socketed_runes) > item.socket_count:
+        del item.socketed_runes[item.socket_count :]
+
+
+def _socket_contents(item: ItemInfo, *, rune: bool) -> list[str]:
+    return item.socketed_runes if rune else item.socketed_templates
 
 
 def _required_socket_category(
@@ -154,19 +165,35 @@ def _validate_socket_content(
 
 
 def _level_scaled_value(value: str, level: int) -> int:
-    """Resolve the database's ``level:value`` progression notation."""
+    """Resolve a constant or ``level:value`` progression value."""
 
+    raw_value = str(value or "").strip()
+    if not raw_value:
+        return 0
+    if ":" not in raw_value:
+        try:
+            return int(raw_value)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid level-scaled value {value!r}"
+            ) from exc
     result = 0
-    for entry in str(value or "").split(","):
+    for entry in raw_value.split(","):
         if not entry.strip():
             continue
         threshold_text, separator, result_text = entry.partition(":")
         if not separator:
             raise ValueError(f"invalid level-scaled value {value!r}")
-        threshold = int(threshold_text)
+        try:
+            threshold = int(threshold_text.strip())
+            scaled_result = int(result_text.strip())
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid level-scaled value {value!r}"
+            ) from exc
         if int(level) < threshold:
             break
-        result = int(result_text)
+        result = scaled_result
     return result
 
 
@@ -371,6 +398,7 @@ def remove_gem(
     static_database_path,
     next_item_id: int,
     socket_index: int | None = None,
+    socket_is_rune: bool | None = None,
 ) -> GemMutation:
     """Remove the requested socket and return its gem to storage.
 
@@ -387,13 +415,20 @@ def remove_gem(
         socket_index = next(
             (
                 index
-                for index, template_id in enumerate(
-                    equipment.socketed_templates
-                )
+                for index, template_id in enumerate(equipment.socketed_templates)
                 if template_id
             ),
             None,
         )
+        if socket_index is None:
+            socket_index = next(
+                (
+                    index
+                    for index, template_id in enumerate(equipment.socketed_runes)
+                    if template_id
+                ),
+                None,
+            )
     if socket_index is None:
         raise ValueError(
             f"item {equipment_item_id} has no removable socketed gem"
@@ -403,11 +438,27 @@ def remove_gem(
         raise ValueError(
             f"item {equipment_item_id} socket {socket_index} is out of range"
         )
-    if not equipment.socketed_templates[socket_index]:
+    gem_template_id = equipment.socketed_templates[socket_index]
+    rune_template_id = equipment.socketed_runes[socket_index]
+    if not gem_template_id and not rune_template_id:
         raise ValueError(
             f"item {equipment_item_id} socket {socket_index} is empty"
         )
-    gem_template_id = equipment.socketed_templates[socket_index]
+    # R225 stores gems and runes in separate parallel arrays, so a single
+    # socket index can legitimately contain both. The removal command's
+    # second argument selects which array the client clicked.
+    if gem_template_id and rune_template_id:
+        stored_in_rune_array = bool(socket_is_rune)
+    else:
+        stored_in_rune_array = bool(rune_template_id)
+    gem_template_id = (
+        rune_template_id if stored_in_rune_array else gem_template_id
+    )
+    if not gem_template_id:
+        kind = "rune" if stored_in_rune_array else "gem"
+        raise ValueError(
+            f"item {equipment_item_id} socket {socket_index} has no {kind}"
+        )
     definition = load_purchase_item_definition(
         static_database_path, gem_template_id
     )
@@ -419,7 +470,7 @@ def remove_gem(
             f"socket {socket_index} contains {definition.item_category!r} "
             f"{gem_template_id!r}, expected {required_category!r}"
         )
-    equipment.socketed_templates[socket_index] = ""
+    _socket_contents(equipment, rune=stored_in_rune_array)[socket_index] = ""
     added = add_purchased_item(
         working,
         definition,
@@ -496,33 +547,33 @@ def insert_gem(
         static_database_path, gem.template_id
     )
     _normalize_sockets(equipment)
+    socket_contents = _socket_contents(equipment, rune=definition.rune_gem)
     if socket_index is None:
         socket_index = next(
             (
                 index
-                for index, template_id in enumerate(
-                    equipment.socketed_templates
-                )
+                for index, template_id in enumerate(socket_contents)
                 if not template_id
             ),
             None,
         )
     if socket_index is None:
         raise ValueError(
-            f"item {equipment_item_id} has no empty gem socket"
+            f"item {equipment_item_id} has no empty {'rune' if definition.rune_gem else 'gem'} socket"
         )
     socket_index = int(socket_index)
     if not 0 <= socket_index < equipment.socket_count:
         raise ValueError(
             f"item {equipment_item_id} socket {socket_index} is out of range"
         )
-    if equipment.socketed_templates[socket_index]:
+    if socket_contents[socket_index]:
         raise ValueError(
-            f"item {equipment_item_id} socket {socket_index} is occupied"
+            f"item {equipment_item_id} {'rune' if definition.rune_gem else 'gem'} "
+            f"socket {socket_index} is occupied"
         )
     if gem.amount <= 0:
         raise ValueError(f"gem item {gem_item_id} has an invalid stack")
-    equipment.socketed_templates[socket_index] = gem.template_id
+    socket_contents[socket_index] = gem.template_id
     if gem.amount > 1:
         gem.amount -= 1
     else:
@@ -730,19 +781,25 @@ def _write_item_info_response_body(
     writer: BitWriter, item: ItemInfo
 ) -> None:
     _normalize_sockets(item)
+    wire_upgrade_delta, wire_base_level = item_info_wire_levels(item)
     writer.write_uint32_le(int(item.item_id))
     writer.write_uint32_le(int(item.amount))
     writer.write_uint32_le(int(item.socket_count))
-    writer.write_uint32_le(0)
+    # ItemUpdateCommand has its own compact field order, but for R225 upgraded
+    # items the two level values still mean upgrade delta then base level.
+    writer.write_uint32_le(wire_upgrade_delta)
     writer.write_uint32_le(int(item.field_34))
     writer.write_uint32_le(0)
-    writer.write_uint32_le(int(item.item_level))
+    writer.write_uint32_le(wire_base_level)
     writer.write_bool(bool(item.field_3c))
     writer.write_bool(bool(item.field_3d))
     writer.write_uint32_le(int(item.field_20))
     writer.write_uint32_le(int(item.field_1c))
     writer.write_uint32_le(len(item.socketed_templates))
     for template_id in item.socketed_templates:
+        writer.write_string(template_id)
+    writer.write_uint32_le(len(item.socketed_runes))
+    for template_id in item.socketed_runes:
         writer.write_string(template_id)
     writer.write_string(item.field_f8)
     writer.write_bool(bool(item.field_3e))

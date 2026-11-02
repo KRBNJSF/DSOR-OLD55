@@ -1,6 +1,7 @@
 """Monster pursuit, attacks, return-home state, and vicinity delivery."""
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from contextlib import contextmanager
 import math
@@ -582,7 +583,7 @@ class MonsterCombatService(
             field_08=start_tick,
             field_18=0,
             field_10=duration,
-            field_1c=100,
+            field_1c=PLAYER_LEVEL_CAP,
             field_20=int(transition.actor_id),
             # Detailed constructs; no-details + field_25=false removes.
             field_25=False,

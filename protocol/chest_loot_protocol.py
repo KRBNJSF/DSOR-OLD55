@@ -28,6 +28,7 @@ import sqlite3
 from typing import Any
 
 from dso_server.runtime import resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.paths import DEFAULT_CHEST_CONTENTS_MAP, DESCRIPTION_CHEST_CONTENTS_MAP
 
 from dso_server.protocol.commerce_protocol import (
@@ -884,7 +885,7 @@ def _adventurer_chest_contents(
     if match is None:
         return None
     level = int(match.group(1))
-    if level < 10 or level > 100 or level % 5:
+    if level < 10 or level > PLAYER_LEVEL_CAP or level % 5:
         return None
     if int(player_level) < level:
         raise ValueError(
@@ -927,19 +928,20 @@ def _adventurer_chest_contents(
             continue
 
     next_level = level + 5
-    next_template_id = (
-        "levelchest_lvl_60" if next_level == 60
-        else f"levelchest_lvl{next_level}"
-    )
-    try:
-        rewards.append(
-            ChestReward(
-                _definition(static_database_path, next_template_id),
-                1,
-            )
+    if next_level <= PLAYER_LEVEL_CAP:
+        next_template_id = (
+            "levelchest_lvl_60" if next_level == 60
+            else f"levelchest_lvl{next_level}"
         )
-    except ValueError:
-        pass
+        try:
+            rewards.append(
+                ChestReward(
+                    _definition(static_database_path, next_template_id),
+                    1,
+                )
+            )
+        except ValueError:
+            pass
 
     if level in {60, 85, 95} and str(class_name):
         try:

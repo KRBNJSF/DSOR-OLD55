@@ -129,6 +129,17 @@ str 0 and ints 1, 3, 4 and raise `SetActiveQuestTaskProgress` /
 `SetActiveQuestTaskFinished`; subjects 2 to 4 read int 5, str 0, str 6, and
 int 2, then switch on the state. Key 5 was never sent.
 
+### `release225_13` wire differences
+
+The supplied R225 client uses `QuestCommand=0x0089`,
+`QuestUpdateCommand=0x008A`, and `QuestLogInfoCommand=0x008B`. Its native
+QuestUpdate decoder validates parameter keys in both maps to the range `0..5`
+(helper `0x14095df1c`). Therefore the state timestamp string must use key `5`
+on R225; key `6` from the later capture is rejected by the R225 decoder and
+causes the entire QuestUpdate to be dropped. The server selects this key from
+the configured release table while retaining key `6` for the captured R261
+layout. QuestUpdate subject and key/value field widths remain unchanged.
+
 **Quest state values** (`QuestState` in the client: `InvalidState`,
 `QuestAcpAdded`, `QuestFinished`, `QuestClosed`, `QuestFailed`; the handler
 rejects values above 4):
@@ -502,10 +513,11 @@ Chests already earned are not removed when later deadlines pass.
 
 `dynamicXP` now uses the native `CalculateDynamicXPReward` formula
 (`0x1409a359c`): the authored percentage of the current XP level's span, multiplied
-by `QuestExperience`, rounded half-up and capped at remaining XP to level 100.
+by `QuestExperience`, rounded half-up and capped at remaining XP to level 55
+on the R225 server.
 Native constants `0x140e352b4` and `0x140e4781c` are 100 and 0.5. Premium quest
 bonuses are separate from monster `XPGain`. Bloodshed's value `1` awards 1% of a
-level before quest bonuses; level-100 characters receive no dynamic XP.
+level before quest bonuses; level-55 characters receive no dynamic XP.
 
 `tests/test_dungeon_quests.py` covers entry eligibility, duplicate signals, actual
 sludge kills, every reward boundary, delayed callbacks, cancellation wire data,

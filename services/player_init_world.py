@@ -15,12 +15,19 @@ from typing import Any
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.services.player_init_state import PlayerInitializationState
 from dso_server.protocol.reward_protocol import daily_login_offers
+from dso_server.protocol.gem_protocol import encode_item_info_response
 from dso_server.protocol.player_init_protocol import (
     ACTORS_ENTER_VICINITY_COMMAND,
+    CURRENCY_CHANGED_COMMAND,
+    CurrencyChanged,
+    FIGHTING_CAPABILITY_UPDATE_COMMAND,
+    FightingCapability,
     NEW_NPC_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
+    SKILL_BOOK_INFO_COMMAND,
     QuickSlotInfo,
     QuickSlotsInfo,
     SeasonPassRewardsInfoResult,
@@ -28,11 +35,18 @@ from dso_server.protocol.player_init_protocol import (
     VARIATION_INFO_COMMAND,
 )
 from dso_server.protocol.gameplay_protocol import (
+    ActorStatsUpdate,
     ActorsEnterVicinity,
     ActorsEnterVicinityBatch,
+    encode_actor_stats_update_batch,
     encode_actors_enter_vicinity_batch,
 )
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
+from dso_server.protocol.currency_protocol import (
+    GAME_CURRENCY_CHANGED_COMMAND,
+    GameCurrencyChanged,
+    normalize_game_currency_balances,
+)
 from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
@@ -53,6 +67,133 @@ class PlayerInitializationWorld:
 
 class PlayerInitializationWorldService:
     """Load the map, build the initialization batch, and deliver it."""
+
+    @staticmethod
+    def _game_currency_snapshot_commands(s: Session, actor_id: int):
+        """Build a complete R225 keyed-wallet snapshot, including new IDs."""
+
+        with s.flow_lock:
+            balances = normalize_game_currency_balances(
+                getattr(s, "gameplay_game_currencies", {}) or {},
+                include_defaults=False,
+            )
+        return tuple(
+            ServerCommand(
+                GAME_CURRENCY_CHANGED_COMMAND,
+                GameCurrencyChanged(str(resource_id), max(0, int(amount))),
+                actor_id,
+            )
+            for resource_id, amount in balances.items()
+        )
+
+    @staticmethod
+    def _legacy_currency_snapshot_command(
+            s: Session, actor_id: int) -> ServerCommand | None:
+        """Replay the fixed R225 wallet fields after the pouch UI is ready."""
+
+        with s.flow_lock:
+            currency = getattr(s, "gameplay_currency_state", None)
+        if not isinstance(currency, CurrencyChanged):
+            return None
+        snapshot = CurrencyChanged(
+            max(0, int(currency.currency_type)),
+            max(0, int(currency.amount)),
+            tuple(max(0, int(value)) for value in currency.values),
+            max(0, int(currency.delta)),
+            False,
+        )
+        return ServerCommand(CURRENCY_CHANGED_COMMAND, snapshot, actor_id)
+
+    def _send_town_rest_vitals(
+            self, s: Session, state: PlayerInitializationState) -> None:
+        """Publish town-rested health after the client finishes map setup.
+
+        The initialization snapshot updates the server inventory and combat
+        state, but the returning client can keep its old HUD health through a
+        map handoff. ActorStatsUpdate is the live vital update the HUD consumes.
+        """
+
+        try:
+            ruleset = self.static_database.gameplay_map_ruleset(
+                state.gameplay_map
+            )
+        except (AttributeError, KeyError, OSError, ValueError):
+            ruleset = (
+                5
+                if state.gameplay_map in {"a0200_kingscity", "b1200_hub"}
+                else 1
+            )
+        if (
+            int(ruleset) != 5
+            and str(state.gameplay_map) not in LEGACY_HUB_MAPS
+        ):
+            return
+
+        persisted_inventory = getattr(state.persisted_state, "inventory", None)
+        previous_health = max(
+            0,
+            int(round(getattr(
+                persisted_inventory, "health_points", state.maximum_health
+            ))),
+        )
+        actor_id = (
+            int(state.local_actor_id)
+            if is_release225()
+            else LOCAL_PLAYER_ACTOR_ID
+        )
+        maximum_health = max(1, int(state.maximum_health))
+        maximum_resource = max(1, int(state.maximum_resource))
+        with s.flow_lock:
+            combat = s.gameplay_combat_state
+            inventory = s.gameplay_inventory or state.inventory
+        if combat is not None:
+            with combat.lock:
+                health_pool = combat.player_health.get(actor_id)
+                resource_pool = combat.player_resource.get(actor_id)
+                if health_pool is not None:
+                    maximum_health = max(1, int(health_pool[1]))
+                if resource_pool is not None:
+                    maximum_resource = max(1, int(resource_pool[1]))
+                if health_pool is not None:
+                    health_pool[0] = maximum_health
+                    if int(combat.player_actor_id) == actor_id:
+                        combat.player_current_health = maximum_health
+                if resource_pool is not None:
+                    resource_pool[0] = float(maximum_resource)
+        with s.flow_lock:
+            if inventory is not None:
+                inventory.health_points = float(maximum_health)
+                inventory.secondary_resource = float(maximum_resource)
+        s.send_reliable_ordered(
+            encode_actor_stats_update_batch(
+                ActorStatsUpdate(
+                    maximum_health,
+                    float(maximum_resource),
+                ),
+                actor_id=LOCAL_PLAYER_ACTOR_ID,
+            ),
+            track=True,
+            label="town-rest-vitals",
+        )
+        # R225's HUD updates its current/max pair from Hit. ActorStatsUpdate
+        # alone leaves the old map's current health visible after a transfer.
+        update_tick = max(
+            int(s.gameplay_chase_server_tick),
+            int(s.gameplay_last_heal_server_tick) + 1,
+        ) & 0xFFFFFFFF
+        with s.flow_lock:
+            s.gameplay_last_heal_server_tick = update_tick
+        CharacterService._send_player_heal_transition(
+            s,
+            current_health=maximum_health,
+            maximum_health=maximum_health,
+            recovered=max(1, maximum_health - min(
+                maximum_health, previous_health
+            )),
+            server_tick=update_tick,
+            label="town-rest-health",
+            show_combat_text=False,
+        )
 
     def _load_initialization_world(
             self, s: Session,
@@ -487,33 +628,10 @@ class PlayerInitializationWorldService:
         )
         daily_day = pending_daily_login_day(claims, today=now.date())
         class_name = CLASS_NAMES[int(character.class_id)].lower()
-        pending_booking_notifications = []
-        for claim_key in claims:
-            parsed_booking = parse_ocp_booking_pending_key(claim_key)
-            if parsed_booking is None:
-                continue
-            booking_guid, booking_offer_id = parsed_booking
-            try:
-                booking_reward = resolve_ocp_booking_reward(
-                    booking_offer_id, 'external'
-                )
-            except ValueError as exc:
-                print(
-                    f'[{GAMEPLAY_SERVICE_NAME}] ignoring invalid pending '
-                    f'OCP booking {claim_key!r}: {exc}'
-                )
-                continue
-            pending_booking_notifications.append(
-                make_notification_entry(
-                    OCP_BOOKING_NOTIFICATION_KIND,
-                    booking_guid,
-                    OCP_BOOKING_NOTIFICATION_VALUES,
-                    ocp_booking_notification_payload(
-                        booking_reward, booking_guid
-                    ),
-                )
-            )
-        notifications = tuple(pending_booking_notifications)
+        # Pending OCP bookings are shown when created through the live store
+        # flow. Replaying them in every login/map bootstrap leaves stale
+        # Important Message indicators on the character's first entry.
+        notifications = ()
         if DAILY_LOGIN_REWARDS_ENABLED and daily_day is not None:
             notifications += (
                 make_notification_entry(
@@ -586,6 +704,11 @@ class PlayerInitializationWorldService:
         self._season_pass_daily_login(s)
         season_pass_state = CharacterService._season_pass_document(s)
         route_quick_slots = getattr(character, "route_quick_slots", None)
+        route_map_handoff = bool(
+            getattr(character, "route_map_handoff", False)
+        )
+        with s.flow_lock:
+            s.gameplay_route_map_handoff = route_map_handoff
         if isinstance(s.gameplay_quick_slots, QuickSlotsInfo):
             quick_slots_info = copy.deepcopy(s.gameplay_quick_slots)
         elif isinstance(route_quick_slots, QuickSlotsInfo):
@@ -595,9 +718,10 @@ class PlayerInitializationWorldService:
         else:
             quick_slots_info = None
         if is_release225() and isinstance(quick_slots_info, QuickSlotsInfo):
-            # The post-PlayerReady restore below resends this same snapshot.
             # Sanitize by ActionSlot index: entry 10 is the dedicated R225
-            # MountSlot, while a mount in any other entry is invalid.
+            # MountSlot, while a mount in any other entry is invalid. The
+            # initial batch carries the skill slots; an empty client echo is
+            # corrected immediately by the QuickSlots command handler.
             empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
             sanitized_bars = []
             discarded_unsupported_icons = []
@@ -644,6 +768,23 @@ class PlayerInitializationWorldService:
                         for bar, resource_id in accepted_mounts
                     )
                 )
+        saved_quickbar_skill_slots = getattr(
+            character, "quickbar_skill_slots", None
+        )
+        if (
+            is_release225()
+            and isinstance(quick_slots_info, QuickSlotsInfo)
+            and quick_slots_info.quickbars
+        ):
+            # R225 carries 10 action-slot skills (LMB, RMB, Tab, 1..7). Keep
+            # them aligned with QuickSlotsInfo so its older snapshot cannot
+            # overwrite recent bar edits during the map handoff.
+            active_bar = quick_slots_info.quickbars[0]
+            saved_quickbar_skill_slots = tuple(
+                slot.resource_id
+                if slot.kind == 0 and slot.resource_id else None
+                for slot in active_bar[:10]
+            )
         commands = list(build_local_player_init_commands(
             state.new_player,
             state.inventory,
@@ -663,14 +804,25 @@ class PlayerInitializationWorldService:
             special_offer=(daily_login_offers(self.static_database_path, class_name)
                            if DAILY_LOGIN_REWARDS_ENABLED else None),
             skill_book_ids=world.skill_book_ids,
-            skill_book=skill_book_snapshot(self.static_database_path,
-                                          character.class_id, character.level),
+            skill_book=(
+                None if is_release225() and route_map_handoff else
+                skill_book_snapshot(
+                    self.static_database_path,
+                    character.class_id,
+                    character.level,
+                )
+            ),
+            include_skill_book_info=not is_release225(),
             quickbar_skill_slots=self.static_database.quickbar_skill_slots(
                 character.class_id,
                 character.level,
-                getattr(character, 'quickbar_skill_slots', None),
+                saved_quickbar_skill_slots,
             ),
             quick_slots_info=quick_slots_info,
+            active_mount_resource_id=(
+                state.mount_ride.definition.stickerbook_resource_id
+                if state.mount_ride is not None else None
+            ),
             allowed_quickbar_sticker_ids=(
                 tuple(
                     resource_id
@@ -801,26 +953,12 @@ class PlayerInitializationWorldService:
                 s.gameplay_quick_slots_init_echo_until = (
                     time.monotonic() + 15.0
                 )
-        if is_release225():
-            # Keep every inventory allocation in the first InventoryInfo:
-            # R225's ClientInventoryManager::LocateItem requires each supplied
-            # GameItem to resolve to a primary slot. Only defer the mount
-            # shortcut until PlayerReady, when the dedicated BottomBar widget
-            # has been created.
-            empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
-            initial_quick_slots = QuickSlotsInfo(tuple(
-                tuple(
-                    empty_slot if index == 10 else slot
-                    for index, slot in enumerate(bar)
+                s.gameplay_quick_slots_init_echo_pending_bars = set(
+                    range(len(quick_slots_snapshot.quickbars))
                 )
-                for bar in quick_slots_snapshot.quickbars
-            ))
-            commands = [
-                replace(command, value=initial_quick_slots)
-                if command.command_id == QUICK_SLOTS_INFO_COMMAND
-                else command
-                for command in commands
-            ]
+                s.gameplay_quick_slots_init_echo_correction_sent = False
+        # In R225, QuickSlotsInfo is sent in the initial packet so the client
+        # displays the skillbar and mount immediately without delay.
         return local_client_player_init_commands(commands)
 
     def _send_initialization_commands(
@@ -868,6 +1006,9 @@ class PlayerInitializationWorldService:
             self, s: Session, state: PlayerInitializationState) -> None:
         """Send the snapshots this client does not request after a handoff."""
 
+        route_map_handoff = bool(
+            getattr(state.character, "route_map_handoff", False)
+        )
         # The initial StickerbookInfo precedes PlayerReady. On a cold login,
         # the native RebuildStickerbookUI handler (0x1401a17ce) ignores that
         # event while the collection widget is absent; its later Load builds
@@ -884,6 +1025,21 @@ class PlayerInitializationWorldService:
         # item has a primary slot during LocateItem; replaying the equipment
         # map would apply each equip twice.
         followup_commands = []
+        # R225's NewPlayer schema has no keyed currency wallet. Publish a
+        # complete wallet snapshot after PlayerReady so the currency pouch is
+        # populated on first login and rebuilt map connections, including
+        # explicit zeroes for currencies absent from a character's save.
+        if is_release225():
+            followup_commands.extend(
+                self._game_currency_snapshot_commands(
+                    s, state.local_actor_id
+                )
+            )
+            legacy_currency = self._legacy_currency_snapshot_command(
+                s, state.local_actor_id
+            )
+            if legacy_currency is not None:
+                followup_commands.append(legacy_currency)
         if not is_release225():
             followup_commands.append(ServerCommand(
                 INVENTORY_INFO_COMMAND,
@@ -900,6 +1056,41 @@ class PlayerInitializationWorldService:
                 quick_slots,
                 state.local_actor_id,
             ))
+            quickbar_info = getattr(s, "gameplay_quickbar_info", None)
+            if isinstance(quickbar_info, QuickbarInfo):
+                followup_commands.append(ServerCommand(
+                    QUICKBAR_INFO_COMMAND,
+                    quickbar_info,
+                    state.local_actor_id,
+                ))
+        if is_release225():
+            # Reapply allocations after PlayerReady. The first map batch can
+            # arrive before the R225 inventory widgets finish rebuilding,
+            # which otherwise leaves ammunition/essence items in their old
+            # bag slots on the client until the next inventory action.
+            followup_commands.append(ServerCommand(
+                INVENTORY_INFO_COMMAND,
+                equipment_allocation_snapshot(state.inventory),
+                state.local_actor_id,
+            ))
+            from dso_server.gameplay.fighting_capability import (
+                calculate_fighting_capability,
+            )
+            capability = calculate_fighting_capability(
+                self.static_database_path,
+                class_name=CLASS_NAMES.get(int(state.character.class_id), "mage"),
+                level=max(1, int(state.character.level)),
+                inventory=state.inventory,
+                modifier_sources=CharacterService._active_skill_modifier_sources(s),
+                pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
+            )
+            followup_commands.append(ServerCommand(
+                FIGHTING_CAPABILITY_UPDATE_COMMAND,
+                FightingCapability(capability),
+                state.local_actor_id,
+            ))
+            with s.flow_lock:
+                s.gameplay_fighting_capability = capability
         followup_commands.append(ServerCommand(
             STICKERBOOK_INFO_COMMAND,
             StickerbookInfo(2, stickerbook_entries),
@@ -910,26 +1101,70 @@ class PlayerInitializationWorldService:
             tuple(followup_commands),
             label="restore-player-ui-state",
         )
+        if is_release225():
+            # Replay currency, inventory and bar-lock state after the map UI
+            # settles. This slower refresh excludes the skill/action bars.
+            town_rest_vitals = None
+            try:
+                if (
+                    int(self.static_database.gameplay_map_ruleset(
+                        state.gameplay_map
+                    )) == 5
+                    or str(state.gameplay_map) in LEGACY_HUB_MAPS
+                ):
+                    town_rest_vitals = (
+                        max(1, int(state.maximum_health)),
+                        max(1, int(state.maximum_resource)),
+                        max(0, int(round(getattr(
+                            getattr(state.persisted_state, "inventory", None),
+                            "health_points", state.maximum_health,
+                        )))),
+                    )
+            except (AttributeError, KeyError, OSError, ValueError):
+                pass
+            with s.flow_lock:
+                old_ui_timer = getattr(
+                    s, "gameplay_player_ui_refresh_timer", None
+                )
+                s.gameplay_player_ui_refresh_timer = None
+            if old_ui_timer is not None:
+                old_ui_timer.cancel()
+            ui_timer = threading.Timer(
+                0.4,
+                CharacterService._restore_initial_player_ui_after_load,
+                args=(
+                    self,
+                    s,
+                    int(state.local_actor_id),
+                    str(state.gameplay_map),
+                    equipment_allocation_snapshot(state.inventory),
+                    town_rest_vitals,
+                ),
+            )
+            ui_timer.daemon = True
+            with s.flow_lock:
+                s.gameplay_player_ui_refresh_timer = ui_timer
+            ui_timer.start()
         # Persisted egg incubations (services/seasonal_activities.py); the
         # init batch omits UserHatchEggsInfo for this client build.
         CharacterService._seasonal_send_initial_hatch_info(self, s)
 
-        # Global PvP mode belongs to the character, not the socket.  The
-        # value was already restored from AccountState, but without this
-        # response the freshly loaded client UI silently reset to disabled.
-        if s.gameplay_pvp_enabled:
-            pvp_packet = encode_pvp_flag_response(
-                PVPFlag(
-                    True,
-                    (server_time() // 40) & 0xFFFFFFFF,
-                ),
-                actor_id=state.local_actor_id,
-            )
-            s.send_reliable_ordered(
-                pvp_packet,
-                track=True,
-                label="restore-pvp-flag",
-            )
+        # Global PvP mode belongs to the character, not the socket.  Always
+        # restore both values: after a character/map handoff, omitting the
+        # false case can leave a client-side PvP nameplate/color from its
+        # previous actor state visible until the user relogs.
+        pvp_packet = encode_pvp_flag_response(
+            PVPFlag(
+                bool(s.gameplay_pvp_enabled),
+                (server_time() // 40) & 0xFFFFFFFF,
+            ),
+            actor_id=state.local_actor_id,
+        )
+        s.send_reliable_ordered(
+            pvp_packet,
+            track=True,
+            label="restore-pvp-flag",
+        )
 
         # Ensure the client's GamePlayer +0x5e4 mirrors the restored career honor points.
         honor = int(getattr(s, "gameplay_honor_points", 0) or 0)
@@ -1036,6 +1271,165 @@ class PlayerInitializationWorldService:
                 CharacterService._activate_mercenary(
                     self, s, definition, source="map transition restore"
                 )
+
+    def _restore_initial_player_ui_after_load(
+            self, s: Session, actor_id: int, map_id: str,
+            inventory_snapshot: InventoryInfo,
+            town_rest_vitals: tuple[int, ...] | None = None) -> None:
+        """Restore currency and inventory after the map UI finishes loading."""
+
+        if not self.is_session_current(s):
+            return
+        with s.flow_lock:
+            s.gameplay_player_ui_refresh_timer = None
+            if (
+                not s.gameplay_presence_ready
+                or s.gameplay_map != map_id
+                or int(s.gameplay_remote_actor_id or 0) != actor_id
+            ):
+                return
+        character = s.gameplay_character
+        if character is None:
+            return
+        commands = []
+        commands.extend(
+            self._game_currency_snapshot_commands(s, actor_id)
+        )
+        legacy_currency = self._legacy_currency_snapshot_command(
+            s, actor_id
+        )
+        if legacy_currency is not None:
+            commands.append(legacy_currency)
+        commands.append(ServerCommand(
+            INVENTORY_INFO_COMMAND,
+            equipment_allocation_snapshot(inventory_snapshot),
+            actor_id,
+        ))
+        with s.flow_lock:
+            quick_slots = copy.deepcopy(s.gameplay_quick_slots)
+            quickbar_info = copy.deepcopy(s.gameplay_quickbar_info)
+        if isinstance(quick_slots, QuickSlotsInfo):
+            commands.append(ServerCommand(
+                QUICK_SLOTS_INFO_COMMAND,
+                quick_slots,
+                actor_id,
+            ))
+        if isinstance(quickbar_info, QuickbarInfo):
+            commands.append(ServerCommand(
+                QUICKBAR_INFO_COMMAND,
+                quickbar_info,
+                actor_id,
+            ))
+        CharacterService._send_stickerbook_commands(
+            s, tuple(commands), label="late-restore-player-ui-state"
+        )
+        if town_rest_vitals is not None:
+            fallback_health, fallback_resource = map(
+                int, town_rest_vitals[:2]
+            )
+            previous_health = (
+                int(town_rest_vitals[2])
+                if len(town_rest_vitals) > 2 else fallback_health
+            )
+            with s.flow_lock:
+                if (
+                    not s.connected
+                    or not s.gameplay_presence_ready
+                    or s.gameplay_map != map_id
+                    or int(s.gameplay_remote_actor_id or 0) != actor_id
+                    or s.gameplay_inventory is None
+                ):
+                    return
+                combat = s.gameplay_combat_state
+                inventory = s.gameplay_inventory
+                maximum_health = fallback_health
+                maximum_resource = fallback_resource
+            if combat is not None:
+                with combat.lock:
+                    pool = combat.player_health.get(actor_id)
+                    if pool is None:
+                        pool = [fallback_health, fallback_health]
+                        combat.player_health[actor_id] = pool
+                    maximum_health = max(1, int(pool[1]))
+                    pool[0] = maximum_health
+                    if int(combat.player_actor_id) == actor_id:
+                        combat.player_current_health = maximum_health
+                    resource_pool = combat.player_resource.get(actor_id)
+                    if resource_pool is None:
+                        resource_pool = [
+                            float(fallback_resource), float(fallback_resource)
+                        ]
+                        combat.player_resource[actor_id] = resource_pool
+                    maximum_resource = max(1, int(resource_pool[1]))
+                    resource_pool[0] = float(maximum_resource)
+            with s.flow_lock:
+                if s.gameplay_inventory is not inventory:
+                    return
+                inventory.health_points = float(maximum_health)
+                inventory.secondary_resource = float(maximum_resource)
+            s.send_reliable_ordered(
+                encode_actor_stats_update_batch(
+                    ActorStatsUpdate(maximum_health, float(maximum_resource)),
+                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                ),
+                track=True,
+                label="late-town-rest-vitals",
+            )
+            update_tick = max(
+                int(s.gameplay_chase_server_tick),
+                int(s.gameplay_last_heal_server_tick) + 1,
+            ) & 0xFFFFFFFF
+            with s.flow_lock:
+                s.gameplay_last_heal_server_tick = update_tick
+            CharacterService._send_player_heal_transition(
+                s,
+                current_health=maximum_health,
+                maximum_health=maximum_health,
+                recovered=max(1, maximum_health - min(
+                    maximum_health, previous_health
+                )),
+                server_tick=update_tick,
+                label="late-town-rest-health",
+                show_combat_text=False,
+            )
+
+    def _refresh_local_equipment_skins_after_model_load(
+            self, s: Session, actor_id: int, map_id: str,
+            inventory) -> None:
+        """Trigger R225's local item skin update after the actor is ready."""
+
+        if not self.is_session_current(s):
+            return
+        with s.flow_lock:
+            if (
+                not s.gameplay_presence_ready
+                or s.gameplay_map != map_id
+                or int(s.gameplay_remote_actor_id or 0) != actor_id
+            ):
+                return
+        items = {int(item.item_id): item for item in inventory.items}
+        refreshed = 0
+        for item_id in inventory.equipment_slots:
+            item = items.get(int(item_id))
+            if item is None or not bool(item.field_3e):
+                continue
+            for render_skins in (False, True):
+                update = copy.deepcopy(item)
+                update.field_3e = render_skins
+                packet, _bits = encode_item_info_response(
+                    update, actor_id=actor_id
+                )
+                s.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label="local-player-equipment-skin-refresh",
+                )
+            refreshed += 1
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] applied R225 equipment skin refresh "
+            f"for actor {actor_id}: refreshed={refreshed}, "
+            f"equipment={len(inventory.equipment_slots)}"
+        )
 
     @staticmethod
     def _log_initialization_summary(

@@ -1,6 +1,7 @@
 """Login gateway and armed gameplay handoff service."""
 
 from __future__ import annotations
+from dso_server.protocol.map_packets import client_area_ruleset
 
 from dso_server.runtime.context import *
 from dso_server.protocol.prop_protocol import (
@@ -30,6 +31,8 @@ from dso_server.protocol.gameplay_protocol import (
     MOVE_COMMAND,
     NPC_REQUEST_COMMAND,
     QUICK_SLOTS_COMMAND,
+    LOCK_QUICKBAR_COMMAND,
+    SEND_QUICKBARS_COMMAND,
     STILL_ALIVE_COMMAND,
 )
 from dso_server.runtime.transport import LoginServer, Session
@@ -149,17 +152,16 @@ class LoginGameServer(DispatchService, LoginServer):
                     f"{map_name!r}"
                 )
             access_id = map_access.request_map_id
-            ruleset = (
-                0
-                if access_id != map_name
-                else self.static_database.gameplay_map_ruleset(map_name)
-            )
+            base_ruleset = self.static_database.gameplay_map_ruleset(map_name)
+            # A logical access alias must not turn an urban safe zone into
+            # an unspecified/combat ruleset. Keep difficulty variants at zero.
+            ruleset = base_ruleset if base_ruleset == 5 or access_id == map_name else 0
         else:
             ruleset = 5 if map_name in {"a0200_kingscity", "b1200_hub"} else 1
             access_id = requested_access_id or map_name
         # A battleground is announced with its own ruleset; the map template
         # calls the arena ClosedPVE, so the override cannot come from there.
-        ruleset = battleground_ruleset(map_name) or ruleset
+        ruleset = battleground_ruleset(map_name) or client_area_ruleset(ruleset)
         return MapLoadPacket(
             map_name,
             ruleset=ruleset,
@@ -456,6 +458,10 @@ class LoginGameServer(DispatchService, LoginServer):
             )
         elif command_id == QUICK_SLOTS_COMMAND:
             CharacterServer._handle_quick_slots(self, s, payload)
+        elif command_id == LOCK_QUICKBAR_COMMAND:
+            CharacterServer._handle_lock_quickbar(self, s, payload)
+        elif command_id == SEND_QUICKBARS_COMMAND:
+            CharacterServer._handle_send_quickbars(self, s, payload)
         elif command_id == ADD_STICKER_BOOK_FROM_INVENTORY_COMMAND:
             CharacterServer._handle_add_stickerbook_from_inventory(
                 self, s, payload

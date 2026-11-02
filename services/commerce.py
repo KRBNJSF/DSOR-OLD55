@@ -13,6 +13,8 @@ from dso_server.protocol.gameplay_protocol import (
     OCP_OFFER_REQUEST_COMMAND,
     LOCK_QUICKBAR_COMMAND,
     decode_lock_quickbar,
+    SEND_QUICKBARS_COMMAND,
+    decode_send_quickbars,
 )
 from dso_server.protocol.command_ids import is_release225
 
@@ -35,6 +37,38 @@ def _transaction_touches_npc_gates(template_ids) -> bool:
 
 class CommerceService:
     """NPC/OCP offers, rewards, and purchase transactions."""
+
+    @staticmethod
+    def _commerce_actor_id(s: Session) -> int:
+        actor_id = s.gameplay_remote_actor_id
+        if actor_id:
+            return int(actor_id)
+        if s.gameplay_character is not None:
+            return CharacterService._remote_actor_id(s.gameplay_character.character_id)
+        return LOCAL_PLAYER_ACTOR_ID
+
+    def _handle_send_quickbars(self, s: Session, payload: bytes) -> None:
+        """Restore the authoritative shortcut contents and lock state on request."""
+        try:
+            decode_send_quickbars(payload)
+        except ValueError as exc:
+            print(f'[{GAMEPLAY_SERVICE_NAME}] rejected SendQuickbarsCommand: {exc}')
+            return
+        with s.flow_lock:
+            slots = copy.deepcopy(s.gameplay_quick_slots)
+            info = copy.deepcopy(s.gameplay_quickbar_info)
+            character = s.gameplay_character
+            if character is None or not isinstance(slots, QuickSlotsInfo) or info is None:
+                print(f'[{GAMEPLAY_SERVICE_NAME}] rejected SendQuickbarsCommand before player initialization')
+                return
+            actor_id = int(getattr(s, 'gameplay_remote_actor_id', 0)
+                           or CharacterService._remote_actor_id(character.character_id))
+        packet, bits = encode_server_command_batch((
+            ServerCommand(QUICK_SLOTS_INFO_COMMAND, slots, actor_id),
+            ServerCommand(QUICKBAR_INFO_COMMAND, info, actor_id),
+        ), include_terminator=True)
+        CharacterService._send_world_loot_state_batch(s, packet, bits, label='send-quickbars')
+        CharacterService._accept_gameplay_state_command(s, SEND_QUICKBARS_COMMAND)
 
     def _build_shop_offer_snapshot(self, s: Session, shop_id: str):
         """Build the same filtered offer snapshot used for a fresh shop open."""
@@ -95,7 +129,7 @@ class CommerceService:
             s.gameplay_open_shop_offers = offers
         packet, packet_bits = encode_offer_response_batch(
             offers,
-            timed_offers_actor_id=LOCAL_PLAYER_ACTOR_ID,
+            timed_offers_actor_id=CharacterService._commerce_actor_id(s),
             offer_actor_id=int(actor_id or 0),
         )
         s.send_reliable_ordered_split(
@@ -205,7 +239,7 @@ class CommerceService:
             s.gameplay_open_shop_offers = offers
         packet, packet_bits = encode_offer_response_batch(
             offers,
-            timed_offers_actor_id=LOCAL_PLAYER_ACTOR_ID,
+            timed_offers_actor_id=CharacterService._commerce_actor_id(s),
             # OfferCommand is actor-scoped. For an NPC shop, the client
             # requested this shop against that NPC actor and expects the
             # response to retain the same actor context. Global-store
@@ -265,7 +299,7 @@ class CommerceService:
                     field = 'amount'
                     currency_name = 'gold'
                 balance = int(getattr(currency, field)) + int(definition.amount)
-                if balance > 0xFFFFFFFF:
+                if balance > (0xFFFFFFFFFFFFFFFF if field == 'amount' else 0xFFFFFFFF):
                     raise ValueError(
                         f'{currency_name} balance exceeds wire range'
                     )
@@ -299,6 +333,18 @@ class CommerceService:
             changed_items.extend(mutation.changed_items)
             replaced_item_ids.extend(mutation.replaced_item_ids)
             replacements.update(mutation.replacements)
+        created_ids = {int(item.item_id) for item in changed_items}
+        changed_items = [item for item in inventory.items if int(item.item_id) in created_ids]
+        replaced_item_ids = [item_id for item_id in replaced_item_ids if item_id not in created_ids]
+        final_replacements = {}
+        for item in changed_items:
+            root, seen = int(item.item_id), set()
+            while root in replacements and root not in seen:
+                seen.add(root)
+                root = replacements[root]
+            if root != int(item.item_id) and root not in created_ids:
+                final_replacements[int(item.item_id)] = root
+        replacements = final_replacements
         if enchant_equipment and changed_items:
             changed_item_ids = tuple(
                 int(item.item_id) for item in changed_items
@@ -332,6 +378,9 @@ class CommerceService:
         final.changed_item_ids = []
         final.field_158 = {}
         final.field_1e0 = False
+        if is_release225():
+            delta.equipment_slots = {}
+            final.equipment_slots = {}
         receipts, next_item_id = build_item_receipts(
             inventory_before,
             inventory,
@@ -343,22 +392,22 @@ class CommerceService:
         commands = []
         if currency_changed:
             commands.append(ServerCommand(
-                CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID
+                CURRENCY_CHANGED_COMMAND, currency, CharacterService._commerce_actor_id(s)
             ))
         commands.append(ServerCommand(
-            INVENTORY_INFO_COMMAND, delta, LOCAL_PLAYER_ACTOR_ID
+            INVENTORY_INFO_COMMAND, delta, CharacterService._commerce_actor_id(s)
         ))
         commands.extend(
             ServerCommand(
                 MESSAGE_COMMAND,
                 item_received_message(receipt),
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._commerce_actor_id(s),
             )
             for receipt in receipts
         )
         commands.append(
             ServerCommand(
-                INVENTORY_INFO_COMMAND, final, LOCAL_PLAYER_ACTOR_ID
+                INVENTORY_INFO_COMMAND, final, CharacterService._commerce_actor_id(s)
             )
         )
         packet, packet_bits = encode_server_command_batch(
@@ -438,15 +487,14 @@ class CommerceService:
 
     def _send_ocp_booking_notification(
             self, s: Session, instance_guid: bytes, reward) -> None:
+        entry = self._ocp_booking_notification(instance_guid, reward)
         packet, packet_bits = encode_server_command_batch(
             (
                 ServerCommand(
                     CLIENT_NOTIFICATION_COMMAND,
                     Notification(
                         1,
-                        (self._ocp_booking_notification(
-                            instance_guid, reward
-                        ),),
+                        (entry,),
                     ),
                     0,
                 ),
@@ -462,16 +510,6 @@ class CommerceService:
                 'ocp-booking-notification'
             ),
         )
-        if is_release225():
-            offers = replace(
-                offers,
-                offers=tuple(
-                    replace(offer, veteran_discounts=())
-                    if offer is not None else None
-                    for offer in offers.offers
-                ),
-            )
-
     def _handle_ocp_booking(self, s: Session, payload: bytes) -> None:
         request = decode_ocp_booking_request(payload)
         reward = resolve_ocp_booking_reward(
@@ -600,6 +638,7 @@ class CommerceService:
             currency = s.gameplay_currency_state
             next_item_id = int(s.gameplay_next_item_id)
             character = copy.deepcopy(s.gameplay_character)
+            target_actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(character.character_id))
             commands = []
             if reward.item_id == 'money_rc':
                 if currency is None:
@@ -611,7 +650,6 @@ class CommerceService:
                     balance, currency.amount, currency.values,
                     currency.delta, True, currency.wallet_base,
                 )
-                target_actor_id = getattr(s, "gameplay_actor_id", None) or LOCAL_PLAYER_ACTOR_ID
                 commands.append(ServerCommand(
                     CURRENCY_CHANGED_COMMAND, currency,
                     target_actor_id,
@@ -620,13 +658,12 @@ class CommerceService:
                 if currency is None:
                     raise ValueError('player currency state is not initialized')
                 balance = int(currency.amount) + reward.amount
-                if balance > 0xFFFFFFFF:
+                if balance > 0xFFFFFFFFFFFFFFFF:
                     raise ValueError('gold balance exceeds wire range')
                 currency = CurrencyChanged(
                     currency.currency_type, balance, currency.values,
                     currency.delta, True, currency.wallet_base,
                 )
-                target_actor_id = getattr(s, "gameplay_actor_id", None) or LOCAL_PLAYER_ACTOR_ID
                 commands.append(ServerCommand(
                     CURRENCY_CHANGED_COMMAND, currency,
                     target_actor_id,
@@ -652,11 +689,11 @@ class CommerceService:
                 commands.extend((
                     ServerCommand(
                         INVENTORY_INFO_COMMAND, mutation.delta,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        target_actor_id,
                     ),
                     ServerCommand(
                         INVENTORY_INFO_COMMAND, mutation.final,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        target_actor_id,
                     ),
                 ))
             parsed = parse_ocp_booking_pending_key(pending_key)
@@ -691,12 +728,19 @@ class CommerceService:
     def _handle_notification_action(
             self, s: Session, payload: bytes) -> None:
         action = decode_notification_action(payload)
-        if action.kind in (OCP_BOOKING_NOTIFICATION_KIND, 1, 16):
+        if action.kind == OCP_BOOKING_NOTIFICATION_KIND:
             # CMS grants are already applied. Their receipt-only acknowledgement
             # must never enter the premium-store reward settlement path.
-            from dso_server.services.admin_live import BOOKING_GUID_PREFIX
-            if len(action.instance_guid) == 16 and action.instance_guid.startswith(BOOKING_GUID_PREFIX):
+            from dso_server.services.admin_live import BOOKING_GUID_PREFIX, BOOKING_BATCH_GUID_PREFIX, booking_notification_guid
+            if len(action.instance_guid) == 16 and action.instance_guid.startswith((BOOKING_GUID_PREFIX, BOOKING_BATCH_GUID_PREFIX)):
                 booking_id = int.from_bytes(action.instance_guid[8:], "big")
+                if 'cmsBookingId' in action.payload or 'cmsGrantIndex' in action.payload:
+                    booking_id = action.payload.get('cmsBookingId')
+                    index = action.payload.get('cmsGrantIndex')
+                    if (type(booking_id) is not int or not 0 < booking_id <= 0xFFFFFFFFFFFFFFFF
+                            or type(index) is not int or not 0 <= index < 50
+                            or action.instance_guid != booking_notification_guid(booking_id, index)):
+                        raise ValueError('unknown CMS booking notification receipt')
                 with s.flow_lock:
                     delivered = booking_id in s.gameplay_admin_booking_ids
                 if not delivered:
@@ -744,9 +788,18 @@ class CommerceService:
                         f'OCP booking notification field {key!r} mismatch'
                     )
             if action.subtype not in (1, 2):
-                raise ValueError(
-                    f'unsupported OCP booking action {action.subtype}'
+                # R225 also emits informational OCP actions (observed subtype
+                # 5) for a pending offer. They are not settlement or decline
+                # receipts, so retain the pending claim and acknowledge the
+                # notification instead of throwing on every map entry.
+                CharacterService._accept_gameplay_state_command(
+                    s, CLIENT_NOTIFICATION_COMMAND
                 )
+                print(
+                    f'[{GAMEPLAY_SERVICE_NAME}] acknowledged non-settlement '
+                    f'OCP action {action.subtype}; booking remains pending'
+                )
+                return
             if action.subtype == 1:
                 self._settle_ocp_booking(s, pending_key, reward)
             else:
@@ -1002,8 +1055,23 @@ class CommerceService:
                     with sqlite3.connect(
                         self.static_database_path.resolve().as_uri() + "?mode=ro", uri=True
                     ) as database:
+                        offer_columns = {
+                            str(column[1])
+                            for column in database.execute(
+                                "PRAGMA table_info(_Template_Offer)"
+                            )
+                        }
+                        # R225 has no DirectlyBuyOffer column. This branch has
+                        # already constrained the request to the next exact
+                        # quickbar_N offer, so the row's matching Item id is
+                        # sufficient evidence for that legacy schema.
+                        direct_buy_expression = (
+                            "DirectlyBuyOffer"
+                            if "DirectlyBuyOffer" in offer_columns else "1"
+                        )
                         row = database.execute(
-                            "SELECT PriceRC, Item, DirectlyBuyOffer FROM _Template_Offer WHERE Id=?",
+                            "SELECT PriceRC, Item, "
+                            f"{direct_buy_expression} FROM _Template_Offer WHERE Id=?",
                             (expected_offer,),
                         ).fetchone()
                     if (row is None or row[1] != entry.offer_id

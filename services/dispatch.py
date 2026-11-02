@@ -8,7 +8,7 @@ import sys
 import threading
 
 from dso_server.runtime.context import *
-from dso_server.runtime import hotspot_sampler, latency_stats
+from dso_server.runtime import hotspot_sampler, latency_stats, progression_queue
 from dso_server.protocol.trade_protocol import TRADE_CLIENT_COMMANDS
 from dso_server.protocol.food_recycling_protocol import SALVAGE_COOK_ITEM_COMMAND
 from dso_server.protocol.glyph_removal_protocol import GLYPH_REMOVAL_COMMAND
@@ -68,6 +68,7 @@ from dso_server.protocol.gameplay_protocol import (
     NPC_REQUEST_COMMAND,
     QUICK_SLOTS_COMMAND,
     LOCK_QUICKBAR_COMMAND,
+    SEND_QUICKBARS_COMMAND,
     STILL_ALIVE_COMMAND,
     decode_client_log_event, decode_logout,
 )
@@ -90,12 +91,19 @@ _GAMEPLAY_SPATIAL_SKILL_COMMANDS = frozenset({
     SHIFTED_SKILL_COMMAND,
 })
 _GAMEPLAY_MOVE_COMMAND = MOVE_COMMAND
-_GAMEPLAY_ACTOR_REQUEST_COMMAND = 0x001C
+_GAMEPLAY_ACTOR_REQUEST_COMMAND = ACTOR_REQUEST_COMMAND
 _GAMEPLAY_SKILL_DISPATCH_BATCH_LIMIT = 8
 _GAMEPLAY_SKILL_DISPATCH_QUEUE_LIMIT = 512
 _GAMEPLAY_SKILL_DISPATCH_STALL_SECONDS = 0.500
 _GAMEPLAY_SKILL_DISPATCH_SLOW_COMMAND_SECONDS = 0.050
 _GAMEPLAY_SKILL_DISPATCH_STALL_LOG_INTERVAL_SECONDS = 2.0
+_PROGRESSION_FENCE_COMMANDS = frozenset({
+    NPC_REQUEST_COMMAND, ENCOUNTER_COMMAND, TALK_COMMAND,
+    DELIVER_COMMAND, PAY_COMMAND, DEFEND_COMMAND, QUEST_COMMAND,
+    MAP_TRAVEL_COMMAND, UNLOCK_MAP_COMMAND,
+    USE_TRAVEL_ITEM_COMMAND, RESPAWN_COMMAND, LOGOUT_COMMAND,
+    JOIN_BATTLEGROUND_RESPONSE_COMMAND, LEAVE_PVP_COMMAND,
+})
 
 
 def _spatial_input(command_id):
@@ -339,6 +347,20 @@ class DispatchService:
 
         self._dispatch_char_op_now(s, payload)
 
+    def _wait_for_prior_progression(self, s: Session, command_id) -> None:
+        """Fence state-dependent inputs before they take the mutation gate."""
+
+        if not s.gameplay_mode or command_id not in _PROGRESSION_FENCE_COMMANDS:
+            return
+        progression_queue.wait_for_session(s)
+        flush_kill_progress = getattr(
+            self, "_flush_monster_kill_progress", None,
+        )
+        if callable(flush_kill_progress):
+            # Achievement kill counters have a short batching timer after the
+            # main progression callback. Include those committed kills too.
+            flush_kill_progress(s)
+
     def _finish_gameplay_skill_dispatch_slice(
             self, s: Session, token: int) -> None:
         """Release or fairly reschedule the session's sole drain callback."""
@@ -391,6 +413,7 @@ class DispatchService:
                 ):
                     processed += 1
                     continue
+                self._wait_for_prior_progression(s, command_id)
                 previous_bit_length = s.current_message_bit_length
                 s.current_message_bit_length = bit_length
                 s.current_message_received_at = queued_at
@@ -524,6 +547,7 @@ class DispatchService:
         ):
             self._enqueue_gameplay_skill_command(s, command_id, payload)
             return
+        self._wait_for_prior_progression(s, command_id)
         self._dispatch_char_op_now(s, payload)
 
     def _dispatch_char_op_now(self, s: Session, payload: bytes):
@@ -690,6 +714,8 @@ class DispatchService:
                 self._handle_quick_slots(s, payload)
             elif command_id == LOCK_QUICKBAR_COMMAND:
                 self._handle_lock_quickbar(s, payload)
+            elif command_id == SEND_QUICKBARS_COMMAND:
+                self._handle_send_quickbars(s, payload)
             elif command_id == ADD_STICKER_BOOK_FROM_INVENTORY_COMMAND:
                 self._handle_add_stickerbook_from_inventory(s, payload)
             elif command_id == SET_STICKER_BOOK_FAVORITE_COMMAND:

@@ -1,6 +1,7 @@
 """Connection lifecycle, route arming, and map bootstrap."""
 
 from __future__ import annotations
+from dso_server.protocol.map_packets import client_area_ruleset
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
@@ -43,7 +44,7 @@ class LifecycleService:
         queue = getattr(self, "_progression_queue", None)
         if queue is not None:
             # Finish queued credit and saves before sessions are retired.
-            queue.stop(timeout=3.0)
+            queue.stop(timeout=None)
             if progression_queue.active() is queue:
                 progression_queue.install(None)
         super().stop()
@@ -428,11 +429,8 @@ class LifecycleService:
                     f"{map_name!r}"
                 )
             access_id = map_access.request_map_id
-            ruleset = (
-                0
-                if access_id != map_name
-                else self.static_database.gameplay_map_ruleset(map_name)
-            )
+            base_ruleset = self.static_database.gameplay_map_ruleset(map_name)
+            ruleset = base_ruleset if base_ruleset == 5 or access_id == map_name else 0
         else:
             # Keep the two known protocol values available to a deliberately
             # database-less test/development server.
@@ -440,7 +438,7 @@ class LifecycleService:
             access_id = requested_access_id or map_name
         # A battleground is announced with its own ruleset; the map template
         # calls the arena ClosedPVE, so the override cannot come from there.
-        ruleset = battleground_ruleset(map_name) or ruleset
+        ruleset = battleground_ruleset(map_name) or client_area_ruleset(ruleset)
         return MapLoadPacket(
             map_name,
             ruleset=ruleset,

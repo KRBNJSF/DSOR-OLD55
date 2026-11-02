@@ -60,6 +60,7 @@ class PurchaseItemDefinition:
     minimum_item_level: int = 1
     maximum_item_level: int = 200
     unit_vc_price: int = 0
+    rune_gem: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,7 +154,7 @@ def load_purchase_item_definition(
     try:
         row = database.execute(
             "SELECT Id, MaxStackSize, DefaultRarity, RequiredLevel, "
-            "ItemCategory, PriceVC FROM _Template_Item WHERE Id=?",
+            "ItemCategory, PriceVC, RuneGem FROM _Template_Item WHERE Id=?",
             (template_id,),
         ).fetchone()
         level_row = database.execute(
@@ -195,6 +196,7 @@ def load_purchase_item_definition(
                 1, int(level_row['MaxDropLevel'] or 200)
             ),
             unit_vc_price=max(0, int(row["PriceVC"] or 0)),
+            rune_gem=bool(row["RuneGem"] or 0),
         )
     finally:
         database.close()

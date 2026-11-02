@@ -13,6 +13,18 @@ from dso_server.runtime.transport import Session
 TRIGGERED_JEWEL_PROC_COOLDOWN_SECONDS = 2.0
 
 
+def _socket_player_actor_id(s: Session) -> int:
+    """Return the registered world actor for this player's socket effects."""
+
+    actor_id = int(getattr(s, "gameplay_remote_actor_id", 0) or 0)
+    if actor_id:
+        return actor_id
+    character = getattr(s, "gameplay_character", None)
+    if character is None:
+        return LOCAL_PLAYER_ACTOR_ID
+    return int(CharacterService._remote_actor_id(character.character_id))
+
+
 class SocketEffectService:
     """Dispatch cached socket procs and conditional transitions."""
 
@@ -97,7 +109,7 @@ class SocketEffectService:
         effect = StatusEffect(False, tuple(removed_entries))
         s.send_reliable_ordered(
             encode_status_effect_batch(
-                effect, actor_id=LOCAL_PLAYER_ACTOR_ID
+                effect, actor_id=_socket_player_actor_id(s)
             ),
             track=True,
             label=f"socket-{normalize_socket_trigger(event)}-stop",
@@ -178,10 +190,14 @@ class SocketEffectService:
 
         commands = []
         applied_at = time.perf_counter()
+        player_actor_id = _socket_player_actor_id(s)
         with s.flow_lock:
             cache = s.gameplay_victim_status_effect_instances
             consumed_this_batch = set()
             for actor_id, position, definitions in applications:
+                actor_id = int(actor_id)
+                if actor_id == LOCAL_PLAYER_ACTOR_ID:
+                    actor_id = player_actor_id
                 removals = []
                 for definition in definitions:
                     duration = int(definition.duration_ticks)
@@ -197,8 +213,8 @@ class SocketEffectService:
                             cache,
                             key,
                             definition,
-                            actor_id=int(actor_id),
-                            source_actor_id=LOCAL_PLAYER_ACTOR_ID,
+                            actor_id=actor_id,
+                            source_actor_id=player_actor_id,
                             server_tick=int(server_tick),
                             applied_at=applied_at,
                             position=position,

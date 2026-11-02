@@ -15,11 +15,11 @@ from dso_server.protocol.gameplay_protocol import (
 from dso_server.runtime.transport import Session
 from dso_server.services.character_server import CharacterServer
 from dso_server.services.map_transition import LOGOUT_COUNTDOWN_SECONDS
+from dso_server.protocol.map_packets import SWITCH_MAP_COMMAND
 from dso_server.tests.test_pvp_matchmaking import _FakeSocket, _Recorder, _quiet_server
 
 HUB = "a0200_kingscity"
 TUTORIAL = "a0001_start_tutorial_dun"
-SWITCH_MAP_COMMAND = 0x0070
 
 
 class _FakeTimer:

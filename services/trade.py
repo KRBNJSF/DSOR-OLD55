@@ -502,7 +502,10 @@ class TradeService:
             mutation, currency = results[side.character_id]
             packet, bits = encode_server_command_batch((
                 ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
-                ServerCommand(CURRENCY_CHANGED_COMMAND, replace(currency, notify=True), LOCAL_PLAYER_ACTOR_ID),
+                ServerCommand(
+                    CURRENCY_CHANGED_COMMAND, replace(currency, notify=True),
+                    CharacterService._inventory_actor_id(s),
+                ),
                 ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
             ), include_terminator=True)
             try:

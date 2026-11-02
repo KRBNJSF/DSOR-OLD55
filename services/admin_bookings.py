@@ -3,6 +3,9 @@
 import copy
 from dataclasses import replace
 import threading
+from contextlib import closing
+from pathlib import Path
+import sqlite3
 
 from dso_server.protocol.commerce_protocol import add_purchased_item, load_purchase_item_definition
 from dso_server.protocol.currency_protocol import GAME_CURRENCY_BY_NAME
@@ -11,6 +14,7 @@ from dso_server.protocol.character_selection import CLASS_NAMES
 from dso_server.protocol.world_loot_protocol import roll_new_equipment_enchantments
 from dso_server.protocol.inventory_economy_protocol import refresh_inventory_economy_values
 from dso_server.services.admin_items import item_metadata, equipment_options, validate_equipment_rolls
+from dso_server.protocol.command_ids import is_release225
 
 
 LEGACY_CURRENCIES = ("andermant", "gold", "badge_of_honor", "draken", "glyph_of_power")
@@ -24,6 +28,17 @@ class BookingDelivery:
         self.static_database_path = static_database_path
         self.lock = threading.RLock()
 
+    def available_currencies(self):
+        """Offer only keyed wallets whose resources exist in legacy content."""
+        if not is_release225():
+            return CURRENCIES
+        with closing(sqlite3.connect(Path(self.static_database_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            resources = {str(row[0]) for row in db.execute(
+                "SELECT Id FROM _Template_Item WHERE ItemCategory='ItemCurrency'"
+            )}
+        return (*LEGACY_CURRENCIES, *(name for name, definition in GAME_CURRENCY_BY_NAME.items()
+                                     if definition.wire_id in resources))
+
     def validate(self, kind, resource, amount, options=None, *, level=1, class_id=1):
         if type(amount) is not int or not 1 <= amount <= 1_000_000_000:
             raise ValueError("amount must be a whole number from 1 to 1,000,000,000")
@@ -32,8 +47,8 @@ class BookingDelivery:
         if kind == "currency":
             if options:
                 raise ValueError("currencies do not support equipment options")
-            if resource not in CURRENCIES:
-                raise ValueError("unknown currency")
+            if resource not in self.available_currencies():
+                raise ValueError("unknown currency or unavailable for the selected client content")
         elif kind == "item":
             metadata = item_metadata(self.static_database_path, resource)
             if not metadata["bookable"]:
@@ -158,6 +173,7 @@ class BookingDelivery:
                     class_name=class_name, map_difficulty=options["enchantment_tier"])
                 for item in result.inventory.items:
                     if item.item_id in ids:
+                        item.field_38 = options["item_tier"]
                         item.socket_count = options["socket_count"]
                         item.socketed_templates = [""] * item.socket_count
                         if options["roll_quality"] is not None:

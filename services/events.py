@@ -7,15 +7,20 @@ from dso_server.protocol.command_ids import command_id, is_release225
 from datetime import datetime, timezone
 from functools import lru_cache
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
 
 from dso_server.gameplay.map_event_state import load_map_event_content, map_key
+from dso_server.gameplay.map_difficulty_state import RELEASE225_MAX_MAP_DIFFICULTY
 from dso_server.persistence.account_registry import DEFAULT_SESSION_TTL_SECONDS
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.protocol.player_init_protocol import (
+    EventProgressInfo,
+)
 
 
 SET_EVENT_PARTICIPATION_COMMAND = command_id("Commands::SetEventParticipationCommand", 0x0078)
@@ -46,6 +51,72 @@ def event_notification_guid(event_id: int) -> bytes:
 
 def _epoch_seconds(moment: datetime | None) -> int:
     return int(moment.timestamp()) if moment is not None else 0
+
+
+def _release225_difficulty_key_state(
+    static_database_path,
+) -> tuple[tuple[EventUpdateEntry, ...], EventProgressInfo]:
+    """Disable R225 map-key costs so Hell I–III stay available to everyone."""
+
+    if not is_release225():
+        return (), EventProgressInfo(())
+    path = resident_content.resolved(static_database_path)
+    key_pattern = re.compile(
+        r"pw_enter_locked_difficulty_key:\d+:(season_difficulty_0[456])_key",
+        re.IGNORECASE,
+    )
+    try:
+        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as database:
+            access_events: set[str] = set()
+            requested_access_events: set[str] = set()
+            for _difficulty, map_event, encoded_keys in database.execute(
+                "SELECT Difficulty, EventId, KeyId FROM _Template_MapConfig "
+                "WHERE CAST(Difficulty AS INTEGER) BETWEEN 4 AND 6"
+            ):
+                if str(map_event or "").strip():
+                    event_name = str(map_event).strip().casefold()
+                    access_events.add(event_name)
+                    requested_access_events.add(event_name)
+                for token in str(encoded_keys or "").split(";"):
+                    match = key_pattern.search(token.strip())
+                    if match:
+                        access_events.add(
+                            f"{match.group(1).casefold()}_no_key"
+                        )
+            # The R225 client has seven selectable difficulty indexes. Some
+            # newer MapConfig exports reuse pw_difficulty_unlock for rows 7–10
+            # as well. Activating that shared event exposes tiers outside the
+            # client's lookup table, which can assert while opening Parallel
+            # World before the server even receives a travel request. Keep
+            # the R225 tier-specific no-key events, but only force the shared
+            # visibility gate when this catalog itself stops at the R225 cap.
+            if not access_events:
+                return (), EventProgressInfo(())
+            placeholders = ",".join("?" for _ in access_events)
+            event_rows = database.execute(
+                "SELECT rowid - 1, LOWER(Id) FROM _Template_Events "
+                f"WHERE LOWER(Id) IN ({placeholders})",
+                tuple(sorted(access_events)),
+            ).fetchall()
+    except sqlite3.Error:
+        return (), EventProgressInfo(())
+
+    starts_at = (2000, 1, 1, 0, 0, 0)
+    ends_at = (2099, 12, 31, 23, 59, 59)
+    updates = []
+    difficulty_tag = (str(RELEASE225_MAX_MAP_DIFFICULTY),)
+    for event_id, resource_id in sorted(event_rows):
+        resource_id = str(resource_id)
+        tags = (
+            difficulty_tag
+            if resource_id in ("pw_difficulty_unlock", "scaling_difficulty_unlock")
+            else ()
+        )
+        updates.append(EventUpdateEntry(
+            int(event_id), resource_id, (True, False, False, True),
+            starts_at, ends_at, tags,
+        ))
+    return tuple(updates), EventProgressInfo(())
 
 
 def event_notification_entries(
@@ -443,6 +514,9 @@ class EventService:
             raise ValueError("event initialization requires a character")
         player_level = max(1, int(getattr(character, "level", 1)))
         scheduled_update = catalog.event_update()
+        difficulty_key_updates, _difficulty_key_progress = (
+            _release225_difficulty_key_state(self.static_database_path)
+        )
         try:
             quest_reveal_flags = tuple(
                 CharacterService._quest_reveal_flags(
@@ -477,6 +551,36 @@ class EventService:
                 )
             ),
         ))
+        if difficulty_key_updates:
+            # R225 MapConfig rows gate Hell I–III on pw_difficulty_unlock.
+            # Keep that gate and each tier's *_no_key event active so all
+            # tiers stay visible without requiring inventory keys.
+            forced_names = {
+                entry.event_name.casefold()
+                for entry in difficulty_key_updates
+            }
+            update = EventUpdate((
+                *(
+                    entry for entry in update.events
+                    if entry.event_name.casefold() not in forced_names
+                ),
+                *difficulty_key_updates,
+            ))
+            progress_info = catalog.progress_info(
+                progress, player_level=player_level
+            )
+            if int(character.level) >= 55:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] enabled R225 Hell I–III "
+                    f"difficulty/free-entry events for {character.name}: "
+                    + ", ".join(
+                        entry.event_name for entry in difficulty_key_updates
+                    )
+                )
+        else:
+            progress_info = catalog.progress_info(
+                progress, player_level=player_level
+            )
         if os.getenv("DSO_NPC_TRACE") == "1":
             local_state = [
                 f"{entry.event_name}={'on' if entry.flags[0] else 'off'}"
@@ -488,7 +592,7 @@ class EventService:
             )
         return (
             update,
-            catalog.progress_info(progress, player_level=player_level),
+            progress_info,
             catalog.participation_info(participation),
         )
 
@@ -719,7 +823,7 @@ class EventService:
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     updated,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._inventory_actor_id(s),
                 ),
             ), include_terminator=True)
             CharacterService._send_world_loot_state_batch(

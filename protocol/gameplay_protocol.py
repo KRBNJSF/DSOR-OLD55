@@ -7,9 +7,16 @@ from dso_server.protocol.command_ids import (
     command_id,
     is_release225,
 )
+from dso_server.runtime.player_level import (
+    PLAYER_LEVEL_CAP,
+    STATUS_EFFECT_CAUSER_LEVEL_CAP,
+)
 from dataclasses import dataclass
+from datetime import datetime
 import math
+import os
 import struct
+from pathlib import Path
 
 from dso_server.protocol.character_selection import (
     BitReader,
@@ -26,6 +33,9 @@ GAUNTLET_NOTIFICATION_RESPONSE_COMMAND = command_id("Commands::GauntletNotificat
 MESSAGE_COMMAND = command_id("Commands::MessageCommand", 0x0089)
 SERVER_TO_CLIENT_MSG_COMMAND = command_id("Commands::ServerToClientMsgCommand", 0x0170)
 ACTOR_STATS_UPDATE_COMMAND = command_id("Commands::ActorStatsUpdateCommand", 0x007B)
+FIGHTING_CAPABILITY_UPDATE_COMMAND = command_id(
+    "Commands::FightingCapabilityUpdateCommand", 0x011D
+)
 PLAYER_QUERY_COMMAND = command_id("Commands::PlayerQueryCommand", 0x00B4)
 PLAYER_QUERY_RESULT_COMMAND = command_id("Commands::PlayerQueryResultCommand", 0x00B5)
 ACTOR_REQUEST_COMMAND = command_id("Commands::ActorRequestCommand", 0x001C)
@@ -43,6 +53,7 @@ SET_STICKER_BOOK_FAVORITE_COMMAND = command_id("Commands::UpdateStickerbookFavor
 UPGRADE_STICKER_BOOK_ITEM_COMMAND = command_id("Commands::UpgradeStickerbookItemCommand", 0x0134)
 QUICK_SLOTS_COMMAND = command_id("Commands::QuickSlotsCommand", 0x0051)
 LOCK_QUICKBAR_COMMAND = command_id("Commands::LockQuickbarCommand", 0x0052)
+SEND_QUICKBARS_COMMAND = command_id("Commands::SendQuickbarsCommand", 0x012C)
 INVENTORY_ITEM_ACTION_COMMAND = command_id("Commands::InventoryCommand", 0x0055)
 DISCARD_MONSTER_COMMAND = command_id("Commands::DiscardMonsterCommand", 0x002B)
 UNLOCK_MAP_COMMAND = command_id("Commands::UnlockMapCommand", 0x0060)
@@ -343,7 +354,8 @@ def encode_message(value: Message, *, actor_id: int) -> tuple[bytes, int]:
 class ActorStatsUpdate:
     # Names retained for API compatibility. Client reverse engineering and
     # fresh retail captures prove these are live actor vitals: uint64 current
-    # health followed by float current class resource.
+    # health followed by float current class resource in later builds. R225
+    # carries both values as float32, followed by the same actor context.
     stat_id: int
     value: float
 
@@ -364,8 +376,7 @@ def encode_actor_stats_update(
     writer = BitWriter()
     writer.write_uint8(0x84)
     writer.write_bytes(ACTOR_STATS_UPDATE_COMMAND.to_bytes(2, "little"))
-    writer.write_bytes(int(value.stat_id).to_bytes(8, "little"))
-    writer.write_float(value.value)
+    _write_actor_stats_body(writer, value)
     writer.write_uint32_le(actor_id)
     return writer.finish()
 
@@ -562,6 +573,13 @@ class LockQuickbar:
     locked: bool
 
 
+def decode_send_quickbars(payload: bytes) -> None:
+    """R225 0x140888ba0 delegates to the base encoder; there is no body."""
+    reader = _reader(payload, SEND_QUICKBARS_COMMAND)
+    if reader.remaining:
+        raise ValueError('SendQuickbars must not contain a body')
+
+
 def decode_lock_quickbar(payload: bytes) -> LockQuickbar:
     """Decode R225 LockQuickbarCommand (u32 index, bool locked)."""
 
@@ -684,6 +702,19 @@ class InventoryItemAction:
                 "operation and a socket-index argument"
             )
         return self.arguments[0]
+
+    @property
+    def removal_is_rune(self) -> bool:
+        """Return the R225 removal selector (0=gem, 1=rune)."""
+
+        if not is_release225() or self.argument_count < 2:
+            return False
+        selector = int(self.arguments[1])
+        if selector not in (0, 1):
+            raise ValueError(
+                f"unsupported R225 socket-removal selector {selector}"
+            )
+        return selector == 1
 
     @property
     def insertion_socket_index(self) -> int:
@@ -1583,11 +1614,7 @@ def encode_monster_update(
     writer = BitWriter()
     writer.write_uint8(0x84)
     writer.write_bytes(MONSTER_UPDATE_COMMAND.to_bytes(2, "little"))
-    writer.write_uint64_le(value.field_20)
-    writer.write_uint64_le(value.field_28)
-    writer.write_uint32_le(value.field_30)
-    writer.write_uint32_le(value.field_34)
-    writer.write_uint32_le(value.field_38)
+    _write_monster_update_body(writer, value)
     writer.write_uint32_le(actor_id)
     return writer.finish()
 
@@ -1599,13 +1626,7 @@ def decode_monster_update(payload: bytes) -> tuple[MonsterUpdate, int]:
     command_id = int.from_bytes(reader.read_bytes(2), "little")
     if command_id != MONSTER_UPDATE_COMMAND:
         raise ValueError(f"expected command 0x002c, got 0x{command_id:04x}")
-    value = MonsterUpdate(
-        reader.read_uint64_le(),
-        reader.read_uint64_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-    )
+    value = _read_monster_update_body(reader)
     actor_id = reader.read_uint32_le()
     if reader.remaining:
         raise ValueError("MonsterUpdate has unread bits")
@@ -1696,11 +1717,50 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
         # status update. Keep the on-wire causer level valid at this shared
         # serialization boundary.
         causer_level = int(entry.field_1c)
-        if is_release225() and not 1 <= causer_level <= 55:
+        values = entry.values[:3] if is_release225() else entry.values
+        if is_release225() and causer_level > 0xFFFF:
             # An actor ID in this field cannot be reconstructed into its
             # level here; use the safe base level rather than treating the
-            # actor ID as a level-55 source.
+            # actor ID as a source at the level cap.
             causer_level = 1
+        else:
+            causer_level = min(
+                STATUS_EFFECT_CAUSER_LEVEL_CAP, max(1, causer_level)
+            )
+        trace_all_causer_levels = (
+            os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
+            .strip()
+            .casefold() in {"1", "true", "yes", "on"}
+        )
+        if is_release225() and (
+            trace_all_causer_levels
+            or causer_level != int(entry.field_1c)
+            or len(entry.values) > len(values)
+        ):
+            trace_line = (
+                "[StatusEffectWireGuard] "
+                f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
+                f"effect_id={int(entry.effect_id)} "
+                f"causer_level={int(entry.field_1c)} "
+                f"wire_causer_level={causer_level} "
+                f"actor_context={int(entry.field_20)} "
+                f"details={bool(entry.has_details)} "
+                f"values_count={len(entry.values)} "
+                f"wire_values_count={len(values)}"
+            )
+            try:
+                trace_path = (
+                    Path(__file__).resolve().parents[1]
+                    / "data"
+                    / "diagnostics"
+                    / "status-effect-causer-level.log"
+                )
+                trace_path.parent.mkdir(parents=True, exist_ok=True)
+                with trace_path.open("a", encoding="utf-8") as trace_file:
+                    trace_file.write(trace_line + "\n")
+            except OSError:
+                pass
+            print(trace_line)
         for number in (
             entry.field_04,
             entry.field_0c,
@@ -1721,7 +1781,6 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
             # The R225 client's StatusEffectModifiers::Setup asserts that a
             # modifier exposes at most three value slots. Newer server data
             # can contain wider vectors; the R225 reader cannot consume them.
-            values = entry.values[:3] if is_release225() else entry.values
             writer.write_uint32_le(len(values))
             for number in values:
                 writer.write_float(number)
@@ -1896,10 +1955,82 @@ def _write_location_effect_info(
     writer.write_uint32_le(value.expires_tick)
     writer.write_uint32_le(value.ticks_per_second)
     writer.write_uint32_le(value.starts_tick)
-    writer.write_uint32_le(len(value.values))
-    for number in value.values:
+    # LocationEffectInfo carries modifier values for ground skills and set
+    # auras. R225's StatusEffectModifiers::Setup accepts at most three values,
+    # just like StatusEffectCommand, while newer producers can supply more.
+    values = value.values[:3] if is_release225() else value.values
+    if is_release225() and (
+        len(value.values) > len(values)
+        or os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
+        .strip()
+        .casefold() in {"1", "true", "yes", "on"}
+    ):
+        trace_line = (
+            "[LocationEffectWireGuard] "
+            f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
+            f"instance_id={int(value.instance_id)} "
+            f"effect_type={value.effect_type!r} "
+            f"owner_actor_id={int(value.owner_actor_id)} "
+            f"values_count={len(value.values)} "
+            f"wire_values_count={len(values)}"
+        )
+        try:
+            trace_path = (
+                Path(__file__).resolve().parents[1]
+                / "data"
+                / "diagnostics"
+                / "status-effect-causer-level.log"
+            )
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with trace_path.open("a", encoding="utf-8") as trace_file:
+                trace_file.write(trace_line + "\n")
+        except OSError:
+            pass
+        print(trace_line)
+    writer.write_uint32_le(len(values))
+    for number in values:
         writer.write_float(number)
-    writer.write_uint32_le(value.strength_percent)
+    # In release225, ClientLocationEffectManager passes the native
+    # NewLocationEffect field at this offset to CreateCustomEffectInstanceFromId
+    # as causerLevel (the adjacent owner_actor_id becomes the causer actor id).
+    # The newer protocol uses it as a percentage, so preserve that meaning
+    # there while keeping the legacy client's hard level ceiling valid.
+    strength_percent = int(value.strength_percent)
+    if is_release225():
+        strength_percent = min(
+            STATUS_EFFECT_CAUSER_LEVEL_CAP, max(1, strength_percent)
+        )
+    if is_release225() and (
+        strength_percent != int(value.strength_percent)
+        or os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
+        .strip()
+        .casefold() in {"1", "true", "yes", "on"}
+    ):
+        trace_line = (
+            "[LocationEffectWireGuard] "
+            f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
+            f"instance_id={int(value.instance_id)} "
+            f"effect_type={value.effect_type!r} "
+            f"causer_level={int(value.strength_percent)} "
+            f"wire_causer_level={strength_percent} "
+            f"owner_actor_id={int(value.owner_actor_id)} "
+            f"values_count={len(value.values)} "
+            f"wire_values_count={len(values)}"
+        )
+        try:
+            trace_path = (
+                Path(__file__).resolve().parents[1]
+                / "data"
+                / "diagnostics"
+                / "status-effect-causer-level.log"
+            )
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with trace_path.open("a", encoding="utf-8") as trace_file:
+                trace_file.write(trace_line + "\n")
+        except OSError:
+            pass
+        print(trace_line)
+    writer.write_uint32_le(strength_percent)
     writer.write_uint32_le(value.owner_actor_id)
     _write_actor_placement(writer, value.placement)
     writer.write_uint32_le(value.field_b0)
@@ -2525,6 +2656,23 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
     for stat in value.stats:
         writer.write_uint8(stat.kind)
         writer.write_float(stat.value)
+    if is_release225():
+        writer.write_uint32_le(int(value.field_88))
+        writer.write_uint32_le(int(value.field_9c))
+        writer.write_float(float(value.field_a0))
+        for component in value.position:
+            writer.write_float(component)
+        writer.write_uint8(value.category)
+        writer.write_uint32_le(value.field_c4)
+        _write_actor_placement(writer, value.placement)
+        writer.write_uint32_le(value.field_d8)
+        writer.write_bool(value.field_dc)
+        writer.write_uint32_le(value.field_e0)
+        writer.write_bool(value.field_e4)
+        writer.write_string(value.rank)
+        writer.write_string(value.field_f0)
+        writer.write_uint32_le(value.actor_id)
+        return
     writer.write_uint64_le(value.field_88)
     writer.write_uint64_le(value.field_90)
     writer.write_uint32_le(value.field_98)
@@ -2550,6 +2698,41 @@ def _read_new_monster_body(reader: BitReader) -> NewMonster:
         MonsterStat(reader.read_uint8(), reader.read_float())
         for _ in range(reader.read_uint32_le())
     )
+    if is_release225():
+        field_88 = reader.read_uint32_le()
+        field_9c = reader.read_uint32_le()
+        field_a0 = reader.read_float()
+        position = tuple(reader.read_float() for _ in range(3))
+        category = reader.read_uint8()
+        field_c4 = reader.read_uint32_le()
+        placement = _read_actor_placement(reader)
+        field_d8 = reader.read_uint32_le()
+        field_dc = reader.read_bool()
+        field_e0 = reader.read_uint32_le()
+        field_e4 = reader.read_bool()
+        rank = reader.read_string()
+        field_f0 = reader.read_string()
+        actor_id = reader.read_uint32_le()
+        return NewMonster(
+            template_id,
+            stats,
+            field_88,
+            field_88,
+            0,
+            field_9c,
+            field_a0,
+            position,
+            category,
+            field_c4,
+            placement,
+            field_d8,
+            field_dc,
+            field_e0,
+            field_e4,
+            rank,
+            field_f0,
+            actor_id,
+        )
     return NewMonster(
         template_id,
         stats,
@@ -3046,6 +3229,11 @@ class MonsterVicinityBatch:
 
 
 def _write_monster_update_body(writer: BitWriter, value: MonsterUpdate) -> None:
+    if is_release225():
+        # Native 0x140857084 reads exactly three uint32 values.
+        for number in (value.field_20, value.field_28, value.field_30):
+            writer.write_uint32_le(number)
+        return
     writer.write_uint64_le(value.field_20)
     writer.write_uint64_le(value.field_28)
     writer.write_uint32_le(value.field_30)
@@ -3054,6 +3242,8 @@ def _write_monster_update_body(writer: BitWriter, value: MonsterUpdate) -> None:
 
 
 def _read_monster_update_body(reader: BitReader) -> MonsterUpdate:
+    if is_release225():
+        return MonsterUpdate(reader.read_uint32_le(), reader.read_uint32_le(), reader.read_uint32_le(), 0, 0)
     return MonsterUpdate(
         reader.read_uint64_le(),
         reader.read_uint64_le(),
@@ -3152,11 +3342,10 @@ def encode_actors_enter_vicinity_batch(
         elif isinstance(command, ActorStatsServerCommand):
             writer.write_bytes(ACTOR_STATS_UPDATE_COMMAND.to_bytes(2, "little"))
             _write_actor_stats_body(writer, command.value)
-            if not is_release225():
-                writer.write_uint32_le(command.actor_id)
+            writer.write_uint32_le(command.actor_id)
         else:
             raise TypeError(f"unsupported vicinity command {type(command)!r}")
-        if not is_release225() or not isinstance(command, ActorStatsServerCommand):
+        if not isinstance(command, ActorStatsServerCommand):
             writer.write_uint32_le(command.actor_id)
     # A 0x85 command stream always closes the final command with its marker,
     # including the common actor-registration-only batch (no following cmds).
@@ -3190,7 +3379,7 @@ def decode_actors_enter_vicinity_batch(
         elif command_id == ACTOR_STATS_UPDATE_COMMAND:
             command = ActorStatsServerCommand(
                 _read_actor_stats_body(reader),
-                0 if is_release225() else reader.read_uint32_le(),
+                reader.read_uint32_le(),
             )
         else:
             raise ValueError(
@@ -3748,8 +3937,7 @@ def encode_actor_stats_update_batch(
     writer.write_uint8(0x85)
     writer.write_bytes(ACTOR_STATS_UPDATE_COMMAND.to_bytes(2, "little"))
     _write_actor_stats_body(writer, value)
-    if not is_release225():
-        writer.write_uint32_le(actor_id)
+    writer.write_uint32_le(actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()
 
@@ -3760,7 +3948,7 @@ def decode_actor_stats_update_batch(
     reader = BitReader(payload, bit_length)
     _start_single_batch(reader, ACTOR_STATS_UPDATE_COMMAND)
     value = _read_actor_stats_body(reader)
-    actor_id = 0 if is_release225() else reader.read_uint32_le()
+    actor_id = reader.read_uint32_le()
     _finish_single_batch(reader)
     return value, actor_id
 

@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timezone
 
 from dso_server.paths import DEFAULT_ACCOUNT_DATABASE_PATH, DEFAULT_QUESTS_PATH
-from dso_server.protocol.command_ids import is_release225
+from dso_server.protocol.command_ids import is_release225, active_table_path
 from dso_server.persistence.account_registry import AccountRegistry, AccountRegistryError
 from dso_server.persistence.account_state import _state_to_document
 from dso_server.gameplay.quest_content import (
@@ -38,8 +38,10 @@ from dso_server.protocol.player_init_protocol import (
 from dso_server.protocol.quest_protocol import QUEST_UPDATE_COMMAND, QuestUpdate
 from dso_server.runtime.admin_commands import call_admin_command
 from dso_server.services.accounts import FailureThrottle
-from dso_server.services.admin_bookings import BookingDelivery, CURRENCIES
-from dso_server.services.admin_items import item_catalog, item_metadata
+from dso_server.services.admin_bookings import BookingDelivery
+from dso_server.services.admin_items import (
+    item_catalog, item_metadata, item_search_match, item_slot_catalog,
+)
 from dso_server.services.admin_live import (
     LiveAdministration, map_catalog, ready, state_token,
 )
@@ -255,6 +257,7 @@ class AdminService:
             booking_counts = dict(self.repository.db.execute(
                 "SELECT status,COUNT(*) FROM admin_bookings GROUP BY status"))
         return {"uptime_seconds": int(time.time() - self.started_at),
+                "client_build": active_table_path().stem.removeprefix('command_ids_') if active_table_path() else 'builtin',
                 "accounts": self.registry.count_accounts(), "characters": len(self.store.profiles()),
                 "online_characters": len(self.online_characters()),
                 "game_sessions": self.registry.count_active_sessions(),
@@ -1253,7 +1256,9 @@ class AdminService:
                 raise AdminError(404, "Season Pass is not supported by the selected client build")
             return self.season_pass.missions()
         if path == "/api/currencies":
-            return {"currencies": list(CURRENCIES)}
+            return {"currencies": list(self.delivery.available_currencies())}
+        if path == "/api/item-slots":
+            return {"slots": list(item_slot_catalog(self.static_database_path))}
         if path.startswith("/api/items/"):
             return item_metadata(self.static_database_path, unquote(path[len("/api/items/"):]))
         if path == "/api/items":
@@ -1268,14 +1273,19 @@ class AdminService:
                 raise ValueError("invalid item catalog sort order")
             rows = []
             for row in item_catalog(self.static_database_path):
+                row_slots = {value.strip().casefold() for value in
+                             str(row["slot_types"] or "").replace(";", ",").split(",") if value.strip()}
+                if query.get("slot") and query["slot"].casefold() not in row_slots:
+                    continue
                 localized_matches = [
                     (locale, name) for locale, name in row["localized_names"]
-                    if search and search in name.casefold()
+                    if search and item_search_match(search, name)
                 ]
-                if (search and search not in row["template_id"].casefold()
-                        and search not in row["category"].casefold()
-                        and search not in row["name"].casefold()
-                        and not any(search in name.casefold() for name in row["search_names"])):
+                search_values = (
+                    row["template_id"], row["category"], row["name"],
+                    row["template_name"], *row["search_names"],
+                )
+                if search and not any(item_search_match(search, name) for name in search_values):
                     continue
                 if localized_matches:
                     _, matched_name = min(localized_matches, key=lambda item: (

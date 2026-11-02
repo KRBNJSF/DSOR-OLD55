@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id
+from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id, is_release225
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -10,6 +10,8 @@ import re
 import sqlite3
 
 from dso_server.persistence import readonly_db
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
+from dso_server.persistence.static_schema_compat import projection, table_exists
 from dso_server.protocol.character_selection import BitReader, BitWriter
 from dso_server.protocol.gameplay_protocol import StatusEffectEntry
 
@@ -233,7 +235,10 @@ def decode_select_talent(
             f"expected SelectTalent command 0x{SELECT_TALENT_COMMAND:04x}, "
             f"got 0x{command_id:04x}"
         )
-    request = SelectTalent(reader.read_string(), reader.read_uint32_le())
+    talent_id = reader.read_string()
+    # R225 Encode/Decode 0x1409368c0/0x140936678 only transfer the string.
+    # Each request acquires one rank; the later rank-delta word is absent.
+    request = SelectTalent(talent_id, 1 if is_release225() else reader.read_uint32_le())
     if not request.talent_id:
         raise ValueError("SelectTalent requires a talent id")
     if not 1 <= request.rank_delta <= MAX_TALENT_RANK_DELTA:
@@ -263,7 +268,11 @@ def encode_select_talent(value: SelectTalent) -> tuple[bytes, int]:
     writer.write_uint8(0x8B)
     writer.write_bytes(SELECT_TALENT_COMMAND.to_bytes(2, "little"))
     writer.write_string(value.talent_id)
-    writer.write_uint32_le(int(value.rank_delta))
+    if is_release225():
+        if int(value.rank_delta) != 1:
+            raise ValueError('release225 SelectTalent acquires exactly one rank per request')
+    else:
+        writer.write_uint32_le(int(value.rank_delta))
     return writer.finish()
 
 
@@ -544,11 +553,15 @@ class TalentDatabase:
 
     def definition(self, talent_id: str) -> SkillTalentDefinition:
         with self._connect() as connection:
+            skill_columns = projection(
+                connection, '_Template_SkillTalent',
+                ('Id', 'CharClass', 'UnlockLevel', 'MaxLevel', 'UnlockCosts',
+                 'CostsPerLevel', 'CostsPerLevelMultiplier', 'SkillTemplateId',
+                 'BaseStatusEffectId', 'StackStatusEffectId', 'GroupId', 'Category'),
+                aliases={'BaseStatusEffectId': 'StatusEffectId'},
+            )
             row = connection.execute(
-                "SELECT [Id], [CharClass], [UnlockLevel], [MaxLevel], "
-                "[UnlockCosts], [CostsPerLevel], [CostsPerLevelMultiplier], "
-                "[SkillTemplateId], [BaseStatusEffectId], "
-                "[StackStatusEffectId], [GroupId], [Category] "
+                f"SELECT {skill_columns} "
                 "FROM [_Template_SkillTalent] WHERE [Id] = ? LIMIT 1",
                 (str(talent_id),),
             ).fetchone()
@@ -557,10 +570,10 @@ class TalentDatabase:
                     talent_id=str(row[0]),
                     class_name=str(row[1]),
                     unlock_level=max(1, int(row[2])),
-                    max_rank=max(1, int(row[3])),
+                    max_rank=max(1, int(row[3] or 1)),
                     unlock_cost=max(0, int(row[4])),
-                    cost_per_rank=max(0, int(row[5])),
-                    cost_multiplier=float(row[6]),
+                    cost_per_rank=max(0, int(row[5] or 0)),
+                    cost_multiplier=float(row[6] or 0.0),
                     skill_id=str(row[7] or ""),
                     base_status_effect_id=str(row[8] or ""),
                     stack_status_effect_id=str(row[9] or ""),
@@ -811,6 +824,12 @@ class TalentDatabase:
 
     def granted_skill_points(self, level: int) -> int:
         with self._connect() as connection:
+            if not table_exists(connection, '_Template_TalentXPLevelSkill'):
+                # Legacy content has single-rank skill talents and no authored
+                # skill-point award table. Reconstruction policy: two points
+                # per completed level. This is server policy, not a recovered
+                # client-side award calculation (the client receives points).
+                return 2 * (max(1, int(level)) - 1)
             value = connection.execute(
                 "SELECT COALESCE(SUM([TalentPointsGranted]), 0) "
                 "FROM [_Template_TalentXPLevelSkill] WHERE [Level] <= ?",
@@ -952,6 +971,7 @@ class TalentDatabase:
         actor_id: int,
         first_instance_id: int,
         server_tick: int,
+        causer_level: int = PLAYER_LEVEL_CAP,
     ) -> tuple[StatusEffectEntry, ...]:
         """Build the complete editable effect set for one selected talent."""
 
@@ -973,7 +993,7 @@ class TalentDatabase:
             field_08=int(server_tick) & 0xFFFFFFFF,
             field_18=stack_value,
             field_10=25,
-            field_1c=100,
+            field_1c=max(1, int(causer_level)),
             field_20=int(actor_id),
             field_25=False,
             field_26=stack_value > 0,

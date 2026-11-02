@@ -49,5 +49,15 @@ data/db/*
 !data/db/README.txt
 DSOClient/
 data/quests.pbxml
+data/quests.xml
+quests.pbxml
+quests.xml
+data/static.db4*
+data/static_rel225.db4*
+data/static_rel261.db4*
+static.db4*
+static_rel225.db4*
+static_rel261.db4*
 data/client_unpacked/
 docs/status_causer_evidence.json
+scratch/

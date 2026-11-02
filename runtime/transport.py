@@ -9,6 +9,7 @@ from typing import TypeVar
 import traceback
 
 from dso_server.runtime.context import *
+from dso_server.runtime import progression_queue
 from dso_server.runtime.gameplay_scheduler import (
     GameplayDeadlineHandle,
     GameplayDeadlineScheduler,
@@ -71,29 +72,145 @@ INBOUND_NAKS_ENABLED = os.getenv("DSO_INBOUND_NAKS", "1").strip().lower() not in
     "0", "false", "no", "off",
 }
 _INBOUND_NAK_RANGE_LIMIT = 64
-# Reliable-ordered progress/UI notifications travel on their own ordering
-# channel, so losing one never holds back combat, movement or world state on
-# channel 0 (the client orders each channel independently and never checks
-# which one a command came on; client RE 2026-10-29). Only self-contained
-# messages qualify: anything that creates or changes something another
-# command refers to -- actors, items, inventory deltas, rewards -- stays on 0.
-# DSO_META_CHANNEL=0 keeps everything on channel 0.
-META_RELIABLE_CHANNEL = min(31, max(0, int(os.getenv("DSO_META_CHANNEL", "1"))))
-_META_LABELS = frozenset({"daily-challenge-progress", "daily-challenges"})
-_META_LABEL_PREFIXES = ("achievement-",)
-_META_LABEL_EXCLUDED_PREFIXES = ("achievement-reward",)
 
 
+def _bounded_channel(name: str, default: int) -> int:
+    return min(31, max(0, int(os.getenv(name, str(default)))))
+
+
+# The R225 client orders each reliable-ordered channel independently and does
+# not check which channel a command arrived on. Keep independent result
+# families apart so a lost hit cannot hold up a pickup, and neither can hold
+# up quest/NPC progress. Channel 0 remains the structural world stream.
+# DSO_META_CHANNEL=0 keeps all result families on channel 0 unless a family is
+# explicitly configured. The two family overrides default to 2 and 3.
+META_RELIABLE_CHANNEL = _bounded_channel("DSO_META_CHANNEL", 1)
+TRANSACTION_RELIABLE_CHANNEL = _bounded_channel(
+    "DSO_TRANSACTION_CHANNEL", 2 if META_RELIABLE_CHANNEL else 0,
+)
+PROGRESSION_RELIABLE_CHANNEL = _bounded_channel(
+    "DSO_PROGRESSION_CHANNEL", 3 if META_RELIABLE_CHANNEL else 0,
+)
+_PROGRESSION_LABELS = frozenset({
+    "daily-challenge-progress",
+    "daily-challenges",
+    "npc-info-response",
+    "quest-progress",
+    "quest-interaction",
+    "quest-trigger-indication",
+    "quest-monster-indication",
+    "quest-xp",
+    "monster-kill-xp",
+})
+_TRANSACTION_LABELS = frozenset({
+    "wisdom-progression-update",
+    "glyphs-removed",
+    "items-salvaged",
+    "essence-consumed",
+    "food-recycled",
+    "inventory-slots-swapped",
+    "currency-item-consumed",
+    "inventory-page-sorted",
+    "inventory-stack-split",
+    "inventory-slot-moved",
+    "inventory-item-identified",
+    "send-quickbars",
+    "quickbar-lock-update",
+    "daily-login-reward",
+    "daily-challenge-rewards",
+    "daily-challenge-honor",
+    "leaderboard-reward",
+    "respawn-cost",
+    "activity-signin-reward",
+    "tier-spender-reward",
+    "prop-key-inventory",
+    # Keep NewItem and its eventual DiscardItem on the pickup transaction
+    # order stream so movement auto-pickup cannot overtake item registration.
+    "world-loot-spawn",
+})
+_TRANSACTION_LABEL_PREFIXES = (
+    # One batch carries each coupled inventory/currency transaction. The
+    # world-item lifecycle also stays on this order stream (see labels below).
+    "event-participation",
+    "event-progress",
+    "event-currency-reward",
+    "achievement-reward",
+    "quest-loot",
+    "quest-item",
+    "quest-payment-currency",
+    "quest-delivery-inventory",
+    "quest-delivery-rejected",
+    "quest-cancel-inventory",
+    "quest-currency",
+    "quest-turn-in-items",
+    "quest-failed-items",
+    "quest-status-rewards",
+    "monster-loot",
+    "vendor-purchase-",
+    "vendor-item-transaction",
+    "quickbar-extension-purchase",
+    "world-loot-pickup-",
+    "world-loot-spawn-",
+    "world-loot-vicinity-",
+)
+_PROGRESSION_LABEL_PREFIXES = (
+    "achievement-",
+    "npc-shop-offers-",
+    "active-events-",
+)
+_COMBAT_LABEL_PREFIXES = (
+    "monster-hit-player",
+    "monster-skillstart-status-effects",
+    "player-hit",
+    "player-owned-hit",
+    "player-status-hit",
+    "player-hit-causer-status-effects",
+    "player-lethal-status-hit",
+    "player-status-",
+    "player-vitals-reconciled",
+    "player-skill-resource",
+    "player-skillstart-status-effects",
+    "player-skill-impact-status-effects",
+    "player-location-owner-status-effects",
+    "player-summon-causer-status-effects",
+    "player-pvp-impact-status-effects",
+    "pvp-player-hit",
+    "player-attack-speed-bonus-stack",
+    "player-resource-exhausted",
+    "passive-health-regeneration",
+    "passive-resource-regeneration",
+    "health-sphere-",
+    "consumable-health-",
+    "instant-consumable-health",
+    "player-life-leech",
+    "player-kill-heal",
+    "player-owned-life-leech",
+    "player-owned-kill-heal",
+    "player-death-",
+    "player-respawn-",
+    "player-revive",
+)
 def reliable_channel_for(label: str) -> int:
-    """Ordering channel for a reliable-ordered send with ``label``."""
+    """Select the independent RakNet order channel for a result label."""
 
-    if not META_RELIABLE_CHANNEL or not label:
+    if not label:
         return 0
     label = str(label)
     base = label.split("-split-", 1)[0]
-    if base in _META_LABELS or any(base.startswith(prefix) for prefix in _META_LABEL_PREFIXES):
-        if not any(base.startswith(prefix) for prefix in _META_LABEL_EXCLUDED_PREFIXES):
-            return META_RELIABLE_CHANNEL
+    if any(
+        base.startswith(prefix) for prefix in _COMBAT_LABEL_PREFIXES
+    ):
+        return META_RELIABLE_CHANNEL
+    if (
+        base in _TRANSACTION_LABELS
+        or any(base.startswith(prefix) for prefix in _TRANSACTION_LABEL_PREFIXES)
+        or (base.startswith("event-") and base.endswith("-reward"))
+    ):
+        return TRANSACTION_RELIABLE_CHANNEL
+    if base in _PROGRESSION_LABELS or any(
+        base.startswith(prefix) for prefix in _PROGRESSION_LABEL_PREFIXES
+    ):
+        return PROGRESSION_RELIABLE_CHANNEL
     return 0
 
 
@@ -2340,6 +2457,22 @@ class RakNetServer:
             self._detach_session(session)
         if session.outbound_sender is not None:
             session.outbound_sender.discard(session)
+        # A kill or pickup may already be committed while its quest,
+        # achievement, or map-event consequences are still queued. Retirement
+        # runs on the lifecycle worker, so drain that character's consequences
+        # here before gameplay cleanup clears map/context state and the final
+        # persistence snapshot is captured.
+        if getattr(session, "gameplay_character", None) is not None:
+            # Let any command that began before connected=False finish and
+            # submit its side effects before taking the progression fence.
+            with session.gameplay_mutation_lock:
+                pass
+            progression_queue.wait_for_session(session)
+            flush_kill_progress = getattr(
+                self, "_flush_monster_kill_progress", None,
+            )
+            if callable(flush_kill_progress):
+                flush_kill_progress(session)
         with session.retirement_lock:
             if session.retired:
                 return False

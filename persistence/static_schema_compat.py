@@ -42,6 +42,24 @@ MAP_TEMPLATE_TABLE = "_Template_MapTemplate"
 MAP_CONFIG_TABLE = "_Template_MapConfig"
 MAP_TEMPLATE_ALIASES = {"MapLevel": "RecommendedLevel"}
 
+# R225 MapConfig has no AreaType. Explicit shared map identities, checked
+# against the supplied map layouts and the later AreaType export, supply the
+# missing urban classification. Never infer a safe zone from a name fragment:
+# a0702_kingscity_past_dun and a0700_hidden_village_dun are combat maps.
+LEGACY_HUB_MAPS = frozenset({
+    'a0000_char', 'a0002_start_hub', 'a0006_grimford_hub',
+    'a0200_kingscity', 'a0401_oldchapel', 'a0501_princecamp',
+    'b1100_hub', 'b1200_hub', 'c2100_hub', 'c2200_hub',
+    'f4100_hub', 'g0000_outpost_01_hub', 'g0003_tribe_01_hub',
+    'h0001_hub', 'pw000_hub', 'home', 'preview',
+    'e_time_01_main_hub',
+})
+
+
+def _legacy_area_type_sql() -> str:
+    names = ', '.join("'" + name.replace("'", "''") + "'" for name in sorted(LEGACY_HUB_MAPS))
+    return f"CASE WHEN MapTemplate IN ({names}) THEN 'Hub' ELSE NULL END"
+
 
 def columns(connection: sqlite3.Connection, table: str) -> frozenset[str]:
     """Column names of ``table``, or an empty set when it does not exist."""
@@ -88,6 +106,9 @@ def projection(
     for name in wanted:
         if name in present:
             parts.append(name)
+            continue
+        if name == 'AreaType' and table == MAP_CONFIG_TABLE and 'MapTemplate' in present:
+            parts.append(_legacy_area_type_sql() + ' AS AreaType')
             continue
         source = (aliases or {}).get(name)
         if source and source in present:
@@ -140,11 +161,8 @@ def map_template_row_query(
     variants are ordered so the lowest is returned, matching the representative
     that the grouped query picks.
 
-    ``AreaType`` is worth calling out: it is registered in the current build's
-    ``_Attributes`` and absent from the legacy one, and it appears in neither
-    ``_Template_MapConfig`` nor the per-map ``_Instance_MapConfig``. Nothing in
-    the legacy content tree carries it, so a caller asking for it will read NULL
-    and must decide what that means rather than assume a default.
+    Legacy ``AreaType`` is absent from the database. The projection restores
+    known urban map identities; other legacy maps retain an unknown area type.
     """
 
     if table_exists(connection, MAP_TEMPLATE_TABLE):
@@ -178,10 +196,11 @@ def prepare_legacy_map_views(connection: sqlite3.Connection) -> sqlite3.Connecti
                MapAccess, OfferId, RecommendedLevel, LevelRangeMin, LevelRangeMax
         FROM main._Template_MapConfig
     """)
-    connection.execute("""
+    area_type = _legacy_area_type_sql()
+    connection.execute(f"""
         CREATE TEMP VIEW IF NOT EXISTS _Template_MapTemplate AS
         SELECT rowid AS rowid, *, RecommendedLevel AS MapLevel,
-               NULL AS AreaType, 0 AS IgnoreDifficultySelection,
+               {area_type} AS AreaType, 0 AS IgnoreDifficultySelection,
                MIN(Difficulty) AS _base_difficulty
         FROM main._Template_MapConfig GROUP BY MapTemplate
     """)

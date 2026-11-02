@@ -36,7 +36,7 @@ Install the server from a clean clone in this order:
 
 For the older `release225_13` executable, see [the compatibility audit](docs/CLIENT_REL225_13.md) and `.env.rel225_13.example`. This profile is experimental; complete packet compatibility has not been verified.
 
-The server uses the R261_1024 command map by default (`docs/command_ids_rel261_1024.json`). To use release261_203, set `DSO_COMMAND_IDS=docs/command_ids_rel261_203.json`. For `dro_client64-patch5` or an older DSOR client, set `DSO_COMMAND_IDS=builtin` and `DSO_SKILL_HIT_MARKER_BITS=0` in `.env`.
+The server targets release225_13 by default (`docs/command_ids_rel225_13.json`), with legacy combat marker bits and `data/events_rel225_13.json`. Explicit environment settings override these defaults. Full native-client compatibility is still under investigation; see `docs/CLIENT_REL225_13.md`. To use release261_1024 or release261_203, select the corresponding `DSO_COMMAND_IDS` table. For `dro_client64-patch5` or an older DSOR client, set `DSO_COMMAND_IDS=builtin` and `DSO_SKILL_HIT_MARKER_BITS=0` in `.env`.
 
 The server provides the account registration/login API over HTTP on port `8080`. The admin panel uses HTTP port `8081` and listens on loopback by default. Game services use UDP ports `80`, `2190`, `2191`, and `2192`. `DSO_PUBLIC_HOST` must be reachable by game clients.
 

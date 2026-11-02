@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dso_server.runtime.context import *
+from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import RakNetServer, Session
 from dso_server.paths import DEFAULT_CHAT_AUDIT_PATH
 from dso_server.runtime.audit_log import AsyncAuditLog
@@ -321,6 +322,8 @@ class ChatServer(RakNetServer):
             difficulty = (
                 int(arguments[2]) if len(arguments) == 3 else 0
             )
+            progression_queue.wait_for_session(gameplay)
+            gameplay_server._flush_monster_kill_progress(gameplay)
             if not gameplay_server._begin_map_transfer(
                 gameplay,
                 arguments[1],

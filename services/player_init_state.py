@@ -14,12 +14,14 @@ import time
 from typing import Any
 
 from dso_server.runtime import resident_content
+from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.protocol.currency_protocol import (
     STARTER_GOLD_UNITS,
     normalize_game_currency_balances,
 )
 
 from dso_server.runtime.context import *
+from dso_server.services.pvp_team_identity import battleground_team_for_map
 from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.premium_bags import reconcile_premium_bags
 from dso_server.protocol.membership_protocol import membership_is_active
@@ -27,6 +29,7 @@ from dso_server.protocol.inventory_codec import (
     BOOTSTRAP_ITEM_ID,
     BOOTSTRAP_ITEM_TEMPLATE,
     BOOTSTRAP_SECOND_RUNE_ID,
+    InventoryInfo,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
     repair_r225_two_hand_weapon_allocations,
@@ -126,6 +129,7 @@ class PlayerInitializationState:
     # Inventory.
     inventory: Any = None
     rekeyed_next_item_id: int | None = None
+    upgraded_item_levels_normalized: tuple[int, ...] = ()
 
     # NewPlayer.
     game_currency_balances: Any = None
@@ -338,20 +342,28 @@ class PlayerInitializationStateService:
         # The bundled XP table includes post-cap rows for compatibility with
         # source data. They are not playable levels on this server. Normalize
         # old/admin-set characters before map scaling and NewPlayer are built.
+        current_level = max(1, int(getattr(character, 'level', 1)))
+        if current_level > PLAYER_LEVEL_CAP:
+            character.level = PLAYER_LEVEL_CAP
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] capped character "
+                f"{getattr(character, 'name', character.character_id)!r} "
+                f"at level {PLAYER_LEVEL_CAP}"
+            )
         try:
             level_cap_xp, _next_level_xp = self.static_database.player_xp_bounds(
-                int(character.class_id), 100
+                int(character.class_id), PLAYER_LEVEL_CAP
             )
-            current_level = max(1, int(getattr(character, 'level', 1)))
             current_xp = max(0, int(getattr(character, 'progression_u32', 0)))
-            if current_level > 100 or current_xp > level_cap_xp:
-                character.level = 100
+            if current_xp > level_cap_xp:
+                character.level = PLAYER_LEVEL_CAP
                 character.progression_u32 = level_cap_xp
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] capped character "
-                    f"{getattr(character, 'name', character.character_id)!r} "
-                    "at level 100"
-                )
+                if current_level <= PLAYER_LEVEL_CAP:
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] capped character "
+                        f"{getattr(character, 'name', character.character_id)!r} "
+                        f"at level {PLAYER_LEVEL_CAP}"
+                    )
         except (AttributeError, CharacterSelectionError, OSError, TypeError, ValueError):
             pass
         map_access, spawn_position = (
@@ -513,9 +525,30 @@ class PlayerInitializationStateService:
             item_level=max(1, int(character.level)),
         )
         inventory = decode_inventory_info(inventory_packet, inventory_bits)
-        if persisted_state is not None:
+        route_inventory = getattr(character, "route_inventory", None)
+        if isinstance(route_inventory, InventoryInfo):
+            inventory = copy.deepcopy(route_inventory)
+            inventory.actor_id = actor_id
+        elif persisted_state is not None:
             inventory = copy.deepcopy(persisted_state.inventory)
             inventory.actor_id = actor_id
+        if is_release225():
+            from dso_server.protocol.item_upgrade_protocol import (
+                normalize_server_upgraded_item_levels,
+            )
+
+            normalized_item_ids = (
+                normalize_server_upgraded_item_levels(
+                    inventory,
+                    static_database_path=self.static_database_path,
+                )
+            )
+            state.upgraded_item_levels_normalized = normalized_item_ids
+            if normalized_item_ids:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] normalized upgraded item "
+                    f"levels for client compatibility: {normalized_item_ids}"
+                )
         removed_r225_starters = remove_unsupported_r225_starter_items(
             inventory
         )
@@ -561,8 +594,9 @@ class PlayerInitializationStateService:
             )
         if relocated_essences:
             print(
-                f"[{GAMEPLAY_SERVICE_NAME}] moved {len(relocated_essences)} "
-                "essence(s) out of retired equipment slot 34: "
+                f"[{GAMEPLAY_SERVICE_NAME}] migrated "
+                f"{len(relocated_essences)} essence equipment allocation(s) "
+                "to the active client's slot ids: "
                 f"{relocated_essences}"
             )
         class_name = CLASS_NAMES[int(character.class_id)]
@@ -694,7 +728,8 @@ class PlayerInitializationStateService:
         state.rekeyed_next_item_id = rekeyed_next_item_id
 
     def _encode_initialization_new_player(
-            self, state: PlayerInitializationState) -> None:
+            self, state: PlayerInitializationState,
+            session: Session | None = None) -> None:
         """Serialize the NewPlayer command carrying currencies and progress."""
 
         character = state.character
@@ -828,6 +863,16 @@ class PlayerInitializationStateService:
         )
         if consumed != new_player_bits:
             raise ValueError("generated NewPlayer has trailing bits")
+        # NewPlayerWire.field_388 is GamePlayer's battleground team. Keep
+        # ordinary PvE players at the native no-team sentinel, and assign a
+        # team only while this session is on that match's arena map.
+        new_player = replace(
+            new_player,
+            field_388=(
+                battleground_team_for_map(session, state.gameplay_map)
+                if session is not None else 0xFFFFFFFF
+            ),
+        )
         if is_release225():
             # R225's NewPlayer wire schema has no R261 wallet block. Preserve
             # these semantic values on the in-memory model for the following
@@ -844,7 +889,11 @@ class PlayerInitializationStateService:
         # independent of both the local actor ID and scoreboard row metadata.
         registry = getattr(self, "_pvp_matchmaking", None)
         match = registry.match_for_character(int(character.character_id)) if registry is not None else None
-        if match is not None and match.map_id == state.gameplay_map:
+        if (
+            str(getattr(character, "name", "") or "").strip()
+            and match is not None
+            and match.map_id == state.gameplay_map
+        ):
             with match.lock:
                 participant = match.participant(int(character.character_id))
                 if participant is not None and not participant.left:
@@ -1304,6 +1353,7 @@ class PlayerInitializationStateService:
                 actor_id=state.local_actor_id,
                 first_instance_id=next_status_effect_instance_id,
                 server_tick=0,
+                causer_level=character.level,
             )
             effect_key = CharacterService._talent_effect_key(
                 category_id, selection.resource_id
@@ -1363,9 +1413,8 @@ class PlayerInitializationStateService:
         # MaxPlayerLevel assertion while applying the map-entry snapshot.
         # Normalize every initialization effect collection here; the target
         # actor is carried separately in the command context.
-        effect_level_cap = 55 if is_release225() else 100
         effect_causer_level = min(
-            effect_level_cap, max(1, int(state.character.level))
+            PLAYER_LEVEL_CAP, max(1, int(state.character.level))
         )
         persistent_status_effects = {
             instance_id: replace(effect, field_1c=effect_causer_level)
@@ -1458,7 +1507,10 @@ class PlayerInitializationStateService:
                 if state.gameplay_map in {"a0200_kingscity", "b1200_hub"}
                 else 1
             )
-        if int(ruleset) == 5:
+        if (
+            int(ruleset) == 5
+            or str(state.gameplay_map) in LEGACY_HUB_MAPS
+        ):
             # Town entry is a native full-rest boundary for both pools.
             state.inventory.health_points = float(state.maximum_health)
             state.inventory.secondary_resource = float(
@@ -1756,3 +1808,9 @@ class PlayerInitializationStateService:
             )
         from dso_server.services.item_set_persistence import restore_persistent_item_set_effects
         restore_persistent_item_set_effects(s, state, self.static_database_path)
+        if state.upgraded_item_levels_normalized:
+            CharacterService._request_account_save(
+                s,
+                "normalized upgraded item levels",
+                flush=True,
+            )

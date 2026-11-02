@@ -10,6 +10,7 @@ See ``docs/PVP_MATCHMAKING.md`` for the recorded flow these reproduce.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -254,7 +255,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                     effect_id=definition.effect_id, field_04=instance_id,
                     field_08=tick, field_0c=(tick + duration) & 0xFFFFFFFF,
                     field_10=duration, field_14=SERVER_TICKS_PER_SECOND,
-                    field_18=0, field_1c=100, field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_18=0, field_1c=PLAYER_LEVEL_CAP, field_20=LOCAL_PLAYER_ACTOR_ID,
                     field_25=False, field_26=False, field_39=False,
                     has_details=True, values=definition.values,
                 )

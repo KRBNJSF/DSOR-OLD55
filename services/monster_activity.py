@@ -819,16 +819,14 @@ class MonsterActivityService:
         for resolution in resolutions:
             mapped = replace(
                 resolution,
-                target_actor_id=CharacterService._viewer_actor_id(
-                    s, resolution.target_actor_id
-                ),
-                attacker_actor_id=CharacterService._viewer_actor_id(
-                    s, resolution.attacker_actor_id
-                ),
+                # HitCommand resolves these IDs through the world actor
+                # manager. The local context alias (actor 1) is accepted by
+                # ActorStatsUpdate, but R225 logs/drops HitCommand actor 1 as
+                # unknown; preserve the actual per-map player actor ID here.
+                target_actor_id=int(resolution.target_actor_id),
+                attacker_actor_id=int(resolution.attacker_actor_id),
                 source_actor_id=(
-                    CharacterService._viewer_actor_id(
-                        s, resolution.source_actor_id
-                    )
+                    int(resolution.source_actor_id)
                     if resolution.source_actor_id is not None
                     else None
                 ),
@@ -836,3 +834,33 @@ class MonsterActivityService:
             CharacterService._send_combat_resolution(
                 s, mapped, label="monster-hit-player"
             )
+            if (
+                int(resolution.target_actor_id) == int(local_server_actor_id)
+                and int(resolution.damage) > 0
+            ):
+                # HitCommand is the authoritative combat event, but the R225
+                # local-player HUD also consumes ActorStatsUpdate. Reconcile
+                # both the session snapshot and that HUD after the hit, on the
+                # same reliable combat channel and after Hit/Kill ordering.
+                with s.flow_lock:
+                    inventory = s.gameplay_inventory
+                    if inventory is None:
+                        continue
+                    inventory.health_points = float(
+                        max(0, int(resolution.current_health))
+                    )
+                    current_resource = float(inventory.secondary_resource)
+                packet = encode_actor_stats_update_batch(
+                    ActorStatsUpdate(
+                        max(0, int(resolution.current_health)),
+                        current_resource,
+                    ),
+                    # The owning client addresses its local player as actor 1.
+                    # Keep the generational id for authoritative pool lookup.
+                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                )
+                s.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label="player-vitals-reconciled",
+                )

@@ -73,9 +73,9 @@ class FoodRecyclingService:
                         int(session.gameplay_game_currencies.get(catalog.currency_id, 0)) + gained,
                     )
                     packet, bits = encode_server_command_batch((
-                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
-                        ServerCommand(GAME_CURRENCY_CHANGED_COMMAND, update, LOCAL_PLAYER_ACTOR_ID),
-                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
+                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, CharacterService._inventory_actor_id(session)),
+                        ServerCommand(GAME_CURRENCY_CHANGED_COMMAND, update, CharacterService._inventory_actor_id(session)),
+                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, CharacterService._inventory_actor_id(session)),
                     ), include_terminator=True)
                     session.gameplay_inventory = mutation.inventory
                     session.gameplay_next_item_id = mutation.next_item_id

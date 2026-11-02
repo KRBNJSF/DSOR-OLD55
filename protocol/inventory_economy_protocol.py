@@ -157,9 +157,13 @@ def decode_crafting_request(payload: bytes) -> CraftingRequest:
     source_slot = reader.read_uint8()
     amount = reader.read_uint32_le()
     recipe_id = reader.read_string()
-    mode = reader.read_uint32_le()
-    field_10 = reader.read_uint32_le()
-    field_14 = reader.read_uint32_le()
+    # R225 sends the operation tail on some workbench paths, but other valid
+    # CraftingCommand variants end immediately after the recipe resource.
+    # Read each optional uint32 only when the complete field is present; any
+    # remaining sub-word bits are checked as zero padding below.
+    mode = reader.read_uint32_le() if reader.remaining >= 32 else 0
+    field_10 = reader.read_uint32_le() if reader.remaining >= 32 else 0
+    field_14 = reader.read_uint32_le() if reader.remaining >= 32 else 0
     # Selector 5 is used by special workbench recipes. Enchantment-transfer
     # recipes are identified by their recipe resource and do not debit a
     # wallet balance; other selector-5 recipes can charge their authored UC
@@ -285,6 +289,10 @@ def _load_recipe_cached(
                     f"recipe {row['Id']!r} has no crafted item"
                 )
             result_template_id, result_amount = parsed_result
+        keys = set(row.keys()) if hasattr(row, "keys") else set()
+        price_rc = int(row["PriceRC"] or 0) if "PriceRC" in keys or not keys else 0
+        price_vc = int(row["PriceVC"] or 0) if "PriceVC" in keys or not keys else 0
+        price_uc = int(row["PriceUC"] or 0) if "PriceUC" in keys else 0
         return CraftingRecipe(
             str(row["Id"]),
             result_template_id,
@@ -292,15 +300,15 @@ def _load_recipe_cached(
             result_is_loot_table,
             ingredients,
             PurchasePrice(
-                rc=max(0, round(int(row["PriceRC"] or 0) * price_factor)),
-                vc=max(0, round(int(row["PriceVC"] or 0) * price_factor)),
-                uc=max(0, round(int(row["PriceUC"] or 0) * price_factor)),
+                rc=max(0, round(price_rc * price_factor)),
+                vc=max(0, round(price_vc * price_factor)),
+                uc=max(0, round(price_uc * price_factor)),
             ),
-            str(row["RecipeItemReference"] or ""),
-            max(1, int(row["UnlockLevel"] or 1)),
+            str(row["RecipeItemReference"] or "") if "RecipeItemReference" in keys or not keys else "",
+            max(1, int(row["UnlockLevel"] or 1)) if "UnlockLevel" in keys or not keys else 1,
             crafting_recipe_type,
-            str(row["ScalePriceRC"] or "NoScaling") == "ToPlayerLevel",
-            str(row["ScalePriceVC"] or "NoScaling") == "ToPlayerLevel",
+            str(row["ScalePriceRC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceRC" in keys or not keys else False,
+            str(row["ScalePriceVC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceVC" in keys or not keys else False,
         )
     finally:
         database.close()
@@ -327,14 +335,17 @@ def load_enchantment_transfer_factor(
     recipe_id = str(recipe_id or "").strip()
     database = _open_database(static_database_path)
     try:
+        cols = {c[1] for c in database.execute("PRAGMA table_info(_Template_CraftingRecipes)")}
+        has_factor = "FactorUC" in cols
+        select_clause = "CraftingRecipeType, FactorUC" if has_factor else "CraftingRecipeType, NULL AS FactorUC"
         row = database.execute(
-            "SELECT CraftingRecipeType, FactorUC "
+            f"SELECT {select_clause} "
             "FROM _Template_CraftingRecipes WHERE Id=? AND IsLive=1",
             (recipe_id,),
         ).fetchone()
         if row is None and recipe_id[-1:].isdigit():
             row = database.execute(
-                "SELECT CraftingRecipeType, FactorUC "
+                f"SELECT {select_clause} "
                 "FROM _Template_CraftingRecipes WHERE Id=? AND IsLive=1",
                 (recipe_id[:-1],),
             ).fetchone()
@@ -344,7 +355,7 @@ def load_enchantment_transfer_factor(
             raise ValueError(
                 f"unknown enchantment transfer recipe {recipe_id!r}"
             )
-        factor = int(round(float(row["FactorUC"] or 0)))
+        factor = int(round(float(row["FactorUC"] or 0))) if has_factor else 1
         if factor <= 0:
             raise ValueError(
                 f"enchantment transfer recipe {recipe_id!r} has no cost factor"
@@ -443,6 +454,9 @@ def _recipe_unlock_achievements_cached(
 ) -> tuple[tuple[str, int], ...]:
     database = _open_database(path)
     try:
+        cols = {c[1] for c in database.execute("PRAGMA table_info(_Template_CraftingRecipes)")}
+        if "AchievementReference" not in cols:
+            return ()
         return tuple(
             (str(row[0]), max(1, int(row[1] or 1)))
             for row in database.execute(
@@ -732,6 +746,7 @@ class InventoryMutationBuilder:
             field_30=unit_value * moved_amount,
             enchantments=copy.deepcopy(source.enchantments),
             socketed_templates=list(source.socketed_templates),
+            socketed_runes=list(source.socketed_runes),
         )
         self.inventory.items.append(moved)
         target[new_id] = storage_slot

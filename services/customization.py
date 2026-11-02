@@ -1,6 +1,7 @@
 """Equipment appearance, mounts, costumes, pets, and sticker-book interactions."""
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import replace
 import sqlite3
@@ -8,6 +9,7 @@ import sqlite3
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
+from dso_server.protocol.gameplay_protocol import USE_STICKER_BOOK_ITEM_COMMAND
 from dso_server.protocol.item_customization_protocol import (
     APPLY_ITEM_CUSTOMIZATION_COMMAND, CUSTOMIZATION_SLOTS,
     decode_item_customization_changes, apply_item_customizations,
@@ -153,6 +155,55 @@ class CustomizationService:
                 LOCAL_PLAYER_ACTOR_ID,
             ),),
             label="active-mercenary-quickbar-shortcut",
+        )
+        return True
+
+    @staticmethod
+    def _select_mount_quickbar_shortcut(
+            s: Session, resource_id: str) -> bool:
+        """Point the mount quick slot (slot 10) at the mount just activated."""
+
+        resource_id = str(resource_id).strip()
+        if not resource_id:
+            return False
+
+        with s.flow_lock:
+            quick_slots = s.gameplay_quick_slots
+            if not isinstance(quick_slots, QuickSlotsInfo) or not quick_slots.quickbars:
+                return False
+            bars = list(quick_slots.quickbars)
+            first_bar = list(bars[0])
+            if len(first_bar) < 11:
+                return False
+
+            target = 10  # ActionSlot 10 is MountSlot in R225
+            if (
+                first_bar[target].kind == 2
+                and first_bar[target].resource_id == resource_id
+            ):
+                return False
+
+            slot_count = len(first_bar)
+            for b_idx in range(len(bars)):
+                b_list = list(bars[b_idx])
+                while len(b_list) < slot_count:
+                    b_list.append(QuickSlotInfo(0xFFFFFFFF, None))
+                b_list[target] = QuickSlotInfo(2, resource_id)
+                bars[b_idx] = tuple(b_list)
+            updated = QuickSlotsInfo(tuple(bars))
+            s.gameplay_quick_slots = updated
+
+        CharacterService._send_stickerbook_commands(
+            s,
+            (ServerCommand(
+                QUICK_SLOTS_INFO_COMMAND,
+                updated,
+                LOCAL_PLAYER_ACTOR_ID,
+            ),),
+            label="active-mount-quickbar-shortcut",
+        )
+        CharacterService._request_account_save(
+            s, "quick slots changed", flush=True
         )
         return True
 
@@ -333,7 +384,7 @@ class CustomizationService:
             field_08=0,
             field_18=0,
             field_10=0,
-            field_1c=100,
+            field_1c=PLAYER_LEVEL_CAP,
             field_20=LOCAL_PLAYER_ACTOR_ID,
             field_25=False,
             field_26=False,
@@ -356,7 +407,7 @@ class CustomizationService:
                     field_08=start_tick,
                     field_18=0,
                     field_10=0,
-                    field_1c=100,
+                    field_1c=PLAYER_LEVEL_CAP,
                     field_20=LOCAL_PLAYER_ACTOR_ID,
                     field_25=False,
                     field_26=False,
@@ -519,15 +570,16 @@ class CustomizationService:
                         response_items[int(item.item_id)] = item
                     break
             packets = []
+            actor_id = CharacterService._mount_actor_id(s)
             if inventory_changed:
                 packets.append(encode_server_command_batch((
-                    ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
+                    ServerCommand(CURRENCY_CHANGED_COMMAND, currency, actor_id),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, actor_id),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, actor_id),
                 )))
             packets.extend(
                 encode_item_info_response(
-                    item, actor_id=LOCAL_PLAYER_ACTOR_ID
+                    item, actor_id=actor_id
                 )
                 for item in response_items.values()
             )
@@ -608,7 +660,7 @@ class CustomizationService:
                 entry = StatusEffectEntry(
                     effect_id=effect_id, field_04=instance_id,
                     field_0c=0, field_14=25, field_08=start_tick, field_18=0,
-                    field_10=0, field_1c=100, field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_10=0, field_1c=PLAYER_LEVEL_CAP, field_20=LOCAL_PLAYER_ACTOR_ID,
                     field_25=False, field_26=False, field_39=True,
                     has_details=True, values=preset["values"],
                 )
@@ -849,6 +901,9 @@ class CustomizationService:
             f"{ride.definition.mount_resource_id} to actor "
             f"{actor_id}"
         )
+        CharacterService._select_mount_quickbar_shortcut(
+            s, ride.definition.stickerbook_resource_id
+        )
         CharacterService._persist_gameplay_session(
             self, s, reason='mount summoned'
         )
@@ -924,11 +979,12 @@ class CustomizationService:
         )
         entry = StickerbookEntry(2, 0, definition.resource_id)
         owned[definition.resource_id] = entry
+        actor_id = CharacterService._mount_actor_id(s)
         collector_transition = reconcile_collector_effects(
             self.static_database_path,
             set(owned),
             persistent_effects,
-            actor_id=LOCAL_PLAYER_ACTOR_ID,
+            actor_id=actor_id,
             next_instance_id=next_status_effect_instance_id,
             server_tick=(server_time() // 40) & 0xFFFFFFFF,
         )
@@ -936,17 +992,17 @@ class CustomizationService:
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     mutation.delta,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
                     mutation.final,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     STICKERBOOK_ITEM_INFO_COMMAND,
                     StickerbookItemInfo(1, entry),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
         ]
         if collector_transition.status_effect is not None:
@@ -954,7 +1010,7 @@ class CustomizationService:
                 ServerCommand(
                     STATUS_EFFECT_COMMAND,
                     collector_transition.status_effect,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 )
             )
         packet, packet_bits = encode_server_command_batch(
@@ -1044,6 +1100,7 @@ class CustomizationService:
             s.gameplay_client_command_state[
                 SET_STICKER_BOOK_FAVORITE_COMMAND
             ] = request
+        actor_id = CharacterService._mount_actor_id(s)
         CharacterService._send_stickerbook_commands(
             s,
             (
@@ -1053,7 +1110,7 @@ class CustomizationService:
                         2,
                         tuple(owned[key] for key in sorted(owned)),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ),
             label="stickerbook-favorite-refresh",
@@ -1124,6 +1181,7 @@ class CustomizationService:
             s.gameplay_client_command_state[
                 UPGRADE_STICKER_BOOK_ITEM_COMMAND
             ] = request
+        actor_id = CharacterService._mount_actor_id(s)
         CharacterService._send_stickerbook_commands(
             s,
             (
@@ -1132,7 +1190,7 @@ class CustomizationService:
                     GameCurrencyChanged(
                         currency_id, wallet[currency_id]
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
                 ServerCommand(
                     STICKERBOOK_ITEM_INFO_COMMAND,
@@ -1141,7 +1199,7 @@ class CustomizationService:
                         upgraded_entry,
                         related_resource_id=request.resource_id,
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ),
             label="stickerbook-upgrade",
@@ -1213,11 +1271,12 @@ class CustomizationService:
                     s.gameplay_next_status_effect_instance_id
                 )
                 s.gameplay_next_status_effect_instance_id += 1
+                actor_id = CharacterService._mount_actor_id(s)
                 new_effect = sticker_status_entry(
                     definition,
                     instance_id=new_instance_id,
                     start_tick=start_tick,
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=actor_id,
                     active=True,
                 )
                 s.gameplay_persistent_status_effects[
@@ -1268,12 +1327,13 @@ class CustomizationService:
                 self, s, "use", (definition.resource_id, *definition.source_item_ids),
             )
         if transitions:
+            actor_id = CharacterService._mount_actor_id(s)
             packet = encode_monster_spawn_batch(
                 MonsterSpawnBatch(
                     tuple(
                         StatusEffectServerCommand(
                             transition,
-                            LOCAL_PLAYER_ACTOR_ID,
+                            actor_id,
                         )
                         for transition in transitions
                     )
@@ -1360,6 +1420,9 @@ class CustomizationService:
             active=True,
             label='mount-cast-add',
         )
+        CharacterService._select_mount_quickbar_shortcut(
+            s, definition.stickerbook_resource_id
+        )
         timer.start()
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] started typed mount cast for "
@@ -1374,8 +1437,8 @@ class CustomizationService:
             self, s: Session, payload: bytes) -> None:
         request = decode_simple_gameplay_command(payload)
         with s.flow_lock:
-            s.gameplay_client_command_state[0x0135] = request
-        CharacterService._accept_gameplay_state_command(s, 0x0135)
+            s.gameplay_client_command_state[USE_STICKER_BOOK_ITEM_COMMAND] = request
+        CharacterService._accept_gameplay_state_command(s, USE_STICKER_BOOK_ITEM_COMMAND)
 
         database_definition = load_sticker_definition(
             self.static_database_path, request.value

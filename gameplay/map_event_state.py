@@ -1044,7 +1044,7 @@ def _load_map_event_content(
             map_id,
             "_Instance_StateObject",
             (
-                "_ID", "Id", "Transform", "EventSetRow", "InteractOperation",
+                "_ID", "Id", "Transform", "InteractOperation",
                 "OperationId", "State",
             ),
         )

@@ -5,9 +5,11 @@ from functools import lru_cache
 import sqlite3
 
 from dso_server.protocol.membership_protocol import parse_membership_expiry
+from dso_server.protocol.command_ids import is_release225
 from dso_server.persistence.readonly_db import connect
 from dso_server.gameplay.local_map_state import _transform
 from dso_server.protocol.respawn_protocol import (
+    RESPAWN_COMMAND,
     decode_respawn,
     encode_death_dialog,
     encode_revive,
@@ -20,6 +22,7 @@ from dso_server.runtime.transport import Session
 # 01:48:55.872, roughly 58 server ticks later. Kill.animation_time is
 # corpse lifetime (24 hours), not the duration of the death animation.
 _DEATH_DIALOG_DELAY_SECONDS = 58 / SERVER_TICKS_PER_SECOND
+_DEATH_DIALOG_REPEAT_SECONDS = _DEATH_DIALOG_DELAY_SECONDS
 _DEATH_DIALOG_TIMER_KEY = ("player-death-dialog", 0)
 
 
@@ -28,7 +31,8 @@ class _InsufficientRespawnFunds(ValueError):
 
 
 @lru_cache(maxsize=512)
-def respawn_map_allowed(database_path: str, map_id: str) -> bool:
+def respawn_map_allowed(
+        database_path: str, map_id: str, map_access_id: str = "") -> bool:
     # Match settings take priority over the generic arena template. The Royal
     # Arena (a0201_basicarena) is OpenPVE and supports ordinary PvP duels, so
     # players there need the normal lethal-damage and respawn flow. Other
@@ -41,6 +45,23 @@ def respawn_map_allowed(database_path: str, map_id: str) -> bool:
             (map_id,),
         ).fetchone():
             return False
+        has_legacy_map_schema = database.execute(
+            "SELECT 1 FROM main.sqlite_master "
+            "WHERE type IN ('table','view') AND name='_Template_MapTemplate' "
+            "LIMIT 1"
+        ).fetchone() is None
+        if is_release225() or has_legacy_map_schema:
+            # R225 has MapConfig, not AreaType. The compatibility MapTemplate
+            # view can identify hubs, but every other area's AreaType is NULL;
+            # treating that as unknown disabled the death-dialog timer on all
+            # ordinary R225 combat maps. Battlegrounds were excluded above,
+            # so a concrete MapConfig route is a respawn-capable PvE/event map.
+            row = database.execute(
+                "SELECT 1 FROM _Template_MapConfig "
+                "WHERE Id IN (?, ?) OR MapTemplate IN (?, ?) LIMIT 1",
+                (map_id, map_access_id, map_id, map_access_id),
+            ).fetchone()
+            return row is not None
         row = database.execute(
             "SELECT AreaType FROM _Template_MapTemplate WHERE MapTemplate=? LIMIT 1",
             (map_id,),
@@ -162,7 +183,8 @@ class PlayerRespawnService:
     def _initialize_respawn_state(self, s: Session, persisted_state, *, map_id=None) -> None:
         map_id = str(map_id or s.gameplay_map or DEFAULT_GAMEPLAY_MAP)
         s.gameplay_respawn_allowed = respawn_map_allowed(
-            str(self.static_database_path), map_id
+            str(self.static_database_path), map_id,
+            str(getattr(s, "gameplay_map_access_id", "") or ""),
         )
         s.gameplay_last_visited_town = str(
             getattr(persisted_state, "last_visited_town", "") or ""
@@ -242,30 +264,67 @@ class PlayerRespawnService:
     @staticmethod
     def _notify_player_death(s: Session, *, expected_generation=None) -> None:
         with s.flow_lock:
+            map_id = str(getattr(s, "gameplay_map", "") or DEFAULT_GAMEPLAY_MAP)
+            map_access_id = str(
+                getattr(s, "gameplay_map_access_id", "") or ""
+            )
+        combat = getattr(s, "gameplay_combat_state", None)
+        database_path = str(getattr(
+            getattr(combat, "encounter", None),
+            "static_database_path", DEFAULT_STATIC_DB_PATH,
+        ))
+        try:
+            allowed = respawn_map_allowed(
+                database_path, map_id, map_access_id,
+            )
+        except (OSError, sqlite3.Error):
+            allowed = bool(getattr(s, "gameplay_respawn_allowed", False))
+        with s.flow_lock:
             if expected_generation is not None and expected_generation != s.gameplay_chase_generation:
                 return
             if getattr(s, "gameplay_death_pending", False):
                 return
             s.gameplay_death_pending = True
+            s.gameplay_death_dialog_sent = False
+            s.gameplay_respawn_allowed = allowed
             if s.gameplay_inventory is not None:
                 s.gameplay_inventory.health_points = 0.0
             s.gameplay_respawn_protection_instance_id = None
-            allowed = getattr(s, "gameplay_respawn_allowed", False)
+            match = s.gameplay_match
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] player death map={map_id!r} "
+            f"respawn_allowed={allowed} match_active={match is not None}"
+        )
         CharacterService._clear_player_death_effects(s)
-        if allowed and getattr(s, "gameplay_match", None) is None:
-            with s.flow_lock:
-                if not s.gameplay_death_pending or s.gameplay_respawn_in_progress:
-                    return
-                generation = s.gameplay_chase_generation
-                timer = s.gameplay_deadline_timer(
-                    _DEATH_DIALOG_DELAY_SECONDS,
-                    lambda: CharacterService._show_player_death_dialog(s, generation, timer),
-                )
-                previous = s.gameplay_projectile_timers.get(_DEATH_DIALOG_TIMER_KEY)
-                s.gameplay_projectile_timers[_DEATH_DIALOG_TIMER_KEY] = timer
-            if previous is not None:
-                previous.cancel()
-            timer.start()
+        if allowed and match is None:
+            CharacterService._schedule_player_death_dialog(
+                s, _DEATH_DIALOG_DELAY_SECONDS,
+            )
+
+    @staticmethod
+    def _schedule_player_death_dialog(s: Session, delay: float) -> None:
+        with s.flow_lock:
+            if (not s.connected or not s.gameplay_death_pending
+                    or s.gameplay_respawn_in_progress
+                    or s.gameplay_exit_transition_started
+                    or s.gameplay_presence_departed
+                    or not s.gameplay_respawn_allowed
+                    or s.gameplay_match is not None):
+                return
+            generation = s.gameplay_chase_generation
+            timer = s.gameplay_deadline_timer(
+                delay,
+                lambda: CharacterService._show_player_death_dialog(
+                    s, generation, timer,
+                ),
+            )
+            previous = s.gameplay_projectile_timers.get(
+                _DEATH_DIALOG_TIMER_KEY
+            )
+            s.gameplay_projectile_timers[_DEATH_DIALOG_TIMER_KEY] = timer
+        if previous is not None:
+            previous.cancel()
+        timer.start()
 
     @staticmethod
     def _cancel_player_death_dialog(s: Session) -> None:
@@ -292,15 +351,36 @@ class PlayerRespawnService:
         s.send_reliable_ordered(
             encode_death_dialog(), track=True, label="player-death-dialog"
         )
+        with s.flow_lock:
+            first_dialog = not getattr(
+                s, "gameplay_death_dialog_sent", False,
+            )
+            s.gameplay_death_dialog_sent = True
+            map_id = str(getattr(s, "gameplay_map", "") or "")
+        if first_dialog:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] sent death dialog map={map_id!r}"
+            )
+        # Retail repeats ShowDeathDialog while the actor remains dead. This
+        # also recovers if the first UI notification arrives before the
+        # R225 client has finished processing its Kill/death animation.
+        CharacterService._schedule_player_death_dialog(
+            s, _DEATH_DIALOG_REPEAT_SECONDS,
+        )
 
     @staticmethod
     def _send_player_revive_to(s: Session, *, actor_id, position, heading, health, resource):
+        # ReviveCommand resolves an actor in the client's current map. It must
+        # carry the assigned world actor id, not the self-scoped local id 1.
         s.send_reliable_ordered(
             encode_force_transform_batch(ForceTransform(position, heading), actor_id=actor_id),
             track=True, label="player-respawn-transform",
         )
         s.send_reliable_ordered(
-            encode_actor_stats_update_batch(ActorStatsUpdate(health, resource), actor_id=actor_id),
+            encode_actor_stats_update_batch(
+                ActorStatsUpdate(health, resource),
+                actor_id=LOCAL_PLAYER_ACTOR_ID,
+            ),
             track=True, label="player-respawn-vitals",
         )
         s.send_reliable_ordered(
@@ -447,7 +527,8 @@ class PlayerRespawnService:
                         UpdateProgressTierSpenderChallenges(cost), 0,
                     ),
                     ServerCommand(
-                        CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID,
+                        CURRENCY_CHANGED_COMMAND, currency,
+                        CharacterService._inventory_actor_id(s),
                     ),
                 )) if cost else None
                 s.gameplay_currency_state = currency
@@ -467,7 +548,7 @@ class PlayerRespawnService:
                 s.send_reliable_ordered(cost_packet, track=True, label="respawn-cost")
                 self._credit_tier_spender_progress(s, cost)
             CharacterService._send_player_revive_to(
-                s, actor_id=LOCAL_PLAYER_ACTOR_ID, position=position,
+                s, actor_id=actor_id, position=position,
                 heading=heading, health=current_health, resource=resource,
             )
             if s.gameplay_presence_callback is not None:
@@ -502,7 +583,7 @@ class PlayerRespawnService:
             )
             if request.same_spot:
                 self._season_pass_feed(s, "RespawnInstantly")
-            CharacterService._accept_gameplay_state_command(s, 0x0062)
+            CharacterService._accept_gameplay_state_command(s, RESPAWN_COMMAND)
         except _InsufficientRespawnFunds:
             s.send_reliable_ordered(
                 encode_death_dialog(), track=True, label="respawn-insufficient-funds"

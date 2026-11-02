@@ -32,6 +32,7 @@ of the battleground runtime.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from functools import lru_cache, partial
 
@@ -402,7 +403,7 @@ class BattlegroundObjectiveService(BattlegroundFortressService):
                     entry = StatusEffectEntry(
                         effect_id=int(definition.effect_id),
                         field_04=instance_id, field_0c=0, field_14=0,
-                        field_08=0, field_18=0, field_10=0, field_1c=100,
+                        field_08=0, field_18=0, field_10=0, field_1c=PLAYER_LEVEL_CAP,
                         field_20=LOCAL_PLAYER_ACTOR_ID, field_25=False,
                         field_26=False, field_39=True, has_details=True,
                         values=tuple(float(value) for value in definition.values),
@@ -733,7 +734,7 @@ class BattlegroundObjectiveService(BattlegroundFortressService):
                     effect_id=definition.effect_id, field_04=instance_id,
                     field_08=tick, field_0c=(tick + duration) & 0xFFFFFFFF,
                     field_10=duration, field_14=SERVER_TICKS_PER_SECOND,
-                    field_18=0, field_1c=100, field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_18=0, field_1c=PLAYER_LEVEL_CAP, field_20=LOCAL_PLAYER_ACTOR_ID,
                     field_25=False, field_26=False, field_39=False,
                     has_details=True, values=definition.values,
                 )

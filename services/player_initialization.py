@@ -132,13 +132,17 @@ class PlayerInitializationService(
         # Persistent effects use NewPlayer's actor-variable payload while
         # deriving their concrete values. Re-encode after vitality resolution
         # so the outgoing snapshot still observes hub restoration.
-        CharacterService._encode_initialization_new_player(self, state)
+        CharacterService._encode_initialization_new_player(
+            self, state, session=s
+        )
         CharacterService._resolve_initialization_talents(self, state)
         CharacterService._resolve_initialization_persistent_effects(
             self, s, state
         )
         CharacterService._resolve_initialization_vitals(self, state)
-        CharacterService._encode_initialization_new_player(self, state)
+        CharacterService._encode_initialization_new_player(
+            self, state, session=s
+        )
         CharacterService._apply_initialization_state(self, s, state)
         CharacterService._initialize_respawn_state(
             self, s, state.persisted_state, map_id=state.gameplay_map
@@ -158,6 +162,7 @@ class PlayerInitializationService(
             self, s, commands
         )
         CharacterService._send_initialization_followups(self, s, state)
+        CharacterService._send_town_rest_vitals(self, s, state)
         CharacterService._restore_consumable_timers(self, s)
         CharacterService._restore_talent_preset_cooldowns(self, s)
         CharacterService._log_initialization_summary(
@@ -173,6 +178,17 @@ class PlayerInitializationService(
         # presence-readiness signal.
         with s.flow_lock:
             s.gameplay_presence_ready = True
+        if is_release225():
+            # Keep the R225 skin-flag refresh ordered immediately after the
+            # complete initialization stream. The former 1.5-second timer
+            # left the local avatar visibly unequipped during map handoffs.
+            CharacterService._refresh_local_equipment_skins_after_model_load(
+                self,
+                s,
+                int(state.local_actor_id),
+                str(state.gameplay_map),
+                state.inventory,
+            )
         # A trigger may have started a map-local event during the world-load
         # phase, before this session could receive its scripted actor. Replay
         # the active gated spawns now that its complete PlayerReady stream is

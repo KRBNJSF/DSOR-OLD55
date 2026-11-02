@@ -9,6 +9,7 @@ through the presence callback (``("map_signal", ...)`` and
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 import math
 import random
@@ -4080,6 +4081,15 @@ class MapEventService:
                     1, int(math.ceil(duration_seconds * SERVER_TICKS_PER_SECOND)),
                 )
                 start_tick = _session_game_tick(s) & 0xFFFFFFFF
+                player_actor_id = int(
+                    getattr(s, "gameplay_remote_actor_id", 0) or 0
+                )
+                if not player_actor_id and s.gameplay_character is not None:
+                    player_actor_id = CharacterService._remote_actor_id(
+                        s.gameplay_character.character_id
+                    )
+                if not player_actor_id:
+                    player_actor_id = LOCAL_PLAYER_ACTOR_ID
                 instance_id = int(s.gameplay_next_status_effect_instance_id)
                 s.gameplay_next_status_effect_instance_id += 1
                 entry = StatusEffectEntry(
@@ -4090,8 +4100,8 @@ class MapEventService:
                     field_08=start_tick,
                     field_18=0,
                     field_10=duration_ticks,
-                    field_1c=100,
-                    field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_1c=PLAYER_LEVEL_CAP,
+                    field_20=player_actor_id,
                     field_25=False,
                     field_26=False,
                     field_39=False,
@@ -4105,7 +4115,7 @@ class MapEventService:
                 )
             value = StatusEffect(False, (entry,))
             s.send_reliable_ordered(
-                encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID),
+                encode_status_effect_batch(value, actor_id=player_actor_id),
                 track=True,
                 label="stonekeep-miller-ammunition",
             )

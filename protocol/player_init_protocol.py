@@ -9,6 +9,7 @@ batch can be decoded, edited, and serialized without replaying opaque bytes.
 from __future__ import annotations
 
 from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id, is_release225
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.shop_protocol import OFFER_COMMAND, read_offer_command_body, write_offer_command_body
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -30,6 +31,7 @@ from dso_server.protocol.gameplay_protocol import (
     NPC_INFO_COMMAND,
     PROP_INFO_COMMAND,
     STATUS_EFFECT_COMMAND,
+    FIGHTING_CAPABILITY_UPDATE_COMMAND,
     ActorsEnterVicinity,
     Message,
     MessageArgument,
@@ -93,6 +95,7 @@ ITEM_CUSTOMIZATION_INFO_COMMAND = command_id("Commands::ItemCustomizationInfoCom
 ITEM_CUSTOMIZATION_UPDATE_COMMAND = command_id(
     "Commands::ItemCustomizationUpdateCommand", 0x013E
 )
+ITEM_INFO_COMMAND = command_id("Commands::ItemUpdateCommand", 0x0030)
 STICKERBOOK_INFO_COMMAND = command_id("Commands::StickerbookInfoCommand", 0x012F)
 STICKERBOOK_ITEM_INFO_COMMAND = command_id("Commands::StickerbookItemInfoCommand", 0x0130)
 RECIPE_BOOK_INFO_COMMAND = command_id("Commands::RecipeBookInfoCommand", 0x0137)
@@ -882,6 +885,13 @@ class Fieldless:
 
 
 @dataclass(frozen=True)
+class FightingCapability:
+    """R225 character-sheet capability score (one uint32)."""
+
+    value: int
+
+
+@dataclass(frozen=True)
 class SecondDaySignedAwardRequest:
     """Three zero-valued request context words present in the retail wire."""
 
@@ -1084,6 +1094,9 @@ def _write_talent_category_points_info_body(
 def _read_talent_selection_info_body(reader: BitReader) -> TalentSelectionInfo:
     selection_type = reader.read_uint8()
     def read_entry() -> TalentSelectionEntry:
+        if is_release225():
+            # Native record reader 0x14096c900: rank:u8, resource:string.
+            return TalentSelectionEntry(reader.read_uint8(), 0, reader.read_string())
         return TalentSelectionEntry(
             int.from_bytes(reader.read_bytes(2), "little"),
             int.from_bytes(reader.read_bytes(2), "little"),
@@ -1118,6 +1131,19 @@ def _write_talent_selection_info_body(
     writer: BitWriter, value: TalentSelectionInfo
 ) -> None:
     def write_entry(entry: TalentSelectionEntry) -> None:
+        if is_release225():
+            # Native writer 0x14096c948 has neither a uint16 rank nor the
+            # later field_04. Extra bytes turn the native string into an
+            # empty id and crash TalentManager::GetTalentInfo(id).
+            if not 0 <= int(entry.field_00) <= 0xFF:
+                raise ValueError('release225 talent rank must fit uint8')
+            if int(entry.field_04) != 0:
+                raise ValueError('release225 talent selection has no field_04')
+            if not entry.resource_id:
+                raise ValueError('talent selection resource id must not be empty')
+            writer.write_uint8(int(entry.field_00))
+            writer.write_string(entry.resource_id)
+            return
         if not 0 <= int(entry.field_00) <= 0xFFFF:
             raise ValueError("talent selection rank must fit uint16")
         if not 0 <= int(entry.field_04) <= 0xFFFF:
@@ -1452,7 +1478,7 @@ def _read_quest_log_info_body(reader: BitReader) -> QuestLogInfo:
                     for _ in range(reader.read_uint32_le())
                 ),
                 reader.read_uint32_le(),
-                reader.read_string(),
+                "" if is_release225() else reader.read_string(),
             )
         )
     return QuestLogInfo(tuple(quests))
@@ -1469,7 +1495,10 @@ def _write_quest_log_info_body(writer: BitWriter, value: QuestLogInfo) -> None:
         for number in quest.progress:
             writer.write_uint32_le(number)
         writer.write_uint32_le(quest.field_28)
-        writer.write_string(quest.tracking_id)
+        # R225 record reader 0x14095d640 ends at field_28. The later
+        # tracking string otherwise gets consumed as the server actor ID.
+        if not is_release225():
+            writer.write_string(quest.tracking_id)
 
 
 def _read_chapter_progress_entries(
@@ -2069,6 +2098,16 @@ def _write_fieldless_body(writer: BitWriter, value: Fieldless) -> None:
         raise TypeError("fieldless command requires Fieldless")
 
 
+def _read_fighting_capability_body(reader: BitReader) -> FightingCapability:
+    return FightingCapability(reader.read_uint32_le())
+
+
+def _write_fighting_capability_body(
+    writer: BitWriter, value: FightingCapability,
+) -> None:
+    writer.write_uint32_le(max(0, min(0xFFFFFFFF, int(value.value))))
+
+
 def _read_second_day_signed_award_body(
     reader: BitReader,
 ) -> SecondDaySignedAwardRequest:
@@ -2102,7 +2141,15 @@ def _write_obstacle_update_body(writer: BitWriter, value: ObstacleUpdate) -> Non
         writer.write_uint32_le(obstacle.state)
 
 
+def _write_item_info_body(writer: BitWriter, value: ItemInfo) -> None:
+    # Import lazily because gem_protocol also uses the command batch codecs.
+    from dso_server.protocol.gem_protocol import _write_item_info_response_body
+
+    _write_item_info_response_body(writer, value)
+
+
 _BODY_READERS = {
+    FIGHTING_CAPABILITY_UPDATE_COMMAND: _read_fighting_capability_body,
     KICK_OUT_TO_HUB_LIMIT_TIME_LEFT_COMMAND:
         _read_kick_out_to_hub_limit_time_left_body,
     MEMBERSHIP_UPDATE_COMMAND: read_membership_update_body,
@@ -2164,6 +2211,7 @@ _BODY_READERS = {
 }
 
 _BODY_WRITERS = {
+    FIGHTING_CAPABILITY_UPDATE_COMMAND: _write_fighting_capability_body,
     KICK_OUT_TO_HUB_LIMIT_TIME_LEFT_COMMAND:
         _write_kick_out_to_hub_limit_time_left_body,
     MEMBERSHIP_UPDATE_COMMAND: write_membership_update_body,
@@ -2179,6 +2227,7 @@ _BODY_WRITERS = {
     ITEM_CUSTOMIZATION_INFO_COMMAND: _write_item_customization_info_body,
     ITEM_CUSTOMIZATION_UPDATE_COMMAND: _write_item_customization_update_body,
     INVENTORY_INFO_COMMAND: write_inventory_info_body,
+    ITEM_INFO_COMMAND: _write_item_info_body,
     CRAFTING_RESULT_COMMAND: _write_crafting_result_body,
     STICKERBOOK_INFO_COMMAND: _write_stickerbook_info_body,
     STICKERBOOK_ITEM_INFO_COMMAND: _write_stickerbook_item_info_body,
@@ -2407,6 +2456,7 @@ def build_local_player_init_commands(
     skill_book_ids: tuple[int, ...] = (),
     quickbar_skill_slots: tuple[str | None, ...] = (),
     quickbar_stickerbook_ids: tuple[str, ...] = (),
+    active_mount_resource_id: str | None = None,
     quick_slots_info: QuickSlotsInfo | None = None,
     allowed_quickbar_sticker_ids: tuple[str, ...] | None = None,
     allowed_mount_slot_ids: tuple[str, ...] = (),
@@ -2432,6 +2482,7 @@ def build_local_player_init_commands(
     timed_challenges: TimedChallengesInfo | None = None,
     special_offer: SpecialOffer | None = None,
     skill_book: SkillBookInfo | None = None,
+    include_skill_book_info: bool = True,
     hatch_eggs_info: UserHatchEggsInfo | None = None,
     player_level: int = 1,
 ) -> tuple[ServerCommand, ...]:
@@ -2449,9 +2500,8 @@ def build_local_player_init_commands(
     # serialization boundary: restored, event, talent, item-set and socket
     # effects come from separate builders, some of which historically placed
     # the local actor ID in this field.
-    effect_level_cap = 55 if is_release225() else 100
     effect_causer_level = min(
-        effect_level_cap, max(1, int(player_level))
+        PLAYER_LEVEL_CAP, max(1, int(player_level))
     )
     persistent_status_effects = tuple(
         replace(entry, field_1c=effect_causer_level)
@@ -2552,11 +2602,11 @@ def build_local_player_init_commands(
         quick_slots_info = QuickSlotsInfo(tuple(sanitized_bars))
 
     if quick_slots_info is None:
-        if len(quickbar_skill_slots) > 8:
+        skill_slot_count = 10 if is_release225() else 8
+        if len(quickbar_skill_slots) > skill_slot_count:
             raise ValueError(
-                "local quickbar supports at most eight skill slots"
+                f"local quickbar supports at most {skill_slot_count} skill slots"
             )
-        skill_slot_count = 8
         local_quickbar = [
             (
                 QuickSlotInfo(0, str(resource_id))
@@ -2570,17 +2620,19 @@ def build_local_player_init_commands(
             empty_slot
             for _ in range(skill_slot_count - len(local_quickbar))
         )
-        mercenary_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mercenary" in str(r) or "pet" in str(r)), None)
         if is_release225():
-            # R225 regular quickbar: pet/mercenary at 8, ordinary empty
-            # entry 9, and dedicated MountSlot action code at entry 10.
-            local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
-            local_quickbar.append(empty_slot)
+            # R225 regular quickbar: 10 skills (0..9) followed by dedicated MountSlot at 10.
+            local_quickbar.append(
+                QuickSlotInfo(2, str(active_mount_resource_id))
+                if active_mount_resource_id and active_mount_resource_id in allowed_mount_slot_ids
+                else empty_slot
+            )
         else:
+            mercenary_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mercenary" in str(r) or "pet" in str(r)), None)
             mount_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mount" in str(r).casefold()), None)
             local_quickbar.append(QuickSlotInfo(2, str(mount_id)) if mount_id else empty_slot)
             local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
-        local_quickbar.append(empty_slot)
+            local_quickbar.append(empty_slot)
         # Consumable and widget slots:
         # Slot 11: QuickSkillResource (Key D)
         local_quickbar.append(empty_slot)
@@ -2634,6 +2686,23 @@ def build_local_player_init_commands(
                     raise ValueError(
                         "occupied saved quick slot has no resource id"
                     )
+    if is_release225() and active_mount_resource_id:
+        # The server persists the active ride effect separately from the
+        # quickbar. On a cold login that can leave MountSlot empty, causing
+        # the client to substitute its default (Forgotten Bone) shortcut.
+        # Only restore the active ride mount if MountSlot (10) is currently empty.
+        active_mount_resource_id = str(active_mount_resource_id)
+        if active_mount_resource_id in {
+            str(resource_id) for resource_id in allowed_mount_slot_ids
+        }:
+            mount_slot = QuickSlotInfo(2, active_mount_resource_id)
+            quick_slots_info = QuickSlotsInfo(tuple(
+                tuple(
+                    mount_slot if (slot_index == 10 and slot.kind == 0xFFFFFFFF) else slot
+                    for slot_index, slot in enumerate(bar)
+                )
+                for bar in quick_slots_info.quickbars
+            ))
     if skill_book is None:
         # Persisted entries are already read. Leaving `new` set makes the
         # client's next XPChanged event add the same skills to QuickSlots.
@@ -2643,7 +2712,7 @@ def build_local_player_init_commands(
         ))
     # Category 0 is the class-skill progression.  Retail mirrors the current
     # normal XP from NewPlayer (+0x118) into TalentCategoryPointsInfo; sending
-    # zero here makes the Skills & Talents manager rebuild a level-100
+    # zero here makes the Skills & Talents manager rebuild a capped-level
     # character from an empty progression snapshot and leaves only the low
     # tier skills enabled.  Categories 1 and 3 also have authoritative values
     # in NewPlayer.  Group progression (category 2) has no corresponding
@@ -2684,6 +2753,10 @@ def build_local_player_init_commands(
         season_pass_info = SeasonPassRewardsInfoResult(0, 0, (), ())
     aggregate_achievement = ServerCommand(
         ACHIEVEMENT_INFO_COMMAND, achievements, actor_id
+    )
+    skill_book_commands = (
+        (ServerCommand(SKILL_BOOK_INFO_COMMAND, skill_book, actor_id),)
+        if include_skill_book_info else ()
     )
 
     commands = [
@@ -2768,7 +2841,7 @@ def build_local_player_init_commands(
                 ),
                 actor_id,
             ),
-            ServerCommand(SKILL_BOOK_INFO_COMMAND, skill_book, actor_id),
+            *skill_book_commands,
             ServerCommand(
                 QUICK_SLOTS_INFO_COMMAND,
                 quick_slots_info,
@@ -2916,6 +2989,7 @@ def build_local_player_init_commands(
         91 + len(map_entity_commands)
         + int(membership_update is not None)
         + int(has_variation_info)
+        - int(not include_skill_book_info)
     )
     # Empty StatusEffect snapshots are rejected by this client, and its
     # SpecialOffer decoder does not accept the reconstructed R225 offer body.

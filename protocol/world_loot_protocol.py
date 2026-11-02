@@ -801,15 +801,28 @@ def _loot_cache_key(
 def _eligible_equipment_uncached(
     database: StaticLootCache, class_name: str, item_level: int
 ) -> tuple[LootItemDefinition, ...]:
-    class_prefix = f"{class_name}_base_"
+    canonical_class = str(class_name).casefold()
+    class_aliases = {
+        "dragonknight": {"dragonknight", "warrior"},
+        "spellweaver": {"spellweaver", "mage"},
+        "ranger": {"ranger"},
+        "steammechanic": {"steammechanic", "dwarf"},
+    }.get(canonical_class, {canonical_class})
+    prefixes = tuple(
+        [f"{a}_base_" for a in class_aliases]
+        + [f"{a}_basic_" for a in class_aliases]
+        + ["all_base_", "all_basic_"]
+    )
     rows = sorted(
         (
             row for row in database.item_rows
-            if str(row.get("IconConfiguration") or "")
-            == "item_equipment_base"
+            if (
+                not str(row.get("IconConfiguration") or "")
+                or str(row.get("IconConfiguration") or "") == "item_equipment_base"
+            )
             and bool(str(row.get("SlotType") or ""))
             and str(row.get("DefaultRarity") or "") == "Common"
-            and str(row.get("Rank") or "") == "None"
+            and str(row.get("Rank") or "") in {"None", ""}
             and int(row.get("Obsolete") or 0) == 0
             and int(row.get("OnlyActiveDuringEvent") or 0) == 0
             and not str(row.get("ActiveEvents") or "")
@@ -817,11 +830,11 @@ def _eligible_equipment_uncached(
             and int(row["MinDropLevel"]) <= item_level
             and row.get("MaxDropLevel") is not None
             and int(row["MaxDropLevel"]) >= item_level
-            and str(row.get("CharClass") or "") in {"", str(class_name)}
             and (
-                str(row.get("Id") or "").startswith("all_base_")
-                or str(row.get("Id") or "").startswith(class_prefix)
+                not str(row.get("CharClass") or "").strip()
+                or str(row.get("CharClass") or "").casefold() in class_aliases
             )
+            and any(str(row.get("Id") or "").casefold().startswith(p) for p in prefixes)
             and not str(row.get("Id") or "").endswith("_crafted")
         ),
         key=lambda row: str(row["Id"]),
@@ -877,17 +890,27 @@ def _eligible_fixed_rarity_equipment_uncached(
 
     if rarity not in FIXED_EQUIPMENT_RARITIES:
         raise ValueError(f"{rarity!r} is not a fixed equipment rarity")
+    canonical_class = str(class_name).casefold()
+    class_aliases = {
+        "dragonknight": {"dragonknight", "warrior"},
+        "spellweaver": {"spellweaver", "mage"},
+        "ranger": {"ranger"},
+        "steammechanic": {"steammechanic", "dwarf"},
+    }.get(canonical_class, {canonical_class})
     rows = sorted(
         (
             row for row in database.item_rows
             if bool(str(row.get("SlotType") or ""))
             and str(row.get("DefaultRarity") or "") == rarity
-            and str(row.get("IconConfiguration") or "") in {
-                "item_equipment_unique",
-                "item_equipment_set",
-                "item_equipment_mythic",
-            }
-            and str(row.get("Rank") or "") == "None"
+            and (
+                not str(row.get("IconConfiguration") or "")
+                or str(row.get("IconConfiguration") or "") in {
+                    "item_equipment_unique",
+                    "item_equipment_set",
+                    "item_equipment_mythic",
+                }
+            )
+            and str(row.get("Rank") or "") in {"None", ""}
             and int(row.get("Obsolete") or 0) == 0
             and int(row.get("OnlyActiveDuringEvent") or 0) == 0
             and not str(row.get("ActiveEvents") or "")
@@ -895,7 +918,10 @@ def _eligible_fixed_rarity_equipment_uncached(
             and int(row["MinDropLevel"]) <= item_level
             and row.get("MaxDropLevel") is not None
             and int(row["MaxDropLevel"]) >= item_level
-            and str(row.get("CharClass") or "") in {"", str(class_name)}
+            and (
+                not str(row.get("CharClass") or "").strip()
+                or str(row.get("CharClass") or "").casefold() in class_aliases
+            )
         ),
         key=lambda row: str(row["Id"]),
     )
@@ -1881,10 +1907,8 @@ def generate_monster_loot(
                         )
                     )
                     if not fixed_candidates:
-                        raise ValueError(
-                            f"no eligible {rarity} equipment template for "
-                            f"{class_name!r} at level {equipment_item_level}"
-                        )
+                        # In legacy R225, Set/Mythic are not distinct DefaultRarity columns
+                        continue
                     forced_equipment.append(
                         (generator.choice(fixed_candidates), rarity)
                     )
@@ -2253,7 +2277,6 @@ def encode_discard_item_batch(
             writer.write_uint8(0xFF)
         writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
         writer.write_uint32_le(int(item_id))
-        writer.write_bool(notify)
         writer.write_uint32_le(actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()
@@ -2382,7 +2405,6 @@ def encode_wisdom_pickup_response(drop: WorldLootDrop, *, actor_id: int) -> tupl
     _write_loot_received(writer, drop, actor_id)
     writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(int(drop.item.item_id))
-    writer.write_bool(True)
     writer.write_uint32_le(0)
     writer.write_uint8(0xFF)
     return writer.finish()
@@ -2423,9 +2445,6 @@ def encode_world_pickup_response(
 
     writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(int(drop.item.item_id))
-    # The live server sets this bit. It dispatches the world-item removal
-    # event before later commands reuse the same item id in inventory state.
-    writer.write_bool(True)
     writer.write_uint32_le(0)
     writer.write_uint8(0xFF)
     writer.write_bytes(PICKUP_INFO_COMMAND.to_bytes(2, "little"))
@@ -2493,7 +2512,6 @@ def decode_world_pickup_response(
             f"expected DiscardItem 0x002e, got 0x{command_id:04x}"
         )
     item_id = reader.read_uint32_le()
-    notify = reader.read_bool()
     discard_actor_id = reader.read_uint32_le()
     if reader.read_uint8() != 0xFF:
         raise ValueError("DiscardItem is not followed by a marker")
@@ -2537,7 +2555,7 @@ def decode_world_pickup_response(
     return WorldPickupResponse(
         loot_received,
         item_id,
-        notify,
+        False,
         discard_actor_id,
         template_id,
         pickup_actor_id,
@@ -2631,6 +2649,7 @@ def add_world_drop_to_inventory(
             or old_item.item_level != stored.item_level
             or old_item.enchantments or stored.enchantments
             or old_item.socketed_templates or stored.socketed_templates
+            or old_item.socketed_runes or stored.socketed_runes
         ):
             continue
         added = min(remaining, maximum - int(old_item.amount))

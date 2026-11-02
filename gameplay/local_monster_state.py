@@ -1,6 +1,7 @@
 """Build deterministic local monster encounters from editable game data."""
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -257,6 +258,7 @@ def map_monster_actor_base(
         # Mühürlü Mezar's g0013 map family also uses client-owned scene actor
         # ids; keep its Toltac High Shamans in the server-only range.
         or map_id.casefold().startswith("g0013_")
+        or map_id.casefold().startswith("pw")
         or load_map_encounter_policy(static_database_path, map_id).is_boss_room
     )
     return LOCAL_MONSTER_ACTOR_BASE + (0x1000 if is_boss else 0)
@@ -1103,7 +1105,7 @@ def load_monster_permanent_status_effects(
                 field_08=start_tick,
                 field_18=0,
                 field_10=duration_ticks,
-                field_1c=100,
+                field_1c=PLAYER_LEVEL_CAP,
                 field_20=int(actor_id),
                 field_25=False,
                 field_26=False,
@@ -1181,9 +1183,11 @@ def _load_monster_scaling_factors(
     """
 
     with _open_read_only(static_database_path) as database:
+        has_shield_curve = "ScalingMonsterShield" in columns(database, "_Template_MonsterLvlCurves")
+        shield_curve_col = "ScalingMonsterShield" if has_shield_curve else "1.0 AS ScalingMonsterShield"
         curve = database.execute(
-            """
-            SELECT ScalingMonsterHP, ScalingMonsterShield,
+            f"""
+            SELECT ScalingMonsterHP, {shield_curve_col},
                    ScalingMonsterDamage, ResistancesProgression
             FROM _Template_MonsterLvlCurves
             WHERE Level=? LIMIT 1
@@ -1194,9 +1198,11 @@ def _load_monster_scaling_factors(
             raise ValueError(
                 f"monster level {monster_level} has no scaling curve"
             )
+        has_shield_factor = "MonsterShield" in columns(database, "_Template_DifficultyFactors")
+        shield_factor_col = "MonsterShield" if has_shield_factor else "1.0 AS MonsterShield"
         factors = database.execute(
-            """
-            SELECT MonsterHP, MonsterShield, MonsterDMG,
+            f"""
+            SELECT MonsterHP, {shield_factor_col}, MonsterDMG,
                    DefenseMultiplier
             FROM _Template_DifficultyFactors
             WHERE CAST(Id AS INTEGER)=? LIMIT 1
@@ -2679,13 +2685,31 @@ def _load_map_monster_templates(
             )
             else map_prefix
         )
+        # The current static database uses the literal Rank_monster value,
+        # while the R225-era content schema points at named rank rows such as
+        # monster_1to14.  Those rows in turn identify their category through
+        # _Template_MonsterRanks.Rank.  Filtering only for Rank_monster
+        # silently empties every legacy map's density pool, so _area_template_pool
+        # falls back to the fixed spawn templates (often a single species).
+        monster_rank_rows = database.execute(
+            'PRAGMA table_info("_Template_MonsterRanks")'
+        ).fetchall()
+        has_rank_categories = bool(monster_rank_rows) and {
+            str(row[1]) for row in monster_rank_rows
+        } >= {"Id", "Rank"}
+        rank_filter = (
+            "(Rank='Rank_monster' OR Rank IN ("
+            "SELECT Id FROM _Template_MonsterRanks WHERE LOWER(Rank)='monster'))"
+            if has_rank_categories else
+            "(Rank='Rank_monster' OR LOWER(Rank) LIKE 'monster%')"
+        )
         rows = database.execute(
-            """
+            f"""
             SELECT Id
             FROM _Template_Monster
             WHERE LOWER(Id) LIKE ?
               AND COALESCE(Obsolete, 0)=0
-              AND Rank='Rank_monster'
+              AND {rank_filter}
               AND TRIM(COALESCE(Skills, ''))<>''
             ORDER BY Id
             """,

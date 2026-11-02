@@ -20,6 +20,7 @@ import time
 
 from dso_server.runtime.concurrency import InstrumentedRLock, MAP_COMBAT_DOMAIN
 from dso_server.runtime import resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.persistence import readonly_db
 from dso_server.gameplay.player_skill_timing import timing_actor_variables
 from dso_server.gameplay.status_modifier_runtime import resolve_modifier_value
@@ -2637,6 +2638,13 @@ class LocalCombatState:
             min(maximum_health, max(0, int(current))),
             maximum_health,
         ]
+        # A few combat paths still need a fallback pool when an actor has no
+        # per-actor entry yet. Keep that fallback aligned with the primary
+        # player after equipment/socket stat recalculation; otherwise hits
+        # can alternate between the new socketed maximum and the stale value
+        # captured when this map's combat state was created.
+        if actor_id == self.player_actor_id:
+            self.player_maximum_health = maximum_health
         self.player_health_regeneration[actor_id] = (
             max(0.0, float(regeneration_fraction)),
             max(0.0, float(regeneration_absolute)),
@@ -8034,7 +8042,7 @@ class LocalCombatState:
         inventory,
         modifier_sources: tuple[object, ...] = (),
         player_stats=None,
-        level: int = 100,
+        level: int = PLAYER_LEVEL_CAP,
     ) -> float:
         """Quantize the authoritative raw speed to the client's animation rate.
 

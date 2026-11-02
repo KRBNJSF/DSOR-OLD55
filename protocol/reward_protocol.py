@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id, is_release225, UNAVAILABLE_COMMAND_ID
 from dataclasses import dataclass
 from contextlib import closing
 import json
@@ -23,11 +23,14 @@ from dso_server.protocol.gameplay_protocol import OCPMethod, OCPOffer
 ACCEPTED_TIER_SPENDER_COMMAND = command_id("Commands::AcceptedTierSpenderChallengesCommand", 0x0139)
 # Client-only request. Retail calls this Commands::ShuffleTierSpenderDeals;
 # unlike server commands it is absent from the generated command-id dump.
-SHUFFLE_TIER_SPENDER_DEALS_COMMAND = 0x0148
+SHUFFLE_TIER_SPENDER_DEALS_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() else 0x0148
 NOTIFICATION_COMMAND = command_id("Commands::NotificationCommand", 0x0088)
-ACTIVITY_SIGNIN_PROTOCOL_COMMAND = 0x0149
+ACTIVITY_SIGNIN_PROTOCOL_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() else 0x0149
 OCP_BOOKING_COMMAND = command_id("Commands::OCPBookingCommand", 0x010F)
-OCP_BOOKING_NOTIFICATION_KIND = 1 if is_release225() else 16
+# R225's notification enum follows the zero-based _Template_Notifications
+# order: groupinvite=1 and bookingconfirmation=13. Reusing kind 1 made a
+# pending OCP booking render as a group invitation on every login.
+OCP_BOOKING_NOTIFICATION_KIND = 13 if is_release225() else 16
 OCP_BOOKING_NOTIFICATION_VALUES = (0, 0x06A7EB00, 0x06A7EB00)
 OCP_PENDING_PREFIX = 'ocp-pending:'
 OCP_COMPLETED_PREFIX = 'ocp-completed:'
@@ -61,6 +64,8 @@ class OCPBookingReward:
 def _client_reader(
     payload: bytes, command_id: int, bit_length: int | None = None
 ) -> BitReader:
+    if command_id == UNAVAILABLE_COMMAND_ID:
+        raise ValueError('command is unavailable for the selected client build')
     reader = BitReader(payload, len(payload) * 8 if bit_length is None else bit_length)
     if reader.read_uint8() != 0x8B:
         raise ValueError("expected a client command")

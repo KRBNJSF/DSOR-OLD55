@@ -5,37 +5,52 @@
       {
         "item": "e_chr_2012_dungeon_key_normal",
         "comment": "Sugar beets: 10-40 open the Winter Summit, snowmen take one each, the farm quests want 50/100/150.",
-        "chance": {"monster": 0.35, "elite": 1.0, "boss": 1.0},
-        "amount": {"monster": [1, 2], "elite": [2, 4], "boss": [5, 10]}
-      },
-      {
-        "item": "e_chr_progress_box_uncommon_Diff_{difficulty:02d}",
-        "comment": "Green present (Region e_chr): Snow Essence or an uncommon christmas-skinned weapon, see chest_contents.json.",
-        "regions": ["e_chr"],
-        "chance": {"monster": 0.05, "elite": 0.3, "boss": 1.0},
-        "amount": {"monster": [1, 1]}
-      },
-      {
-        "item": "e_chr_progress_box_magic_Diff_{difficulty:02d}",
-        "comment": "Blue present.",
-        "regions": ["e_chr"],
-        "chance": {"monster": 0.02, "elite": 0.12, "boss": 0.5},
-        "amount": {"monster": [1, 1]}
-      },
-      {
-        "item": "e_chr_progress_box_rare_Diff_{difficulty:02d}",
-        "comment": "Violet present.",
-        "regions": ["e_chr"],
-        "chance": {"monster": 0.006, "elite": 0.05, "boss": 0.25},
-        "amount": {"monster": [1, 1]}
-      },
-      {
-        "item": "e_chr_progress_box_epic_{difficulty:02d}",
-        "comment": "Golden present.",
-        "regions": ["e_chr"],
-        "chance": {"monster": 0.002, "elite": 0.015, "boss": 0.1},
-        "amount": {"monster": [1, 1]}
+        "chance": {
+          "monster": 0.35,
+          "elite": 1.0,
+          "boss": 1.0
+        },
+        "amount": {
+          "monster": [
+            1,
+            2
+          ],
+          "elite": [
+            2,
+            4
+          ],
+          "boss": [
+            5,
+            10
+          ]
+        },
+        "item_name": "Key für das Weihnachtslevel (normal variante); Zuckerrüben",
+        "item_category": "Key",
+        "known_template": true
       }
     ]
-  }
+  },
+  "target_release": "release225_13",
+  "source_release": "release261 data catalog",
+  "unmodeled_loot_lists": [
+    "EVENT_valentine_day",
+    "GLOBAL_event_SEWERS_key",
+    "GLOBAL_event_SEWERS_key_prefarming",
+    "e_anniversary_egg_opener",
+    "e_ide_02_generic_drop",
+    "e_par_01_chuesok_shiver_drop",
+    "e_qaizah_starter_generic_lootlist",
+    "e_rea_mon_gen_loot",
+    "e_sar_generic_loot",
+    "e_teleport_item_drop",
+    "e_time_01_general",
+    "e_tow_01_generic_loot",
+    "e_val_2013",
+    "event_hal_2012_lightessence",
+    "event_identify_drop_01_monsterloot",
+    "item_drop_bonus_event_generic_lootlist",
+    "lucky_star_01_gen_loot",
+    "mini_kill_worthy_opponents_loot",
+    "shooting_star_generic_drop"
+  ]
 }

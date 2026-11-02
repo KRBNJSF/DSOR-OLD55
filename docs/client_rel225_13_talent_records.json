@@ -1,0 +1,61 @@
+{
+  "sha256": "ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f",
+  "method": "PE exception-directory function boundaries and Capstone static disassembly",
+  "observation": "TalentSelection record transfers rank:u8 then resource:string; no field_04 or rank:u16",
+  "limitations": [
+    "Static analysis only; no successful native client replay in this pass."
+  ],
+  "functions": [
+    {
+      "address": "0x14096c900",
+      "instructions": [
+        "0x14096c900: mov qword ptr [rsp + 8], rbx",
+        "0x14096c905: push rdi",
+        "0x14096c906: sub rsp, 0x20",
+        "0x14096c90a: mov rbx, rdx",
+        "0x14096c90d: mov rdi, rcx",
+        "0x14096c910: lea rdx, [rsp + 0x40]",
+        "0x14096c915: call 0x140bba20c",
+        "0x14096c91a: test al, al",
+        "0x14096c91c: je 0x14096c939",
+        "0x14096c91e: lea rdx, [rbx + 8]",
+        "0x14096c922: mov rcx, rdi",
+        "0x14096c925: call 0x140bba140",
+        "0x14096c92a: test al, al",
+        "0x14096c92c: je 0x14096c939",
+        "0x14096c92e: movzx eax, byte ptr [rsp + 0x40]",
+        "0x14096c933: mov dword ptr [rbx], eax",
+        "0x14096c935: mov al, 1",
+        "0x14096c937: jmp 0x14096c93b",
+        "0x14096c939: xor al, al",
+        "0x14096c93b: mov rbx, qword ptr [rsp + 0x30]",
+        "0x14096c940: add rsp, 0x20",
+        "0x14096c944: pop rdi",
+        "0x14096c945: ret "
+      ]
+    },
+    {
+      "address": "0x14096c948",
+      "instructions": [
+        "0x14096c948: mov qword ptr [rsp + 0x10], rbx",
+        "0x14096c94d: push rdi",
+        "0x14096c94e: sub rsp, 0x20",
+        "0x14096c952: mov al, byte ptr [rdx]",
+        "0x14096c954: mov rdi, rcx",
+        "0x14096c957: mov rcx, qword ptr [rcx + 0x30]",
+        "0x14096c95b: mov rbx, rdx",
+        "0x14096c95e: mov byte ptr [rsp + 0x30], al",
+        "0x14096c962: lea rdx, [rsp + 0x30]",
+        "0x14096c967: mov r8d, 8",
+        "0x14096c96d: mov rax, qword ptr [rcx]",
+        "0x14096c970: call qword ptr [rax + 0xa8]",
+        "0x14096c976: lea rdx, [rbx + 8]",
+        "0x14096c97a: mov rcx, rdi",
+        "0x14096c97d: mov rbx, qword ptr [rsp + 0x38]",
+        "0x14096c982: add rsp, 0x20",
+        "0x14096c986: pop rdi",
+        "0x14096c987: jmp 0x140760c54"
+      ]
+    }
+  ]
+}

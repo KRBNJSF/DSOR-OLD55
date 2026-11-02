@@ -379,41 +379,78 @@ def test_kill_xp_and_daily_progress_saves_are_coalesced():
     assert "Daily challenge progress and rewards" in COALESCED_ACCOUNT_SAVE_REASONS
 
 
-def test_meta_notifications_use_their_own_ordering_channel():
-    from dso_server.runtime.transport import META_RELIABLE_CHANNEL, reliable_channel_for
+def test_result_families_use_independent_ordering_channels():
+    from dso_server.runtime.transport import (
+        META_RELIABLE_CHANNEL, TRANSACTION_RELIABLE_CHANNEL,
+        PROGRESSION_RELIABLE_CHANNEL, reliable_channel_for,
+    )
 
     assert META_RELIABLE_CHANNEL == 1
-    for label in ("daily-challenge-progress", "daily-challenges", "achievement-kill",
-                  "achievement-kill-achievement-kill-split-1/2"):
+    assert TRANSACTION_RELIABLE_CHANNEL == 2
+    assert PROGRESSION_RELIABLE_CHANNEL == 3
+    for label in ("monster-hit-player", "player-hit-batch",
+                  "player-owned-hit-batch", "player-lethal-status-hit",
+                  "player-hit-causer-status-effects", "pvp-player-hit",
+                  "player-status-heal", "player-status-resource", "player-skill-resource",
+                  "passive-resource-regeneration", "health-sphere-heal",
+                  "consumable-health-tick",
+                  "player-life-leech", "player-kill-heal",
+                  "player-death-dialog", "player-respawn-vitals",
+                  "player-revive"):
         assert reliable_channel_for(label) == 1, label
-    for label in ("achievement-reward", "daily-challenge-rewards", "monster-skill",
-                  "world-loot-spawn", "quest-progress", "reliable", ""):
+    for label in ("daily-challenge-progress", "daily-challenges", "achievement-kill",
+                  "achievement-kill-achievement-kill-split-1/2",
+                  "npc-info-response", "quest-progress", "quest-interaction",
+                  "quest-xp", "monster-kill-xp"):
+        assert reliable_channel_for(label) == 3, label
+    for label in ("world-loot-pickup-response", "world-loot-pickup-info",
+                  "vendor-item-transaction", "quest-turn-in-items",
+                  "event-progress", "event-example-reward",
+                  "wisdom-progression-update", "achievement-reward",
+                  "daily-challenge-rewards", "quest-loot", "quest-item",
+                  "leaderboard-reward", "food-recycled",
+                  "inventory-slots-swapped", "respawn-cost"):
+        assert reliable_channel_for(label) == 2, label
+    for label in ("monster-skill", "world-loot-spawn", "quest-accept",
+                  "quest-revealed-npc", "monster-death-discard",
+                  "reliable", ""):
         assert reliable_channel_for(label) == 0, label
 
 
-def test_a_lost_meta_message_does_not_hold_back_world_traffic():
+def test_a_lost_progression_message_does_not_hold_back_world_traffic():
     sender = Session(("127.0.0.1", 41101), _FakeSocket())
     receiver = Session(("127.0.0.1", 41102), _FakeSocket())
     sender.send_reliable_ordered(PAYLOAD, label="daily-challenge-progress")   # lost
     sender.send_reliable_ordered(PAYLOAD, label="achievement-kill")
     sender.send_reliable_ordered(PAYLOAD, label="monster-skill")
     frames = [RakNetServer._parse_frames(packet)[0] for packet, _ in sender.sock.sent]
-    assert [f["order_channel"] for f in frames] == [1, 1, 0]
+    assert [f["order_channel"] for f in frames] == [3, 3, 0]
     assert [f["order_idx"] for f in frames] == [0, 1, 0]
     assert sender.fb.order_idx == 1
-    # Channel 0 delivers at once; channel 1 waits for its own gap only.
+    # Channel 0 delivers at once; channel 3 waits for its own gap only.
     assert RakNetServer._queue_or_deliver_inbound_order_locked(receiver, frames[2])
     assert not RakNetServer._queue_or_deliver_inbound_order_locked(receiver, frames[1])
     assert len(RakNetServer._queue_or_deliver_inbound_order_locked(receiver, frames[0])) == 2
 
 
-def test_split_meta_messages_keep_one_channel():
+def test_a_lost_combat_result_does_not_hold_back_transactions_or_progress():
+    sender = Session(("127.0.0.1", 41101), _FakeSocket())
+    sender.send_reliable_ordered(PAYLOAD, label="monster-hit-player")  # lost
+    sender.send_reliable_ordered(PAYLOAD, label="npc-info-response")
+    sender.send_reliable_ordered(PAYLOAD, label="world-loot-pickup-response")
+    sender.send_reliable_ordered(PAYLOAD, label="quest-progress")
+    frames = [RakNetServer._parse_frames(packet)[0] for packet, _ in sender.sock.sent]
+    assert [frame["order_channel"] for frame in frames] == [1, 3, 2, 3]
+    assert [frame["order_idx"] for frame in frames] == [0, 0, 0, 1]
+
+
+def test_split_progression_messages_keep_one_channel():
     sender = Session(("127.0.0.1", 41103), _FakeSocket())
     big = b"\x85" + bytes(3000)
     sender.send_reliable_ordered_split(big, label_prefix="achievement-kill-achievement-kill")
     frames = [RakNetServer._parse_frames(packet)[0] for packet, _ in sender.sock.sent]
     assert len(frames) >= 3
-    assert {f["order_channel"] for f in frames} == {1}
+    assert {f["order_channel"] for f in frames} == {3}
     assert {f["order_idx"] for f in frames} == {0}
     assert sender.fb.order_idx == 0
 

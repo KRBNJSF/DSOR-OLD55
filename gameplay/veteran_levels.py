@@ -2,10 +2,11 @@
 
 The client's Veteran Rank tab (gui.window ``VeterantierButton1..3``) lists the
 requirements this module evaluates: "Your account is at least 4 / 5 / 7 years
-old" and "Have one / two / three level 100 character(s)".  The static rows
-carry them as ``MinAmount`` (years) and ``Amount`` (characters), the level is
-``_Globals.VeteranCharacterLevel`` (100), and ``Id`` (``Veteran1``..``3``) is
-the value ``VeteranLevelUnlock`` achievements list in their Param.
+old" and "Have one / two / three max-level character(s)". The R225 server
+caps the static ``_Globals.VeteranCharacterLevel`` at level 55, matching the
+highest level supported by this client. The static rows carry years as
+``MinAmount`` and character counts as ``Amount``; ``Id`` (``Veteran1``..``3``)
+is the value ``VeteranLevelUnlock`` achievements list in their Param.
 
 The 2026-07-20 official capture shows a Veteran2 account (NewPlayer +0x200
 ``"Veteran2"``) whose ``veteran_level_01``/``_02`` completions are stamped
@@ -23,6 +24,7 @@ import sqlite3
 from typing import Iterable
 
 from dso_server.runtime import resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,7 @@ def _load(path: str, mtime_ns: int, size: int) -> VeteranRules:
     if level is None or not level[0]:
         raise ValueError("_Globals.VeteranCharacterLevel is missing")
     return VeteranRules(
-        int(level[0]),
+        min(PLAYER_LEVEL_CAP, int(level[0])),
         tuple(
             VeteranLevel(str(row[0]), int(row[1]), int(row[2]), int(row[3]))
             for row in rows if str(row[0] or "").strip()

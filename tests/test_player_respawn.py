@@ -33,18 +33,18 @@ from dso_server.tests.test_pvp_matchmaking import _session
 
 class RespawnProtocolTests(unittest.TestCase):
     def test_captured_nearest_exit_request(self):
-        request = decode_respawn(bytes.fromhex("8b620080"), 26)
+        request = decode_respawn(bytes.fromhex("8b610080"), 26)
         self.assertTrue(request.nearest_exit)
         self.assertFalse(request.same_spot)
 
     def test_town_and_same_spot_are_independent_flags(self):
-        self.assertEqual(decode_respawn(bytes.fromhex("8b620000")), RespawnRequest())
-        self.assertTrue(decode_respawn(bytes.fromhex("8b620040")).same_spot)
+        self.assertEqual(decode_respawn(bytes.fromhex("8b610000")), RespawnRequest())
+        self.assertTrue(decode_respawn(bytes.fromhex("8b610040")).same_spot)
 
     def test_malformed_or_ambiguous_requests_are_rejected(self):
-        for payload, bits in [("8b6200c0", 26), ("8b620081", 26),
-                              ("8b6200", 24), ("8b62008000", 34),
-                              ("8b630080", 26), ("8b620080", 25)]:
+        for payload, bits in [("8b6100c0", 26), ("8b610081", 26),
+                              ("8b6100", 24), ("8b61008000", 34),
+                              ("8b620080", 26), ("8b610080", 25)]:
             with self.subTest(payload=payload, bits=bits), self.assertRaises(ValueError):
                 decode_respawn(bytes.fromhex(payload), bits)
 
@@ -93,9 +93,9 @@ class RespawnProtocolTests(unittest.TestCase):
 
     def test_captured_revive_and_dialog_bytes(self):
         self.assertEqual(encode_revive(actor_id=65930),
-                         (bytes.fromhex("856d00000000008a010100ff"), 96))
+                         (bytes.fromhex("856c00000000008a010100ff"), 96))
         self.assertEqual(encode_death_dialog(),
-                         (bytes.fromhex("85810000000000ff"), 64))
+                         (bytes.fromhex("85800000000000ff"), 64))
 
 
 class RespawnServiceTests(unittest.TestCase):

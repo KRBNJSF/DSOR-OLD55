@@ -2036,6 +2036,17 @@ class QuestService:
         commands = tuple(commands)
         if not commands:
             return
+        # ServerCommand wrappers for quest state are scoped to the player's
+        # registered world actor on R225. Actor 1 is a client-local sentinel;
+        # the R225 client rejects it for QuestMonsterLocationInfo and will not
+        # attach quest progress to the active map session.
+        player_actor_id = CharacterService._session_remote_actor_id(self, s)
+        commands = tuple(
+            replace(command, actor_id=player_actor_id)
+            if int(getattr(command, "actor_id", 0)) == LOCAL_PLAYER_ACTOR_ID
+            else command
+            for command in commands
+        )
         packet, packet_bits = encode_server_command_batch(
             commands, include_terminator=True,
         )
@@ -3081,6 +3092,7 @@ class QuestService:
     def _quest_publish_result(self, s, quest, result, kind, value):
         """Publish already-committed task progress and its map signals."""
         commands = []
+        npc_info_commands = []
         for change in result.changes:
             commands.append(ServerCommand(
                 QUEST_UPDATE_COMMAND,
@@ -3093,14 +3105,14 @@ class QuestService:
         if result.quest_finished or any(c.finished for c in result.changes):
             # Retail (16:04:33.381): the NPCInfo refresh follows the task
             # record, and again after the state record.
-            commands.extend(self._quest_npc_info_commands(s))
+            npc_info_commands.extend(self._quest_npc_info_commands(s))
         if result.quest_finished:
             commands.append(ServerCommand(
                 QUEST_UPDATE_COMMAND,
                 QuestUpdate.quest_state(quest.quest_id, QUEST_STATE_FINISHED, NO_TIMESTAMP),
                 LOCAL_PLAYER_ACTOR_ID,
             ))
-            commands.extend(self._quest_npc_info_commands(s))
+            npc_info_commands.extend(self._quest_npc_info_commands(s))
         if result.quest_finished or any(c.finished for c in result.changes):
             # Quest targets can unlock a client-side map EventSet while the
             # player is already on the map. Refresh its event flags before
@@ -3114,6 +3126,9 @@ class QuestService:
             )
             + (" -> finished" if result.quest_finished else "")
         )
+        # QuestUpdate records are self-contained. Keep NPCInfo on channel 0
+        # because a completed task may reveal and create an NPC in the same
+        # response path; cross-channel delivery could send its info first.
         self._send_quest_commands(s, commands, label="quest-progress")
         self._quest_ensure_cult_shaman(s)
         self._quest_ensure_ice_guardian(s)
@@ -3142,6 +3157,10 @@ class QuestService:
         )
         if callable(ensure_artaya_demons) and runtime is not None:
             ensure_artaya_demons(s, runtime)
+        if npc_info_commands:
+            self._send_quest_commands(
+                s, npc_info_commands, label="quest-npc-info",
+            )
         if result.quest_finished and quest.key in {
             "g0004-enterminibossroom-01-n-row",
             "g0004-enterminibossroom-01-n",

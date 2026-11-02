@@ -59,13 +59,9 @@ def npc_actor_id_for_row(row_id: int) -> int:
     return actor_id
 
 
-# The wire profession code is the index of this list.  Client release261
-# keeps the names as one contiguous .rdata pool at 0x140ebe4cf..0x140ebe640,
-# and UI::NpcWidget switches on the index (`cmp r15d, 0x11` -> "openBank" at
-# 0x1404ad9ec).  A profession that is not listed here is announced as 0xFF,
-# which builds no widget button at all, so the vendor looks inert.  Note that
-# the compare chain at 0x14017eb50 numbers these same names differently;
-# those values are internal and never go on the wire.
+# The wire profession code is the index of this list. R225's NPCInfo decoder
+# accepts only 0..24; later profession additions and the newer-client 0xFF
+# sentinel make the entire NPCInfoCommand fail to decode in this client.
 NPC_PROFESSIONS = (
     "alchemist",
     "jewelry",
@@ -80,7 +76,9 @@ NPC_PROFESSIONS = (
     "warrior_skilltrainer",
     "ranger_skilltrainer",
     "dwarf_skilltrainer",
-    "niwalk_skilltrainer",
+    # R225 has no niwalk category slot. Keeping this later-client entry here
+    # shifts every category after dwarf_skilltrainer by one: crafting then
+    # decodes as banker, which adds the bank option to Petyax.
     "arena_merchant",
     "equip",
     "crafting",
@@ -96,8 +94,11 @@ NPC_PROFESSIONS = (
     "rank_of_planar_fissure",
     "map_access_planar_fissure",
 )
+R225_NPC_CATEGORY_COUNT = 25
+R225_GENERIC_NPC_CATEGORY = 0
 NPC_CATEGORY_BY_PROFESSION = {
-    name: index for index, name in enumerate(NPC_PROFESSIONS)
+    name: index
+    for index, name in enumerate(NPC_PROFESSIONS[:R225_NPC_CATEGORY_COUNT])
 }
 LOCAL_PROP_ID_BASE = 0x10000
 KINGSCITY_MAP_ID = "a0200_kingscity"
@@ -112,6 +113,7 @@ BASELINE_MAP_EVENT_FLAGS = {
     KINGSCITY_MAP_ID: frozenset({
         "a0200_unlock_fairground",
         "a0200_crafting_npc_exchange",
+        "a0200_crafting_workbench_exchange_newmoon",
         "a0200_unlock_thabo",
         "a0200_unlock_zumpe",
         "a0200_unlock_fairground_npc",
@@ -347,11 +349,14 @@ def _active_client_instance_guids(
     client_path: str,
     client_mtime_ns: int,
 ) -> tuple[tuple[int, bytes], ...]:
-    """Map instance row IDs to active-client GUIDs when authored data agrees.
+    """Map server instance row IDs to active-client GUIDs by authored identity.
 
-    Client builds regenerate instance GUIDs. Use a client GUID only when the
-    same row still has the same authored identity, template, transform and
-    event set on both sides; otherwise retain the server's authored record.
+    Client builds regenerate instance GUIDs and can insert rows, shifting
+    later row IDs. Match the unique authored identity/template/transform
+    instead of requiring equal row numbers. EventSetRow is intentionally
+    excluded by callers: it is a build-local numeric reference and shifts
+    when either map adds event sets. Event visibility continues to use the
+    server map's event-set data.
     """
 
     del server_mtime_ns, client_mtime_ns  # They participate in the cache key.
@@ -364,27 +369,29 @@ def _active_client_instance_guids(
     try:
         client = _open_read_only(Path(client_path))
         quoted_identity = ", ".join(f'"{column}"' for column in identity_columns)
-        server_rows = {
-            int(row[0]): row[1:]
-            for row in server.execute(
-                f'SELECT rowid, {quoted_identity} FROM "{table_name}"'
+        server_rows: dict[tuple, list[int]] = {}
+        for row in server.execute(
+            f'SELECT rowid, {quoted_identity} FROM "{table_name}"'
+        ):
+            server_rows.setdefault(tuple(row[1:]), []).append(int(row[0]))
+        client_rows: dict[tuple, list[tuple[int, bytes]]] = {}
+        for row in client.execute(
+            f'SELECT rowid, "Guid", {quoted_identity} '
+            f'FROM "{table_name}"'
+        ):
+            guid, *identity = row[1:]
+            client_rows.setdefault(tuple(identity), []).append(
+                (int(row[0]), bytes(guid) if guid else b"")
             )
-        }
-        client_rows = {
-            int(row[0]): row[1:]
-            for row in client.execute(
-                f'SELECT rowid, "Guid", {quoted_identity} '
-                f'FROM "{table_name}"'
-            )
-        }
         result = []
-        for row_id, authored in server_rows.items():
-            runtime = client_rows.get(row_id)
-            if runtime is None:
+        for authored, server_ids in server_rows.items():
+            runtime_rows = client_rows.get(authored, ())
+            if len(server_ids) != 1 or len(runtime_rows) != 1:
                 continue
-            guid, *runtime_identity = runtime
-            if tuple(authored) == tuple(runtime_identity) and len(guid or b"") == 16:
-                result.append((row_id, bytes(guid)))
+            row_id = server_ids[0]
+            guid = runtime_rows[0][1]
+            if len(guid) == 16:
+                result.append((row_id, guid))
         return tuple(result)
     except sqlite3.Error:
         return ()
@@ -654,7 +661,7 @@ def load_local_npc_definitions(
             static_database_path,
             str(map_id),
             "_Instance_NPC",
-            ("_ID", "Id", "Transform", "EventSetRow"),
+            ("_ID", "Id", "Transform"),
         )
         if client_guid_overrides and os.getenv("DSO_NPC_TRACE") == "1":
             print(
@@ -747,7 +754,7 @@ def load_local_npc_definitions(
                 + ", ".join(
                     f"row{d.row_id}/actor{d.actor_id}/{d.instance_id}"
                     f"[{d.profession or '-'}="
-                    f"{NPC_CATEGORY_BY_PROFESSION.get(d.profession.casefold(), 0xFF):#04x}]"
+                    f"{NPC_CATEGORY_BY_PROFESSION.get(d.profession.casefold(), R225_GENERIC_NPC_CATEGORY):#04x}]"
                     for d in definitions
                 )
             )
@@ -840,7 +847,9 @@ def local_npc_info(
 
     profession = definition.profession.casefold()
     is_banker = profession == "banker"
-    category = NPC_CATEGORY_BY_PROFESSION.get(profession, 0xFF)
+    category = NPC_CATEGORY_BY_PROFESSION.get(
+        profession, R225_GENERIC_NPC_CATEGORY
+    )
     return NPCInfo(
         # NPCInfo's first string is the map row's ShopId. Profession travels
         # separately in category; substituting it here makes the client look
@@ -879,7 +888,7 @@ def load_local_crafting_props(
         str(map_id),
         "_Instance_StateObject",
         (
-            "_ID", "Id", "Transform", "EventSetRow", "InteractOperation",
+            "_ID", "Id", "Transform", "InteractOperation",
             "OperationId", "State",
         ),
     )
@@ -888,7 +897,7 @@ def load_local_crafting_props(
         entries = []
         rows = database.execute(
             """
-            SELECT rowid, Guid, _ID, Transform
+            SELECT rowid, Guid, Id, Transform
             FROM _Instance_StateObject
             WHERE State='active'
               AND InteractOperation<>''
@@ -951,7 +960,7 @@ def load_local_destroyable_props(
         static_database_path,
         str(map_id),
         "_Instance_DestroyableProp",
-        ("_ID", "Id", "Transform", "EventSetRow", "HitPoints", "State"),
+        ("_ID", "Id", "Transform", "HitPoints", "State"),
     )
     database = _open_read_only(path)
     try:
@@ -1067,7 +1076,7 @@ def load_local_map_exits(
         "_Instance_InteractExit",
         (
             "_ID", "Id", "Name", "ExitURL", "EntryName", "Transform",
-            "PickingRange", "State", "EventSetRow",
+            "PickingRange", "State",
         ),
     )
     database = _open_read_only(path)
@@ -1741,7 +1750,12 @@ def load_local_map_initialization(
             static_database_path,
             map_id,
             active_event_flags=active_event_flags,
-            include_inactive_event_sets=include_inactive_event_sets,
+            # ``include_inactive_event_sets`` is used here only to register
+            # event-gated NPC actor IDs before EventUpdate. Inactive exits do
+            # not have a scene entity yet; advertising them makes the client
+            # repeatedly query a missing object from UpdateExitState and can
+            # leave map portals unusable until the next map initialization.
+            include_inactive_event_sets=False,
         )
         exit_definitions = filter_parallel_world_exits_for_access(
             static_database_path,

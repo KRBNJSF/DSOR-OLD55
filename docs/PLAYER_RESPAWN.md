@@ -80,17 +80,21 @@ and restores participants for the next round, including an explicit Revive.
 
 Capture: `logs/capture_20260909_000000_sample_06.log`.
 
-- `00:33:42.497`: `85810000000000ff`, 64 bits. ShowDeathDialog has no body;
-  its generated actor wrapper is zero.
-- `00:33:44.207`: `8b620080`, 26 bits. Respawn writes **two booleans**,
+- `00:33:42.497`: the captured newer-client packet is
+  `85810000000000ff`, 64 bits. R225 uses command id `0x80`, so its equivalent
+  is `85800000000000ff`. ShowDeathDialog has no body; its generated actor
+  wrapper is zero.
+- `00:33:44.207`: the captured newer-client packet is `8b620080`, 26 bits.
+  R225 uses command id `0x61`, so its equivalent is `8b610080`. Respawn writes **two booleans**,
   not a numeric option. The serializer at `0x1409452f8` writes members
   `+0x20` and `+0x21`. The UI handlers at `0x1403dbd97`, `0x1403dbe80`,
   and `0x1403dbf56` select same spot, nearest exit, and town respectively.
 - `00:33:44.263`: the 22,256-bit response begins with ForceTransform and
   reconciles status effects. ActorStatsUpdate is followed by Revive with
   duration zero and actor 65,930, then 50-tick and 375-tick effects, then
-  another ActorStatsUpdate. The embedded Revive command is
-  `6d00000000008a010100`; framed alone it is 96 bits including `0x85`/`0xff`.
+  another ActorStatsUpdate. The captured newer-client Revive command is
+  `6d00000000008a010100`; R225 uses `0x6c` instead of `0x6d`. Framed alone,
+  either form is 96 bits including `0x85`/`0xff`.
 - Revive's serializer at `0x14094541c` writes one `uint32` duration.
   The reversed handler removes the actor's Death state and dismisses the UI.
 

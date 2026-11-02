@@ -412,7 +412,10 @@ def _publish_program_changes(s, publication, *, generation):
         if kind == "status":
             packet = encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID)
         elif kind == "health":
-            packet = encode_actor_stats_update_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID)
+            packet = encode_actor_stats_update_batch(
+                value,
+                actor_id=LOCAL_PLAYER_ACTOR_ID,
+            )
         else:
             if s.gameplay_presence_callback is not None:
                 actor_id = s.gameplay_remote_actor_id or CharacterService._remote_actor_id(s.gameplay_character.character_id)

@@ -25,15 +25,25 @@ R225_MAX_BANK_STORAGE_SLOTS = 135
 BOOTSTRAP_ITEM_ID = 0x00F00001
 BOOTSTRAP_ITEM_TEMPLATE = "all_base_trinket_rune_01"
 BOOTSTRAP_EQUIPMENT_SLOT = 14
-# The client's essence pair.  Slot 35 holds the active essence: its damage
-# factor and ammunition type apply to every cast.  Slot 36 parks the essence
-# the player switches to; it must stay equipped but must not act.  An earlier
-# server build incorrectly used slot 34 for the parked essence, so saved
-# allocations there are migrated by ``repair_ammunition_slot_allocations``.
+# Later-client essence allocation ids. R225 uses its legacy EquipmentSlotId
+# pair (13/14), selected by ``ammunition_equipment_slots`` below.
 ACTIVE_AMMUNITION_SLOT = 35
 SECONDARY_AMMUNITION_SLOT = 36
 LEGACY_SECONDARY_AMMUNITION_SLOT = 34
 AMMUNITION_SLOTS = (ACTIVE_AMMUNITION_SLOT, SECONDARY_AMMUNITION_SLOT)
+
+
+def ammunition_equipment_slots() -> tuple[int, int]:
+    """Return the ammo equipment pair used by the active client protocol."""
+
+    # R225 serializes AmmoSlot allocations with EquipmentSlotId 13/14. 35/36
+    # belong to the later allocation table and make release225_13 assert while
+    # rebuilding InventoryInfo after an equip or map transition.
+    return (13, 14) if is_release225() else AMMUNITION_SLOTS
+
+
+def active_ammunition_equipment_slot() -> int:
+    return ammunition_equipment_slots()[0]
 BOOTSTRAP_SECOND_RUNE_ID = 0x00F00002
 BOOTSTRAP_CONSUMABLE_ID = 0x00F00003
 BOOTSTRAP_CONSUMABLE_TEMPLATE = "potion_combined_health_rarity_05"
@@ -182,11 +192,33 @@ class ItemInfo:
     upgrade_base_level: int = 0
 
 
+def item_info_wire_levels(item: ItemInfo) -> tuple[int, int]:
+    """Return the R225 ``upgrade delta, base level`` pair for an item.
+
+    The server keeps ``item_level`` as the absolute/effective level. For
+    server-upgraded items the client wire format keeps the original required
+    level in ``item_level`` and carries only gained levels in ``field_04``;
+    the client adds them to get the effective item level.
+    """
+
+    base_level = int(getattr(item, "upgrade_base_level", 0))
+    if is_release225() and base_level > 0:
+        return max(0, int(item.item_level) - base_level), base_level
+    return int(item.field_04), int(item.item_level)
+
+
 def encode_item_info(writer: BitWriter, item: ItemInfo) -> None:
     """Write one ``Game::ItemInfo`` in the exact generated field order."""
 
+    # In R225 an upgraded item's wire level is split into the number of levels
+    # added (+0x04) and its original requirement level (+0x0c). The client
+    # combines them for the displayed/effective item level. Keep the
+    # server model's item_level absolute so pricing, stats, and persistence
+    # continue to use the effective level.
+    wire_field_04, wire_item_level = item_info_wire_levels(item)
+
     writer.write_uint32_le(item.item_id)
-    writer.write_uint32_le(item.field_04)
+    writer.write_uint32_le(wire_field_04)
     writer.write_uint32_le(item.amount)
     writer.write_uint8(item.field_08)
     writer.write_uint8(item.socket_count)
@@ -196,7 +228,7 @@ def encode_item_info(writer: BitWriter, item: ItemInfo) -> None:
     writer.write_uint32_le(item.field_20)
     writer.write_uint32_le(item.field_1c)
     writer.write_string(item.field_28)
-    writer.write_uint32_le(item.item_level)
+    writer.write_uint32_le(wire_item_level)
     writer.write_uint32_le(item.field_30)
     writer.write_uint32_le(item.field_34)
     writer.write_bool(item.field_3c)
@@ -317,6 +349,14 @@ def decode_item_info(reader: BitReader) -> ItemInfo:
         socketed_runes = []
     created_at = tuple(reader.read_uint32_le() for _ in range(6))
 
+    # Rebuild the server's absolute item level from the R225 upgrade-delta
+    # plus base-level representation described in encode_item_info().
+    upgrade_base_level = 0
+    if is_release225() and field_04 > 0:
+        upgrade_base_level = item_level
+        item_level += field_04
+        field_04 = 0
+
     return ItemInfo(
         item_id=item_id,
         field_04=field_04,
@@ -345,6 +385,7 @@ def decode_item_info(reader: BitReader) -> ItemInfo:
         socketed_templates=socketed_templates,
         socketed_runes=socketed_runes,
         created_at=created_at,
+        upgrade_base_level=upgrade_base_level,
     )
 
 
@@ -386,11 +427,12 @@ class InventoryInfo:
 def clone_item_info(item: ItemInfo) -> ItemInfo:
     """Return an independent ``ItemInfo`` without generic deepcopy traversal.
 
-    ``ItemInfo`` has exactly two mutable members -- ``enchantments`` and
-    ``socketed_templates`` -- and both hold immutable elements
+    ``ItemInfo`` has exactly three mutable members -- ``enchantments``,
+    ``socketed_templates``, and ``socketed_runes`` -- and they hold immutable
+    elements
     (``ItemEnchantmentInfo`` is a frozen dataclass; the templates are strings).
     Every other field is a scalar, a string, or an immutable tuple, so a shallow
-    copy plus two list rebuilds is observationally identical to
+    copy plus three list rebuilds is observationally identical to
     ``copy.deepcopy`` while doing none of its memo/reduce work.
     """
 
@@ -594,10 +636,10 @@ def repair_r225_two_hand_weapon_allocations(
             displaced.append((other_id, storage_name, storage_slot))
         if occupants and not displaced:
             continue
-        candidate.equipment_slots[item_id] = (5,)
+        candidate.equipment_slots[item_id] = (5, 6)
         working = candidate
         if (
-            tuple(inventory.equipment_slots.get(item_id, ())) != (5,)
+            tuple(inventory.equipment_slots.get(item_id, ())) != (5, 6)
             or displaced
         ):
             repaired.append(item_id)
@@ -961,9 +1003,10 @@ def active_equipment_slots(inventory) -> dict[int, tuple[int, ...]]:
         inventory, "equipment_slots", {}
     ).items():
         slots = tuple(int(slot) for slot in raw_slots)
-        if any(
-            slot in (SECONDARY_AMMUNITION_SLOT, LEGACY_SECONDARY_AMMUNITION_SLOT)
-            for slot in slots
+        secondary_slot = ammunition_equipment_slots()[1]
+        if secondary_slot in slots or (
+            not is_release225()
+            and LEGACY_SECONDARY_AMMUNITION_SLOT in slots
         ):
             continue
         result[int(raw_item_id)] = slots
@@ -973,32 +1016,32 @@ def active_equipment_slots(inventory) -> dict[int, tuple[int, ...]]:
 def repair_ammunition_slot_allocations(
     info: InventoryInfo,
 ) -> tuple[InventoryInfo, tuple[int, ...]]:
-    """Move essences saved in the retired slot 34 into the essence pair.
+    """Migrate saved essence allocations to this client's equipment ids."""
 
-    Returns the (possibly unchanged) inventory and the relocated item ids.  A
-    legacy item takes the secondary slot 36 when it is free, otherwise the
-    first free ordinary storage slot; if storage is full it is left alone
-    rather than blocking the map entry.
-    """
-
-    legacy_ids = sorted(
-        int(item_id)
-        for item_id, slots in info.equipment_slots.items()
-        if LEGACY_SECONDARY_AMMUNITION_SLOT in tuple(int(s) for s in slots)
-    )
-    if not legacy_ids:
+    active_slot, secondary_slot = ammunition_equipment_slots()
+    legacy_by_id: dict[int, int] = {}
+    for item_id, raw_slots in info.equipment_slots.items():
+        slots = tuple(int(slot) for slot in raw_slots)
+        if is_release225():
+            if ACTIVE_AMMUNITION_SLOT in slots:
+                legacy_by_id[int(item_id)] = active_slot
+            elif SECONDARY_AMMUNITION_SLOT in slots or LEGACY_SECONDARY_AMMUNITION_SLOT in slots:
+                legacy_by_id[int(item_id)] = secondary_slot
+        elif LEGACY_SECONDARY_AMMUNITION_SLOT in slots:
+            legacy_by_id[int(item_id)] = secondary_slot
+    if not legacy_by_id:
         return info, ()
     inventory = copy.deepcopy(info)
     moved: list[int] = []
-    for item_id in legacy_ids:
+    for item_id, target_slot in sorted(legacy_by_id.items()):
         occupied = {
             int(slot)
             for other_id, slots in inventory.equipment_slots.items()
             if int(other_id) != item_id
             for slot in slots
         }
-        if SECONDARY_AMMUNITION_SLOT not in occupied:
-            inventory.equipment_slots[item_id] = (SECONDARY_AMMUNITION_SLOT,)
+        if target_slot not in occupied:
+            inventory.equipment_slots[item_id] = (target_slot,)
             moved.append(item_id)
             continue
         used = set(inventory.storage_58.values())

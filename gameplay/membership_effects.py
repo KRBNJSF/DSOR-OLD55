@@ -1,4 +1,5 @@
 """Membership status effects shown in the player's buff bar."""
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from datetime import datetime, timezone
 import math
@@ -78,7 +79,7 @@ def membership_status_effect(
         field_08=start_tick,
         field_18=0,
         field_10=duration_ticks,
-        field_1c=100,
+        field_1c=PLAYER_LEVEL_CAP,
         field_20=int(actor_id),
         field_25=False,
         field_26=False,

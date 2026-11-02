@@ -8,6 +8,7 @@ from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.local_map_state import (
     LocalNPCDefinition,
+    active_local_map_event_flags,
     load_local_event_set_flags,
     load_local_npc_definitions,
     local_npc_actor_id,
@@ -23,6 +24,8 @@ from dso_server.protocol.glyph_removal_protocol import (
     decode_glyph_removal_request,
 )
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
+from dso_server.protocol.player_init_protocol import SKILL_BOOK_INFO_COMMAND
+from dso_server.protocol.skill_book_protocol import skill_book_snapshot
 from dso_server.gameplay.crafting_outputs import resolve_crafting_outputs
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
@@ -31,6 +34,15 @@ from dso_server.services.recipe_progression import validate_crafting_recipe_acce
 
 
 class InventoryInteractionService:
+    @staticmethod
+    def _inventory_actor_id(s: Session) -> int:
+        actor_id = int(getattr(s, "gameplay_remote_actor_id", 0) or 0)
+        if actor_id:
+            return actor_id
+        character = getattr(s, "gameplay_character", None)
+        if character is not None:
+            return int(CharacterService._remote_actor_id(character.character_id))
+        return LOCAL_PLAYER_ACTOR_ID
     def _handle_glyph_removal(self, s: Session, payload: bytes) -> None:
         request = decode_glyph_removal_request(payload)
         CharacterService._accept_gameplay_state_command(
@@ -84,24 +96,25 @@ class InventoryInteractionService:
                     delta=int(currency.glyph_of_power) + total_refund,
                     notify=True,
                 )
+                actor_id = self._inventory_actor_id(s)
                 commands = [ServerCommand(
                     INVENTORY_INFO_COMMAND, mutation.delta,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 )]
                 commands.extend(
                     ServerCommand(
-                        ITEM_INFO_COMMAND, item, LOCAL_PLAYER_ACTOR_ID
+                        ITEM_INFO_COMMAND, item, actor_id
                     )
                     for item in changed_items
                 )
                 commands.extend((
                     ServerCommand(
                         CURRENCY_CHANGED_COMMAND, updated_currency,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         INVENTORY_INFO_COMMAND, mutation.final,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                 ))
                 packet, packet_bits = encode_server_command_batch(
@@ -167,22 +180,23 @@ class InventoryInteractionService:
                 )
             mutation = builder.finish()
             updated_currency = credit_fixed_currency(currency, glyph=glyphs)
+            actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         mutation.delta,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         CURRENCY_CHANGED_COMMAND,
                         updated_currency,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         mutation.final,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                 ),
                 include_terminator=True,
@@ -289,6 +303,8 @@ class InventoryInteractionService:
             else slot
             for index, slot in enumerate(slots)
         )
+        quick_slots_echo_correction = None
+        quickbar_info_echo_refresh = None
         with s.flow_lock:
             current = s.gameplay_quick_slots
             bars = (
@@ -296,6 +312,50 @@ class InventoryInteractionService:
                 if isinstance(current, QuickSlotsInfo)
                 else []
             )
+            # Map bootstrap can make the client emit an empty full-bar echo
+            # while its BottomBar is rebuilding. Preserve assignments from
+            # the source map for each bar's first post-init command; after
+            # that one echo, explicit user edits (including clears) apply
+            # normally.
+            pending_echo_bars = set(getattr(
+                s, "gameplay_quick_slots_init_echo_pending_bars", ()
+            ))
+            if bar_index in pending_echo_bars:
+                pending_echo_bars.discard(bar_index)
+                s.gameplay_quick_slots_init_echo_pending_bars = (
+                    pending_echo_bars
+                )
+                if bar_index < len(bars):
+                    saved_bar = bars[bar_index]
+                    merged_slots = list(new_slots)
+                    restored = []
+                    for index, saved_slot in enumerate(saved_bar):
+                        if (
+                            index < len(merged_slots)
+                            and merged_slots[index].kind == 0xFFFFFFFF
+                            and saved_slot.kind != 0xFFFFFFFF
+                        ):
+                            merged_slots[index] = saved_slot
+                            restored.append(index)
+                    if restored:
+                        new_slots = tuple(merged_slots)
+                        print(
+                            f"[{GAMEPLAY_SERVICE_NAME}] preserved saved "
+                            f"quickbar echo for bar {bar_index}; "
+                            f"restored slots {restored}"
+                        )
+                        if not bool(getattr(
+                            s,
+                            "gameplay_quick_slots_init_echo_correction_sent",
+                            False,
+                        )):
+                            s.gameplay_quick_slots_init_echo_correction_sent = True
+                            quick_slots_echo_correction = copy.deepcopy(
+                                s.gameplay_quick_slots
+                            )
+                            quickbar_info_echo_refresh = copy.deepcopy(
+                                s.gameplay_quickbar_info
+                            )
             # The client emits an initial empty slot snapshot while rebuilding
             # the BottomBar after a map handoff. Preserve the authoritative
             # MountSlot entry during that short echo window; subsequent user
@@ -321,8 +381,12 @@ class InventoryInteractionService:
                     mutable_slots[10] = saved_mount
                     new_slots = tuple(mutable_slots)
             slot_count = len(new_slots)
+            # In R225, combat skill slots occupy indices 0..9 (LMB, RMB, Tab, 1..7).
+            # Common/shared bottombar slots start at index 10 (mount) or 11 (consumables).
+            # In modern builds (R261+), skill slots were 0..7 and common slots started at 8.
+            common_slot_start = 10 if is_release225() else 8
             empty_bar = tuple(
-                new_slots[i] if i >= 8 else QuickSlotInfo(0xFFFFFFFF, None)
+                new_slots[i] if i >= common_slot_start else QuickSlotInfo(0xFFFFFFFF, None)
                 for i in range(slot_count)
             )
             while len(bars) <= bar_index:
@@ -336,11 +400,53 @@ class InventoryInteractionService:
                     bar_l = list(bars[idx])
                     while len(bar_l) < slot_count:
                         bar_l.append(QuickSlotInfo(0xFFFFFFFF, None))
-                    for slot_idx in range(8, min(slot_count, len(bar_l))):
+                    for slot_idx in range(common_slot_start, min(slot_count, len(bar_l))):
                         bar_l[slot_idx] = new_slots[slot_idx]
                     bars[idx] = tuple(bar_l)
                 s.gameplay_quick_slots = QuickSlotsInfo(tuple(bars))
             s.gameplay_client_command_state[0x0051] = decoded
+            if (
+                changed
+                and quick_slots_echo_correction is not None
+                and isinstance(s.gameplay_quick_slots, QuickSlotsInfo)
+            ):
+                quick_slots_echo_correction = copy.deepcopy(
+                    s.gameplay_quick_slots
+                )
+        if quick_slots_echo_correction is not None:
+            character = s.gameplay_character
+            if character is not None:
+                skill_book = skill_book_snapshot(
+                    self.static_database_path,
+                    character.class_id,
+                    character.level,
+                    quick_slots=quick_slots_echo_correction,
+                )
+                CharacterService._send_stickerbook_commands(
+                    s,
+                    (
+                        ServerCommand(
+                            SKILL_BOOK_INFO_COMMAND,
+                            skill_book,
+                            self._inventory_actor_id(s),
+                        ),
+                        ServerCommand(
+                            QUICK_SLOTS_INFO_COMMAND,
+                            quick_slots_echo_correction,
+                            self._inventory_actor_id(s),
+                        ),
+                        ServerCommand(
+                            QUICKBAR_INFO_COMMAND,
+                            quickbar_info_echo_refresh,
+                            self._inventory_actor_id(s),
+                        ),
+                    ),
+                    label="restore-r225-skillbar-on-first-echo",
+                )
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] restored R225 skillbar on "
+                    f"first empty QuickSlots echo for {character.name}"
+                )
         if not changed:
             # The client repeats its complete ten-bar snapshot during login
             # and can repeat it while reliable traffic is recovering. An
@@ -376,12 +482,13 @@ class InventoryInteractionService:
             props = load_local_crafting_props(
                 self.static_database_path, gameplay_map
             )
+        actor_id = self._inventory_actor_id(s)
         packet, packet_bits = encode_server_command_batch(
             (
                 ServerCommand(
                     PROP_INFO_COMMAND,
                     props,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    actor_id,
                 ),
             ),
             include_terminator=True,
@@ -396,6 +503,20 @@ class InventoryInteractionService:
             f"[{GAMEPLAY_SERVICE_NAME}] handled PropRequest for "
             f"{gameplay_map!r}: sent {len(props.entries)} typed prop(s)"
         )
+        ui_timer = getattr(s, "gameplay_player_ui_refresh_timer", None)
+        if ui_timer is not None:
+            with s.flow_lock:
+                timer = getattr(s, "gameplay_player_ui_refresh_timer", None)
+                s.gameplay_player_ui_refresh_timer = None
+            if timer is not None:
+                timer.cancel()
+                with s.flow_lock:
+                    inv = getattr(s, "gameplay_inventory", None)
+                if inv is not None:
+                    CharacterService._restore_initial_player_ui_after_load(
+                        self, s, actor_id, str(gameplay_map),
+                        equipment_allocation_snapshot(inv),
+                    )
 
     def _active_npc_definitions(self, s: Session) -> tuple[LocalNPCDefinition, ...]:
         """Use the map instance's event sets for both dialogs and quest refreshes.
@@ -472,11 +593,12 @@ class InventoryInteractionService:
             )
         except Exception:
             pass
-        active = (
+        active = active_local_map_event_flags(
+            gameplay_map,
             frozenset(running)
             | frozenset(scheduled)
             | frozenset(reveal)
-            | access_group_flag
+            | access_group_flag,
         )
         definitions = load_local_npc_definitions(
             self.static_database_path, gameplay_map,
@@ -798,10 +920,11 @@ class InventoryInteractionService:
             full_inventory_refresh.changed_item_ids = []
             full_inventory_refresh.field_158 = {}
             full_inventory_refresh.field_1e0 = False
+            actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch(
                 (
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
-                    ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, LOCAL_PLAYER_ACTOR_ID),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, actor_id),
+                    ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, actor_id),
                     ServerCommand(
                         CRAFTING_RESULT_COMMAND,
                         CraftingResult(
@@ -816,7 +939,7 @@ class InventoryInteractionService:
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         full_inventory_refresh,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                 ),
                 include_terminator=True,
@@ -1017,17 +1140,18 @@ class InventoryInteractionService:
                 raise ValueError(
                     "crafting mutation did not publish its result item"
                 )
+            actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
                         mutation.delta,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         CURRENCY_CHANGED_COMMAND,
                         updated_currency,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        actor_id,
                     ),
                     ServerCommand(
                         CRAFTING_RESULT_COMMAND,

@@ -1,8 +1,10 @@
 """Database-owned map-access selection and monster difficulty state.
 
-Travel requests name a ``_Template_MapAccessGroup`` row.  Rows such as
-``a0203_kingscrypt02_03`` are not physical map assets; they select difficulty
-metadata for the physical ``AccessGroup`` map ``a0203_kingscrypt02``.
+R225 resolves a route directly from ``_Template_MapConfig``: one row identifies
+the access ID, map template, map type, difficulty, and level bounds. R261 moved
+those concerns into ``_Template_MapAccessGroup`` and ``_Template_MapTemplate``.
+The two models stay separate here because their IDs and difficulty semantics
+are not interchangeable.
 """
 
 from __future__ import annotations
@@ -11,6 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from dso_server.persistence import static_schema_compat as compat
+from dso_server.protocol.command_ids import is_release225
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
+
+
+# R225's localized travel difficulty index is zero-based: 3 is Fatal,
+# 4 is Infernal I, 5 Infernal II, and 6 Infernal III. R261 adds Infernal
+# IV–VII at indexes 7–10, which must not leak into the R225 ruleset.
+RELEASE225_MAX_MAP_DIFFICULTY = 6
 
 
 @dataclass(frozen=True)
@@ -58,7 +68,11 @@ def is_concrete_map_access(
     """
 
     with _open_read_only(static_database_path) as database:
-        table = "_Template_MapAccessGroup" if compat.table_exists(database, "_Template_MapAccessGroup") else "_Template_MapConfig"
+        table = (
+            "_Template_MapConfig"
+            if is_release225() or not compat.table_exists(database, "_Template_MapAccessGroup")
+            else "_Template_MapAccessGroup"
+        )
         return database.execute(
             f"SELECT 1 FROM {table} WHERE Id=? LIMIT 1",
             (str(request_map_id),),
@@ -95,9 +109,9 @@ def map_teleport_access_group_override(
 
     with _open_read_only(static_database_path) as database:
         table = (
-            compat.MAP_TEMPLATE_TABLE
-            if compat.table_exists(database, compat.MAP_TEMPLATE_TABLE)
-            else compat.MAP_CONFIG_TABLE
+            compat.MAP_CONFIG_TABLE
+            if is_release225() or not compat.table_exists(database, compat.MAP_TEMPLATE_TABLE)
+            else compat.MAP_TEMPLATE_TABLE
         )
         selected = compat.projection(
             database,
@@ -112,6 +126,80 @@ def map_teleport_access_group_override(
             (str(map_id), str(map_id), str(map_id)),
         ).fetchone()
     return str(row[0] or "") if row is not None else ""
+
+
+def _resolve_map_config_access(
+    database: sqlite3.Connection,
+    request_map_id: str,
+    *,
+    player_level: int,
+    scaling_difficulty: int,
+) -> MapAccessSelection:
+    """Resolve an R225 route using only the legacy MapConfig row model."""
+
+    columns = compat.columns(database, compat.MAP_CONFIG_TABLE)
+    if not columns:
+        raise ValueError("release225_13 requires _Template_MapConfig")
+    wanted = (
+        "Id", "MapTemplate", "AccessGroup", "Difficulty", "MapType",
+        "MonsterScaleLevel", "LevelRangeMin", "LevelRangeMax",
+    )
+    selected = compat.projection(database, compat.MAP_CONFIG_TABLE, wanted)
+    row = database.execute(
+        f"SELECT {selected} FROM _Template_MapConfig "
+        "WHERE Id=? ORDER BY rowid LIMIT 1",
+        (request_map_id,),
+    ).fetchone()
+    if row is None:
+        # A bare map template means its default access. MapConfig varies by
+        # difficulty, so choose the lowest available supported row, not an
+        # arbitrary R261 access-group alias.
+        row = database.execute(
+            f"SELECT {selected} FROM _Template_MapConfig "
+            "WHERE MapTemplate=? "
+            "ORDER BY CASE WHEN CAST(Difficulty AS INTEGER)=0 THEN 0 ELSE 1 END, "
+            "CAST(Difficulty AS INTEGER), Id LIMIT 1",
+            (request_map_id,),
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"unknown R225 map access {request_map_id!r}")
+
+    (
+        access_id, physical_map_id, authored_access_group, raw_difficulty,
+        raw_map_type, raw_scale_level, raw_level_min, raw_level_max,
+    ) = row
+    difficulty = int(raw_difficulty or 0)
+    map_type = str(raw_map_type or "").casefold()
+    if (
+        map_type in {"standard", "heroic"}
+        and difficulty > RELEASE225_MAX_MAP_DIFFICULTY
+    ):
+        raise ValueError(
+            f"R225 supports map difficulties through "
+            f"{RELEASE225_MAX_MAP_DIFFICULTY}; access {access_id!r} "
+            f"requests difficulty {difficulty}"
+        )
+
+    factor_difficulty = max(difficulty, scaling_difficulty)
+    if database.execute(
+        "SELECT 1 FROM _Template_DifficultyFactors "
+        "WHERE CAST(Id AS INTEGER)=? LIMIT 1",
+        (factor_difficulty,),
+    ).fetchone() is None:
+        raise ValueError(f"unknown R225 difficulty factor {factor_difficulty}")
+
+    level = None
+    if int(raw_scale_level or 0):
+        level_min = max(1, int(raw_level_min or 1))
+        level_max = int(raw_level_max or player_level)
+        level = max(level_min, min(level_max, int(player_level)))
+
+    physical_map_id = str(physical_map_id or access_id)
+    access_group_id = str(authored_access_group or physical_map_id)
+    return MapAccessSelection(
+        str(access_id), physical_map_id, access_group_id, difficulty,
+        scaling_difficulty, level,
+    )
 
 
 def _default_heroic_access(
@@ -157,36 +245,20 @@ def resolve_map_access(
     scaling_difficulty = int(scaling_difficulty)
     if scaling_difficulty < 0:
         raise ValueError("scaling difficulty cannot be negative")
+    if is_release225() and scaling_difficulty > RELEASE225_MAX_MAP_DIFFICULTY:
+        raise ValueError(
+            f"R225 supports scaling difficulties through "
+            f"{RELEASE225_MAX_MAP_DIFFICULTY}; received {scaling_difficulty}"
+        )
 
     with _open_read_only(static_database_path) as database:
-        if not compat.table_exists(database, "_Template_MapAccessGroup"):
-            row = database.execute(
-                "SELECT Id, MapTemplate, AccessGroup, Difficulty, "
-                "MonsterScaleLevel, LevelRangeMin, LevelRangeMax "
-                "FROM _Template_MapConfig WHERE Id=? OR MapTemplate=? "
-                "ORDER BY CASE WHEN Id=? THEN 0 ELSE 1 END, Difficulty LIMIT 1",
-                (request_map_id, request_map_id, request_map_id),
-            ).fetchone()
-            if row is None and "_" in request_map_id:
-                base_id = request_map_id.rsplit("_", 1)[0]
-                row = database.execute(
-                    "SELECT Id, MapTemplate, AccessGroup, Difficulty, "
-                    "MonsterScaleLevel, LevelRangeMin, LevelRangeMax "
-                    "FROM _Template_MapConfig WHERE Id=? OR MapTemplate=? "
-                    "ORDER BY CASE WHEN Id=? THEN 0 ELSE 1 END, Difficulty LIMIT 1",
-                    (base_id, base_id, base_id),
-                ).fetchone()
-            if row is None:
-                raise ValueError(f"unknown legacy map access {request_map_id!r}")
-            if database.execute(
-                "SELECT 1 FROM _Template_DifficultyFactors WHERE CAST(Id AS INTEGER)=?",
-                (max(int(row[3]), scaling_difficulty),),
-            ).fetchone() is None:
-                raise ValueError("unknown legacy scaling difficulty")
-            level = None
-            if int(row[3]) > 0 and int(row[4] or 0):
-                level = max(int(row[5] or 1), min(int(row[6] or player_level), int(player_level)))
-            return MapAccessSelection(request_map_id, str(row[1]), str(row[2] or row[1]), int(row[3]), scaling_difficulty, level)
+        if is_release225() or not compat.table_exists(database, "_Template_MapAccessGroup"):
+            return _resolve_map_config_access(
+                database,
+                request_map_id,
+                player_level=player_level,
+                scaling_difficulty=scaling_difficulty,
+            )
         row = database.execute(
             """
             SELECT mag.AccessGroup, mag.Difficulty,
@@ -296,7 +368,9 @@ def resolve_map_access(
         # A map is level-scaled when its access group exposes difficulty
         # choices or its template explicitly owns a scaling level.  The
         # selected MapDifficulty adds the exact offset seen in retail
-        # (level 100 + difficulty 3's 15 = monster level 115).
+        # (the captured R261 flow used level 100 + difficulty 3's 15 =
+        # monster level 115). The active R225 player-level cap is applied
+        # below before that authored offset is added.
         scaled = bool(
             map_difficulty
             or (
@@ -305,7 +379,8 @@ def resolve_map_access(
             )
         )
         monster_level = (
-            max(1, int(player_level) + level_plus) if scaled else None
+            min(PLAYER_LEVEL_CAP, max(1, int(player_level))) + level_plus
+            if scaled else None
         )
 
         factor = database.execute(

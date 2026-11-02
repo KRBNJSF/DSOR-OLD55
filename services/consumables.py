@@ -1,6 +1,7 @@
 """Authoritative inventory consumables: buffs, tonics, and health potions."""
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.skill_book_protocol import experience_commands
 
 from dso_server.protocol.gameplay_protocol import (
@@ -338,7 +339,8 @@ class ConsumableService:
             s.gameplay_projectile_timers.pop(timer_key, None)
         packet, packet_bits = encode_server_command_batch(experience_commands(
             database_path, character.class_id, transition,
-            actor_id=LOCAL_PLAYER_ACTOR_ID, quick_slots=s.gameplay_quick_slots,
+            actor_id=ConsumableService._consumable_actor_id(s),
+            quick_slots=s.gameplay_quick_slots,
         ), include_terminator=True)
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label='instant-consumable-xp'
@@ -642,7 +644,7 @@ class ConsumableService:
             field_08=int(server_tick) & 0xFFFFFFFF,
             field_18=stack_index,
             field_10=duration_ticks,
-            field_1c=100,
+            field_1c=PLAYER_LEVEL_CAP,
             field_20=LOCAL_PLAYER_ACTOR_ID,
             field_25=False,
             field_26=bool(stack_index > 0),
@@ -801,14 +803,14 @@ class ConsumableService:
         commands = [
             StatusEffectServerCommand(
                 StatusEffect(False, (entry,)),
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             )
             for entry, _definition, _instance_id in applied
         ]
         if removals:
             commands.append(StatusEffectServerCommand(
                 StatusEffect(False, tuple(removals)),
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             ))
         effect_values = tuple(command.value for command in commands)
         if commands:
@@ -979,7 +981,7 @@ class ConsumableService:
                 field_08=server_tick,
                 field_18=stack_index,
                 field_10=definition.duration_ticks,
-                field_1c=100,
+                field_1c=PLAYER_LEVEL_CAP,
                 field_20=LOCAL_PLAYER_ACTOR_ID,
                 field_25=False,
                 field_26=bool(stack_index > 0),
@@ -1036,13 +1038,13 @@ class ConsumableService:
         commands = [
             StatusEffectServerCommand(
                 StatusEffect(False, (entry,)),
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             )
         ]
         if removals:
             commands.append(StatusEffectServerCommand(
                 StatusEffect(False, removals),
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             ))
         effect_values = tuple(command.value for command in commands)
         if commands:

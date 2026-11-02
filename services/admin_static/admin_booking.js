@@ -1,9 +1,13 @@
 import { $, esc, human, classes, rarities, api, link, navigate, table, facts, section, formError, notice, confirmAction } from "./admin_ui.js";
 
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, "0")).join("");
+const slotName = value => human(String(value).replace(/([a-z])([A-Z])/g, "$1 $2"));
 
 export async function newBookingPage(route) {
-  const currencies = (await api("/api/currencies")).currencies;
+  const [currencies, itemSlots] = await Promise.all([
+    api("/api/currencies").then(data => data.currencies),
+    api("/api/item-slots").then(data => data.slots)
+  ]);
   let account = null, character = null, item = null;
   if (route.params.account_id) account = await api(`/api/accounts/${route.params.account_id}`);
   if (route.params.character_id) {
@@ -28,7 +32,7 @@ export async function newBookingPage(route) {
       <fieldset class="form-section"><legend>2. Grant</legend>
         <div class="form-grid"><label>Grant type<select name="kind"><option value="currency">Currency</option><option value="item" ${item ? "selected" : ""}>Item</option></select></label>
           <label id="currency-field">Currency<select name="currency">${currencies.map(c => `<option value="${c}">${esc(human(c))}</option>`).join("")}</select></label></div>
-        <div id="item-picker" hidden><div id="selected-item"></div><div id="item-search-area"><label>Find an item by its in-game name</label><div class="toolbar"><input id="item-search" aria-label="Find item" placeholder="In-game name, category, or template ID" maxlength="100"><button id="find-item" type="button" class="secondary">Find item</button></div><div id="item-results" class="picker-results"></div></div></div>
+        <div id="item-picker" hidden><div id="selected-item"></div><div id="item-search-area"><label for="item-slot">Equipment slot</label><select id="item-slot"><option value="">All slots and stack items</option>${itemSlots.map(slot => `<option value="${esc(slot)}">${esc(slotName(slot))}</option>`).join("")}</select><label for="item-search">Find an item by its in-game name</label><div class="toolbar"><input id="item-search" aria-label="Find item" placeholder="In-game name, category, or template ID" maxlength="100"><button id="find-item" type="button" class="secondary">Find item</button></div><div id="item-results" class="picker-results"></div></div></div>
         <div id="grant-options"></div>
       </fieldset>
       <p class="help">Online characters receive the grant immediately with an in-game booking notification. Offline characters receive it on their next game entry. Every booking is audited; you enter the reason when you create it.</p>
@@ -76,17 +80,19 @@ export async function newBookingPage(route) {
       } catch (error) { if (alive()) formError(error); } finally { button.disabled = false; }
     }
     function drawItem() {
-      $("#selected-item").innerHTML = item ? `<div class="selection"><div><strong>${esc(item.name)}</strong><small class="mono">${esc(item.template_id)}</small> · <small>${esc(item.category)} · ${esc(item.rarity_name)} · ${item.equipment ? "Equipment" : "Stack limit " + item.max_stack_size}</small></div><button id="change-item" type="button" class="secondary">Change</button></div>` : "";
+      $("#selected-item").innerHTML = item ? `<div class="selection"><div><strong>${esc(item.name)}</strong><small class="mono">${esc(item.template_id)}</small> · <small>${esc(item.category)} · ${esc(item.rarity_name)} · ${item.equipment ? `Equipment · ${esc(item.slot_types.map(slotName).join(", ") || "No slot")}` : "Stack limit " + item.max_stack_size}</small></div><button id="change-item" type="button" class="secondary">Change</button></div>` : "";
       $("#item-search-area").hidden = !!item;
       $("#change-item")?.addEventListener("click", () => { itemGeneration++; item = null; drawItem(); drawOptions(); });
     }
     async function findItem() {
       const version = ++itemGeneration, button = $("#find-item"); button.disabled = true;
       try {
-        const data = await api(`/api/items?limit=30&q=${encodeURIComponent($("#item-search").value)}`);
+        const params = new URLSearchParams({limit: "30", q: $("#item-search").value});
+        if ($("#item-slot").value) params.set("slot", $("#item-slot").value);
+        const data = await api(`/api/items?${params}`);
         if (!alive() || version !== itemGeneration) return;
-        $("#item-results").innerHTML = table(["Name", "Template", "Category", "Rarity", ""], data.rows.map(i => [
-          esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc(i.rarity),
+        $("#item-results").innerHTML = table(["Name", "Template", "Category", "Slot", "Rarity", ""], data.rows.map(i => [
+          esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc((i.slot_types || "").split(/[;,]/).map(s => s.trim()).filter(Boolean).map(slotName).join(", ") || "—"), esc(i.rarity),
           `<button type="button" class="secondary" data-template="${esc(i.template_id)}">Select</button>`
         ]));
         for (const button of $("#item-results").querySelectorAll("[data-template]")) button.addEventListener("click", async () => {
@@ -114,7 +120,8 @@ export async function newBookingPage(route) {
         <label>Item level<input name="item_level" type="number" min="${item.min_level}" max="${item.max_level}" step="1" value="${level}" required></label>
         <label>Rarity<select name="rarity">${item.rarities.map(r => `<option value="${r.value}" ${r.value === item.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
         <label>Open sockets<input name="socket_count" type="number" min="0" step="1" value="0" required><small id="socket-limit"></small></label>
-        <label>Enchantment tier<select name="enchantment_tier">${item.enchantment_tiers.map(t => `<option value="${t}">${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
+        <label>Item tier<select name="item_tier">${item.item_tiers.map(t => `<option value="${t}" ${t === 0 ? "selected" : ""}>${t === 0 ? "0 · Normal" : t === 16 ? "Max (16)" : `Tier ${t}`}</option>`).join("")}</select><small>Sets the item's base-stat tier.</small></label>
+        <label>Enchantment tier<select name="enchantment_tier">${item.enchantment_tiers.map(t => `<option value="${t}">${t === 0 ? "0 · Normal" : `Tier ${t}`}</option>`).join("")}</select><small>Controls the tier used for generated enchantments.</small></label>
         <label>Enchantment roll quality<select name="quality_mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>
         <label id="quality-field" hidden>Roll percentage<input name="roll_quality" type="number" min="0" max="100" step="1" value="100" disabled><small>Applies to each generated enchantment.</small></label>
       </div>`;
@@ -131,6 +138,7 @@ export async function newBookingPage(route) {
     }
     $("#find-account").addEventListener("click", findAccount);
     $("#find-item").addEventListener("click", findItem);
+    $("#item-slot").addEventListener("change", findItem);
     for (const [selector, action] of [["#account-search", findAccount], ["#item-search", findItem]]) {
       $(selector).addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); action(); } });
     }
@@ -147,7 +155,8 @@ export async function newBookingPage(route) {
         const values = new FormData(form), kind = values.get("kind"), equipment = kind === "item" && item?.equipment;
         if (kind === "item" && !item?.bookable) throw new Error("Select a bookable item template.");
         const options = equipment ? {item_level: Number(values.get("item_level")), rarity: Number(values.get("rarity")),
-          socket_count: Number(values.get("socket_count")), enchantment_tier: Number(values.get("enchantment_tier")),
+          socket_count: Number(values.get("socket_count")), item_tier: Number(values.get("item_tier")),
+          enchantment_tier: Number(values.get("enchantment_tier")),
           roll_quality: values.get("quality_mode") === "fixed" ? Number(values.get("roll_quality")) : null} : {};
         prepared = {account_id: account.account.account_id, character_id: character.character_id, kind,
           resource: kind === "item" ? item.template_id : values.get("currency"), amount: equipment ? 1 : Number(values.get("amount")),
@@ -155,7 +164,8 @@ export async function newBookingPage(route) {
         const rows = [["Account", esc(account.account.username)], ["Character", `${esc(character.name)} · ${character.character_id}`],
           ["Grant", esc(kind === "item" ? item.template_id : human(prepared.resource))], [equipment ? "Quantity" : kind === "item" ? "Stack size" : "Amount", prepared.amount]];
         if (equipment) rows.push(["Item level", options.item_level], ["Rarity", esc(rarities[options.rarity])], ["Sockets", options.socket_count],
-          ["Enchantment tier", options.enchantment_tier], ["Roll quality", options.roll_quality == null ? "Random" : options.roll_quality + "%"]);
+          ["Item tier", options.item_tier], ["Enchantment tier", options.enchantment_tier],
+          ["Roll quality", options.roll_quality == null ? "Random" : options.roll_quality + "%"]);
         $("#booking-review").innerHTML = section("Review booking", facts(rows)) +
           '<p class="muted">This grant is delivered immediately when the character is ready online, or queued for their next game entry.</p><p id="review-error" class="error-text" role="alert"></p><div class="form-actions"><button id="edit-booking" class="secondary">Back to editing</button><button id="queue-booking">Create booking</button></div>';
         form.hidden = true; $("#booking-review").hidden = false;
@@ -179,7 +189,10 @@ export async function newBookingPage(route) {
 }
 
 export async function batchBookingPage(route) {
-  const currencies = (await api("/api/currencies")).currencies;
+  const [currencies, itemSlots] = await Promise.all([
+    api("/api/currencies").then(data => data.currencies),
+    api("/api/item-slots").then(data => data.slots)
+  ]);
   let account = null, character = null;
   if (route.params.account_id) account = await api(`/api/accounts/${route.params.account_id}`);
   if (route.params.character_id) {
@@ -207,7 +220,7 @@ export async function batchBookingPage(route) {
         <button type="button" id="add-currency" class="secondary">+ Add currency</button>
         <div id="batch-item-picker" class="form-section" hidden>
           <div id="batch-selected-item"></div>
-          <div id="batch-item-search-area"><label for="batch-item-search">Find an item by its in-game name</label><div class="toolbar"><input id="batch-item-search" aria-label="Find item" placeholder="In-game name, category, or template ID" maxlength="100"><button id="find-batch-item" type="button" class="secondary">Find item</button></div><div id="batch-item-results" class="picker-results"></div></div>
+          <div id="batch-item-search-area"><label for="batch-item-slot">Equipment slot</label><select id="batch-item-slot"><option value="">All slots and stack items</option>${itemSlots.map(slot => `<option value="${esc(slot)}">${esc(slotName(slot))}</option>`).join("")}</select><label for="batch-item-search">Find an item by its in-game name</label><div class="toolbar"><input id="batch-item-search" aria-label="Find item" placeholder="In-game name, category, or template ID" maxlength="100"><button id="find-batch-item" type="button" class="secondary">Find item</button></div><div id="batch-item-results" class="picker-results"></div></div>
           <div id="batch-item-options"></div>
           <p id="batch-item-error" class="error-text" role="alert"></p>
           <div class="form-actions"><button type="button" id="cancel-batch-item" class="secondary">Cancel</button><button type="button" id="confirm-batch-item" disabled>Add selected item</button></div>
@@ -277,7 +290,7 @@ export async function batchBookingPage(route) {
         esc(item.kind === "currency" ? human(item.resource) : item.template_name || item.resource),
         item.kind === "currency" ? esc(human(item.resource)) : "",
         item.amount,
-        item.options ? `Rarity: ${esc(rarities[item.options.rarity])}, Level: ${item.options.item_level}` : ""
+        item.options ? `Rarity: ${esc(rarities[item.options.rarity])}, Level: ${item.options.item_level}, Item tier: ${item.options.item_tier}, Enchantment tier: ${item.options.enchantment_tier}` : ""
       ]);
       $("#batch-items").innerHTML = table(["", "Name", "Type", "Amount", "Options"], rows);
       for (const btn of $(".remove-item", true)) btn.addEventListener("click", () => {
@@ -324,7 +337,7 @@ export async function batchBookingPage(route) {
     function drawBatchItemSelection() {
       const selected = $("#batch-selected-item"), searchArea = $("#batch-item-search-area");
       const options = $("#batch-item-options"), confirm = $("#confirm-batch-item");
-      selected.innerHTML = pendingItem ? `<div class="selection"><div><strong>${esc(pendingItem.name)}</strong><small class="mono">${esc(pendingItem.template_id)}</small> · <small>${esc(pendingItem.category)} · ${esc(pendingItem.rarity_name)} · ${pendingItem.equipment ? "Equipment" : "Stack limit " + pendingItem.max_stack_size}</small></div><button id="change-batch-item" type="button" class="secondary">Change</button></div>` : "";
+      selected.innerHTML = pendingItem ? `<div class="selection"><div><strong>${esc(pendingItem.name)}</strong><small class="mono">${esc(pendingItem.template_id)}</small> · <small>${esc(pendingItem.category)} · ${esc(pendingItem.rarity_name)} · ${pendingItem.equipment ? `Equipment · ${esc(pendingItem.slot_types.map(slotName).join(", ") || "No slot")}` : "Stack limit " + pendingItem.max_stack_size}</small></div><button id="change-batch-item" type="button" class="secondary">Change</button></div>` : "";
       searchArea.hidden = !!pendingItem;
       confirm.disabled = !pendingItem || !pendingItem.bookable;
       options.innerHTML = "";
@@ -345,7 +358,8 @@ export async function batchBookingPage(route) {
         <label>Item level<input name="batch_item_level" type="number" min="${pendingItem.min_level}" max="${pendingItem.max_level}" step="1" value="${level}" required></label>
         <label>Rarity<select name="batch_rarity">${pendingItem.rarities.map(r => `<option value="${r.value}" ${r.value === pendingItem.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
         <label>Open sockets<input name="batch_socket_count" type="number" min="0" step="1" value="0" required><small id="batch-socket-limit"></small></label>
-        <label>Enchantment tier<select name="batch_enchantment_tier">${pendingItem.enchantment_tiers.map(t => `<option value="${t}" ${t === 1 ? "selected" : ""}>${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
+        <label>Item tier<select name="batch_item_tier">${pendingItem.item_tiers.map(t => `<option value="${t}" ${t === 0 ? "selected" : ""}>${t === 0 ? "0 · Normal" : t === 16 ? "Max (16)" : `Tier ${t}`}</option>`).join("")}</select><small>Sets the item's base-stat tier.</small></label>
+        <label>Enchantment tier<select name="batch_enchantment_tier">${pendingItem.enchantment_tiers.map(t => `<option value="${t}" ${t === 0 ? "selected" : ""}>${t === 0 ? "0 · Normal" : `Tier ${t}`}</option>`).join("")}</select><small>Controls the tier used for generated enchantments.</small></label>
         <label>Enchantment roll quality<select name="batch-quality-mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>
         <label id="batch-quality-field" hidden>Roll percentage<input name="batch-roll-quality" type="number" min="0" max="100" step="1" value="100" disabled><small>Applies to each generated enchantment.</small></label>
       </div>`;
@@ -368,10 +382,12 @@ export async function batchBookingPage(route) {
       const version = ++itemGeneration, button = $("#find-batch-item"); button.disabled = true;
       $("#batch-item-error").textContent = "";
       try {
-        const data = await api(`/api/items?limit=30&q=${encodeURIComponent($("#batch-item-search").value)}`);
+        const params = new URLSearchParams({limit: "30", q: $("#batch-item-search").value});
+        if ($("#batch-item-slot").value) params.set("slot", $("#batch-item-slot").value);
+        const data = await api(`/api/items?${params}`);
         if (!alive() || version !== itemGeneration) return;
-        $("#batch-item-results").innerHTML = table(["Name", "Template", "Category", "Rarity", ""], data.rows.map(i => [
-          esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc(i.rarity),
+        $("#batch-item-results").innerHTML = table(["Name", "Template", "Category", "Slot", "Rarity", ""], data.rows.map(i => [
+          esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc((i.slot_types || "").split(/[;,]/).map(s => s.trim()).filter(Boolean).map(slotName).join(", ") || "—"), esc(i.rarity),
           `<button type="button" class="secondary" data-batch-template="${esc(i.template_id)}">Select</button>`
         ]));
         for (const select of $("#batch-item-results").querySelectorAll("[data-batch-template]")) select.addEventListener("click", async () => {
@@ -401,6 +417,7 @@ export async function batchBookingPage(route) {
         const itemLevel = Number(form.elements.namedItem("batch_item_level").value);
         const rarity = Number(form.elements.namedItem("batch_rarity").value);
         const socketCount = Number(form.elements.namedItem("batch_socket_count").value);
+        const itemTier = Number(form.elements.namedItem("batch_item_tier").value);
         const enchantmentTier = Number(form.elements.namedItem("batch_enchantment_tier").value);
         const qualityMode = form.elements.namedItem("batch-quality-mode").value;
         const qualityField = form.elements.namedItem("batch-roll-quality");
@@ -408,12 +425,14 @@ export async function batchBookingPage(route) {
         if (!Number.isInteger(itemLevel) || itemLevel < pendingItem.min_level || itemLevel > pendingItem.max_level ||
             !pendingItem.rarities.some(option => option.value === rarity) ||
             !Number.isInteger(socketCount) || socketCount < 0 || socketCount > (pendingItem.socket_limits[itemLevel] ?? 0) ||
+            !Number.isInteger(itemTier) || !pendingItem.item_tiers.includes(itemTier) ||
             !Number.isInteger(enchantmentTier) || !pendingItem.enchantment_tiers.includes(enchantmentTier) ||
             (rollQuality !== null && (!qualityField.value.trim() || !Number.isInteger(rollQuality) || rollQuality < 0 || rollQuality > 100))) {
-          $("#batch-item-error").textContent = "Check the item level, sockets, enchantment tier, and roll percentage.";
+          $("#batch-item-error").textContent = "Check the item level, item tier, sockets, enchantment tier, and roll percentage.";
           return;
         }
-        options = {item_level: itemLevel, rarity, socket_count: socketCount, enchantment_tier: enchantmentTier, roll_quality: rollQuality};
+        options = {item_level: itemLevel, rarity, socket_count: socketCount, item_tier: itemTier,
+          enchantment_tier: enchantmentTier, roll_quality: rollQuality};
       }
       batchItems.push({kind: "item", resource: pendingItem.template_id, amount, options, template_name: pendingItem.name});
       pendingItem = null; itemGeneration++;
@@ -424,6 +443,7 @@ export async function batchBookingPage(route) {
     $("#add-item").addEventListener("click", () => addItemEntry("item"));
     $("#add-currency").addEventListener("click", () => addItemEntry("currency"));
     $("#find-batch-item").addEventListener("click", findBatchItem);
+    $("#batch-item-slot").addEventListener("change", findBatchItem);
     $("#batch-item-search").addEventListener("keydown", event => {
       if (event.key === "Enter") { event.preventDefault(); findBatchItem(); }
     });

@@ -19,6 +19,7 @@ import sqlite3
 from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
 
 from dso_server.runtime.context import *
+from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
 from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.gameplay_protocol import (
@@ -287,6 +288,8 @@ class MapTransitionService:
             current = True
         if not current:
             return
+        progression_queue.wait_for_session(s)
+        CharacterService._flush_monster_kill_progress(self, s)
         self._switch_character(s, request, reason="countdown elapsed")
 
     @staticmethod
@@ -461,6 +464,7 @@ class MapTransitionService:
         # destination map.
         with s.flow_lock:
             quick_slots = copy.deepcopy(s.gameplay_quick_slots)
+            route_inventory = copy.deepcopy(s.gameplay_inventory)
         account_store = getattr(self, 'account_store', None)
         character_id = getattr(character, 'character_id', None)
         if account_store is not None and character_id is not None:
@@ -481,6 +485,14 @@ class MapTransitionService:
             # Carry the latest client-assigned shortcuts on the one-shot map
             # route so initialization cannot reuse a stale account snapshot.
             route_character.route_quick_slots = quick_slots
+            # The destination connection continues the same live character.
+            # R225 keeps the client's loaded SkillBook across map handoffs.
+            route_character.route_map_handoff = True
+            # Carry the authoritative copy-on-write inventory as well. The
+            # destination connection can initialize before the asynchronous
+            # SQLite writer finishes publishing the source-map snapshot; this
+            # keeps ammo/essence allocations intact across the handoff.
+            route_character.route_inventory = route_inventory
             # This route-only marker distinguishes Fractured Planes from the
             # Endless Tower floors whose physical maps it reuses.
             route_character.fractured_planes_run = bool(fractured_planes_run)
@@ -1445,7 +1457,9 @@ class MapTransitionService:
                 s.gameplay_currency_ic = updated_ic
                 updated = s.gameplay_currency_state
             s.send_reliable_ordered(encode_server_command_batch((ServerCommand(
-                CURRENCY_CHANGED_COMMAND, updated, LOCAL_PLAYER_ACTOR_ID),), include_terminator=True),
+                CURRENCY_CHANGED_COMMAND, updated,
+                CharacterService._inventory_actor_id(s)),),
+                include_terminator=True),
                 track=True, label='travel-stone-costs')
             CharacterService._request_account_save(s, 'travel stone costs')
             print(f"[{GAMEPLAY_SERVICE_NAME}] travel to {map_id!r} cost {stone_price} copper")

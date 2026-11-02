@@ -459,6 +459,7 @@ def encode_offer_response_batch(
     writer.write_bytes(OFFER_COMMAND.to_bytes(2, "little"))
     write_offer_command_body(writer, value)
     writer.write_uint32_le(offer_actor_id)
+    writer.write_uint8(0xFF)
     return writer.finish()
 
 

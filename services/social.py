@@ -1610,7 +1610,10 @@ class SocialService:
         if currency is None:
             return
         packet = encode_server_command_batch(
-            (ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),)
+            (ServerCommand(
+                CURRENCY_CHANGED_COMMAND, currency,
+                CharacterService._inventory_actor_id(s),
+            ),)
         )
         s.send_reliable_ordered(packet, track=True, label=label)
 

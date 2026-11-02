@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 import math
-import os
 from pathlib import Path
 import sqlite3
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
 from dso_server.runtime import progression_queue, resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.player_init_protocol import (
     XP_CHANGED_COMMAND,
     ServerCommand,
@@ -29,9 +29,8 @@ from dso_server.protocol.skill_book_protocol import experience_commands
 
 
 UINT32_MAX = 0xFFFFFFFF
-# The playable level cap: the database's top authored level unless
-# DSO_PLAYER_LEVEL_CAP lowers it (100 matches the retail level cap).
-PLAYER_LEVEL_CAP = int(os.getenv("DSO_PLAYER_LEVEL_CAP", "0") or 0) or UINT32_MAX
+# R225 client and gameplay progression stop at level 55. The shared cap may
+# be lowered for a test realm but cannot be raised above the game limit.
 
 
 @dataclass(frozen=True)
@@ -107,7 +106,7 @@ class PlayerProgressionCatalog:
         if not thresholds:
             return 0
         current = max(0, int(current_xp), thresholds.get(int(current_level), 0))
-        cap = thresholds[min(100, PLAYER_LEVEL_CAP, max(thresholds))]
+        cap = thresholds[min(PLAYER_LEVEL_CAP, max(thresholds))]
         if current >= cap:
             return 0
         level = max(level for level, xp in thresholds.items() if xp <= current)
@@ -417,7 +416,7 @@ class PlayerProgressionService:
                     int(points[3]),
                 )
 
-        target_actor_id = getattr(s, "gameplay_actor_id", None) or LOCAL_PLAYER_ACTOR_ID
+        target_actor_id = CharacterService._inventory_actor_id(s)
         packet, packet_bits = encode_server_command_batch(experience_commands(
             database_path, character.class_id, transition,
             actor_id=target_actor_id, quick_slots=s.gameplay_quick_slots,

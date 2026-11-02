@@ -58,6 +58,7 @@ class ProgressionQueue:
         self._thread: threading.Thread | None = None
         self.submitted = self.completed = self.skipped = self.failed = 0
         self.refused = 0
+        self._pending_by_session: dict[int, int] = {}
         self.max_wait_seconds = 0.0
         self._last_wait_report_at = 0.0
 
@@ -76,8 +77,8 @@ class ProgressionQueue:
             )
         self._thread.start()
 
-    def stop(self, *, timeout: float = 3.0) -> None:
-        """Run what is queued (up to ``timeout``), then stop the worker."""
+    def stop(self, *, timeout: float | None = 3.0) -> None:
+        """Drain queued jobs and join, optionally waiting without a timeout."""
 
         with self._condition:
             self._stopping = True
@@ -90,16 +91,50 @@ class ProgressionQueue:
         with self._condition:
             return len(self._jobs)
 
+    def wait_for_session(self, session) -> None:
+        """Wait for this session's submitted progression work to finish.
+
+        State-dependent commands such as NPC dialogue need to observe earlier
+        pickup/kill consequences. The gameplay ingress worker may wait here;
+        the UDP receive loop never calls this method.
+        """
+
+        session_id = id(session)
+        if threading.get_ident() == self.worker_ident:
+            return
+        started = time.perf_counter()
+        with self._condition:
+            while self._pending_by_session.get(session_id, 0):
+                self._condition.wait()
+            backlog = len(self._jobs)
+        waited = time.perf_counter() - started
+        if waited >= SLOW_WAIT_SECONDS:
+            print(
+                f"[Progression] state barrier for "
+                f"{getattr(session, 'addr', '<unknown>')} waited "
+                f"{waited * 1000:.0f} ms; backlog={backlog}"
+            )
+
     def submit(self, function, args=(), kwargs=None, *, label: str = "",
                guard=None) -> bool:
+        args = tuple(args)
+        session = next((
+            value for value in args
+            if hasattr(value, "gameplay_character")
+        ), None)
+        session_id = id(session) if session is not None else None
         with self._condition:
             if self._stopping or self._thread is None or len(self._jobs) >= CAPACITY:
                 self.refused += 1
                 return False
             self._jobs.append(
-                (function, tuple(args), dict(kwargs or {}), label, guard,
-                 time.perf_counter())
+                (function, args, dict(kwargs or {}), label, guard,
+                 time.perf_counter(), session_id)
             )
+            if session_id is not None:
+                self._pending_by_session[session_id] = (
+                    self._pending_by_session.get(session_id, 0) + 1
+                )
             self.submitted += 1
             self._condition.notify()
         return True
@@ -113,7 +148,8 @@ class ProgressionQueue:
                     self._condition.wait(0.5)
                 if not self._jobs:
                     return
-                function, args, kwargs, label, guard, queued_at = self._jobs.popleft()
+                (function, args, kwargs, label, guard, queued_at,
+                 session_id) = self._jobs.popleft()
             started = time.perf_counter()
             waited = started - queued_at
             if waited > self.max_wait_seconds:
@@ -137,6 +173,15 @@ class ProgressionQueue:
                     f"failed: {type(exc).__name__}: {exc}"
                 )
                 traceback.print_exc()
+            finally:
+                if session_id is not None:
+                    with self._condition:
+                        pending = self._pending_by_session.get(session_id, 0) - 1
+                        if pending > 0:
+                            self._pending_by_session[session_id] = pending
+                        else:
+                            self._pending_by_session.pop(session_id, None)
+                        self._condition.notify_all()
             finished = time.perf_counter()
             latency_stats.record("progression wait", waited)
             latency_stats.record("progression job", finished - started)
@@ -179,15 +224,24 @@ def defer(function, *args, label: str = "", guard=None, **kwargs) -> bool:
     return queue.submit(function, args, kwargs, label=label, guard=guard)
 
 
+def wait_for_session(session) -> None:
+    """Fence prior queued consequences before a state-dependent command."""
+
+    queue = _active
+    if ENABLED and queue is not None:
+        queue.wait_for_session(session)
+
+
 def same_map_instance(session):
-    """Guard: the session is connected and still in the same map instance."""
+    """Guard: the player still owns this instance or is being retired from it."""
 
     combat = getattr(session, "gameplay_combat_state", None)
     generation = getattr(session, "gameplay_chase_generation", None)
 
     def still_there() -> bool:
         return (
-            bool(getattr(session, "connected", False))
+            (bool(getattr(session, "connected", False))
+             or bool(getattr(session, "retiring", False)))
             and getattr(session, "gameplay_combat_state", None) is combat
             and getattr(session, "gameplay_chase_generation", None) == generation
         )
@@ -196,13 +250,14 @@ def same_map_instance(session):
 
 
 def same_character(session):
-    """Guard: the session is connected and plays the same character."""
+    """Guard: the session still owns this character, including retirement."""
 
     character = getattr(session, "gameplay_character", None)
 
     def still_playing() -> bool:
         return (
-            bool(getattr(session, "connected", False))
+            (bool(getattr(session, "connected", False))
+             or bool(getattr(session, "retiring", False)))
             and character is not None
             and getattr(session, "gameplay_character", None) is character
         )

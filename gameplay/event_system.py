@@ -8,6 +8,7 @@ shared game database.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -1607,7 +1608,7 @@ def event_status_entry(
         field_08=0,
         field_18=0,
         field_10=0,
-        field_1c=100,
+        field_1c=PLAYER_LEVEL_CAP,
         field_20=int(actor_id),
         field_25=False,
         field_26=False,

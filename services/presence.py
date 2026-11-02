@@ -5,6 +5,7 @@ from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.player_summon_lifecycle import player_summon_preparation_batch
 from dso_server.services.presence_movement import relayed_player_move
+from dso_server.services.pvp_team_identity import battleground_team_for_map
 
 class PresenceService:
     """Remote-player presence, equipment, status, and world synchronization."""
@@ -134,11 +135,7 @@ class PresenceService:
             title_type=int(session.gameplay_title_type),
             achievement_title=str(session.gameplay_achievement_title),
             honor_points=int(getattr(session, "gameplay_honor_points", 0) or 0),
-            team=(
-                0xFFFFFFFF
-                if getattr(session, "gameplay_match_team", None) is None
-                else int(session.gameplay_match_team)
-            ),
+            team=battleground_team_for_map(session, session.gameplay_map),
         )
 
     def _announce_remote_presence(self, session: Session) -> None:
@@ -753,20 +750,13 @@ class PresenceService:
                     ):
                         mapped = replace(
                             resolution,
-                            target_actor_id=(
-                                CharacterService._viewer_actor_id(
-                                    viewer, resolution.target_actor_id
-                                )
-                            ),
-                            attacker_actor_id=(
-                                CharacterService._viewer_actor_id(
-                                    viewer, resolution.attacker_actor_id
-                                )
-                            ),
+                            # HitCommand actor references are world actor
+                            # IDs, not the local actor-1 context used by
+                            # ActorStatsUpdate and inventory commands.
+                            target_actor_id=int(resolution.target_actor_id),
+                            attacker_actor_id=int(resolution.attacker_actor_id),
                             source_actor_id=(
-                                CharacterService._viewer_actor_id(
-                                    viewer, resolution.source_actor_id
-                                )
+                                int(resolution.source_actor_id)
                                 if resolution.source_actor_id is not None
                                 else None
                             ),
@@ -875,16 +865,10 @@ class PresenceService:
             for viewer in viewers:
                 mapped = replace(
                     resolution,
-                    target_actor_id=CharacterService._viewer_actor_id(
-                        viewer, resolution.target_actor_id
-                    ),
-                    attacker_actor_id=CharacterService._viewer_actor_id(
-                        viewer, resolution.attacker_actor_id
-                    ),
+                    target_actor_id=int(resolution.target_actor_id),
+                    attacker_actor_id=int(resolution.attacker_actor_id),
                     source_actor_id=(
-                        CharacterService._viewer_actor_id(
-                            viewer, resolution.source_actor_id
-                        )
+                        int(resolution.source_actor_id)
                         if resolution.source_actor_id is not None
                         else None
                     ),

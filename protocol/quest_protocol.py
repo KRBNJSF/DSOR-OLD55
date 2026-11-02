@@ -1,11 +1,10 @@
 """Quest command codecs (docs/QUEST_PROTOCOL.md).
 
-Client-to-server commands are ``0x8B``, the ``u16`` id, then the decoder's
-fields and nothing else.  Server-to-client commands are batched with the
-shared ``ServerCommand`` machinery in ``player_init_protocol`` and end with
-the player's actor id.  ``QuestLogInfo`` and ``ChapterProgress`` already
-have codecs there; this module adds the rest and the retail-verified
-constants.
+Client-to-server commands use the selected release's command table after the
+``0x8B`` envelope byte. Server-to-client commands are batched with the shared
+``ServerCommand`` machinery in ``player_init_protocol`` and end with the
+player's actor id. ``QuestLogInfo`` and ``ChapterProgress`` already have
+codecs there; this module adds the rest and release-specific parameter ids.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from dso_server.protocol.player_init_protocol import (
     _BODY_READERS,
     _BODY_WRITERS,
@@ -67,7 +66,12 @@ PARAM_TASK_INDEX = 1        # int
 PARAM_QUEST_STATE = 2       # int
 PARAM_TASK_PROGRESS = 3     # int
 PARAM_TASK_TARGET = 4       # int
-PARAM_TIMESTAMP = 6         # string
+# The R225 serializer validates every QuestChange::Param key in both the
+# integer and string maps against 0..5 (client decode helper 0x14095df1c).
+# Its timestamp string therefore uses key 5. R261 added/shifted the timestamp
+# slot to key 6; sending that value to R225 rejects the whole QuestUpdate batch
+# during DecodeCommand, which hides quest accept/progress/turn-in UI updates.
+PARAM_TIMESTAMP = 5 if is_release225() else 6  # string
 
 # NPCInfo.interactions[].field_08 (docs §1).  0 is the NPC's quest dialog:
 # an offer, or the goal dialog once the quest's encounter task is open or

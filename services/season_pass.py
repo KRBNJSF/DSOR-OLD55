@@ -284,10 +284,12 @@ class SeasonPassService:
             ))
         if changed_currency:
             commands.append(ServerCommand(
-                CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID,
+                CURRENCY_CHANGED_COMMAND, currency,
+                CharacterService._inventory_actor_id(s),
             ))
         commands.extend(ServerCommand(
-            GAME_CURRENCY_CHANGED_COMMAND, update, LOCAL_PLAYER_ACTOR_ID,
+            GAME_CURRENCY_CHANGED_COMMAND, update,
+            CharacterService._inventory_actor_id(s),
         ) for update in changed_game_currencies.values())
         if mutation.changed_items and not changed_ingredient_bag_items:
             commands.append(ServerCommand(

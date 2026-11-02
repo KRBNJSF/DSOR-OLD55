@@ -102,7 +102,10 @@ def stage_quest_status_rewards_locked(session, plan, cleanup):
     if plan.andermant > 0:
         currency = _credit_currency(currency, "money_rc", plan.andermant)
     if currency != session.gameplay_currency_state:
-        commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID))
+        commands.append(ServerCommand(
+            CURRENCY_CHANGED_COMMAND, currency,
+            CharacterService._inventory_actor_id(session),
+        ))
     if plan.items:
         builder = InventoryMutationBuilder(inventory, next_item_id)
         for definition, amount in plan.items:

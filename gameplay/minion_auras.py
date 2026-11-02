@@ -56,6 +56,7 @@ timers and owner feedback belong to ``services.minion_auras``.
 """
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -877,7 +878,7 @@ class _OwnerPass:
                 field_08=self.tick,
                 field_18=stack - 1,
                 field_10=duration,
-                field_1c=100,
+                field_1c=PLAYER_LEVEL_CAP,
                 field_20=self.owner,
                 field_25=False,
                 field_26=stack > 1,

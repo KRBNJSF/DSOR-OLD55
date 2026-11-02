@@ -171,7 +171,8 @@ class DailyChallengeService:
                                            notify=True)
                         s.gameplay_currency_state = currency
                         commands.append(ServerCommand(
-                            CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID))
+                            CURRENCY_CHANGED_COMMAND, currency,
+                            CharacterService._inventory_actor_id(s)))
                 state = replace(state, daily=tuple(entries))
                 break
             s.gameplay_daily_challenges = state
@@ -323,7 +324,10 @@ class DailyChallengeService:
             # client refreshes the spender widget when 0x013a is handled, so
             # sending it first makes that refresh run against the old offers.
             commands.extend((
-                ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
+                ServerCommand(
+                    CURRENCY_CHANGED_COMMAND, currency,
+                    CharacterService._inventory_actor_id(s),
+                ),
                 ServerCommand(
                     TIMED_CHALLENGES_INFO_COMMAND,
                     # A shuffle changes only the RC spender map. Keep the
@@ -523,7 +527,10 @@ class DailyChallengeService:
                 applied = (entry, effect_definition, retired, timers)
         if currency != s.gameplay_currency_state:
             s.gameplay_currency_state = currency
-            commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, s.gameplay_currency_state, LOCAL_PLAYER_ACTOR_ID))
+            commands.append(ServerCommand(
+                CURRENCY_CHANGED_COMMAND, s.gameplay_currency_state,
+                CharacterService._inventory_actor_id(s),
+            ))
         if honor != s.gameplay_honor_points:
             s.gameplay_honor_points = honor
         if mutation:

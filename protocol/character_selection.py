@@ -8,6 +8,8 @@ known while exposing the fields confirmed by captures and ``static.db4``.
 
 from __future__ import annotations
 
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
+
 import os
 import struct
 from dataclasses import asdict, dataclass, field
@@ -576,7 +578,9 @@ def encode_character_selection(model: CharacterSelection) -> tuple[bytes, int]:
         else:
             writer.write_uint64_le(character.progression_u64)
         writer.write_uint32_le(character.progression_u32)
-        writer.write_uint32_le(character.level)
+        writer.write_uint32_le(
+            min(PLAYER_LEVEL_CAP, max(1, int(character.level)))
+        )
         for value in character.transform:
             writer.write_float(value)
         writer.write_bool(character.flag_a)

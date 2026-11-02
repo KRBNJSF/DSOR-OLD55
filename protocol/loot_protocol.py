@@ -103,6 +103,26 @@ def load_payment_package_contents(
     path = Path(static_database_path)
     database = _open_read_only(path)
     try:
+        required_tables = {
+            str(row[0])
+            for row in database.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        missing_tables = {
+            "_Template_Item",
+            "_Template_PaymentPackages",
+            "_Template_PaymentPackageShowList",
+        } - required_tables
+        if missing_tables:
+            # Older client DB revisions omit the fixed payment-package list.
+            # Callers can then resolve this LootGenItem from the supplied
+            # release loot catalog instead of letting sqlite's OperationalError
+            # abort the inventory-command worker.
+            raise ValueError(
+                "static database has no fixed payment-package tables: "
+                + ", ".join(sorted(missing_tables))
+            )
         rows = database.execute(
             "SELECT p.Id AS PackageId, s.Items AS Items "
             "FROM _Template_Item i "

@@ -190,7 +190,9 @@ class WantedThiefService:
             s.gameplay_wanted_thief = replace(state, mission_ids=missions)
             updated = s.gameplay_currency_state
         s.send_reliable_ordered(encode_server_command_batch((ServerCommand(
-            CURRENCY_CHANGED_COMMAND, updated, LOCAL_PLAYER_ACTOR_ID),), include_terminator=True),
+            CURRENCY_CHANGED_COMMAND, updated,
+            CharacterService._inventory_actor_id(s)),),
+            include_terminator=True),
             track=True, label='wanted-refresh-currency')
         CharacterService._request_account_save(s, 'Wanted mission refresh')
         return True

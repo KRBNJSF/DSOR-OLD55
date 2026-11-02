@@ -29,6 +29,17 @@ class TalentService:
     """Talent presets, allocation, resets, modifiers, and PvP state."""
 
     @staticmethod
+    def _talent_actor_id(s: Session) -> int:
+        """Use the character's current map generation, including after relog."""
+        actor_id = getattr(s, 'gameplay_remote_actor_id', None)
+        if actor_id:
+            return int(actor_id)
+        character = s.gameplay_character
+        if character is not None:
+            return CharacterService._remote_actor_id(character.character_id)
+        return LOCAL_PLAYER_ACTOR_ID
+
+    @staticmethod
     def _talent_effect_key(category_id: int, talent_id: str) -> str:
         return (
             str(talent_id)
@@ -192,7 +203,7 @@ class TalentService:
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ),
             ),
             include_terminator=True,
@@ -265,7 +276,7 @@ class TalentService:
                             for entry in entries
                         ),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ),
             ),
             include_terminator=True,
@@ -537,9 +548,10 @@ class TalentService:
             new_effects = database.status_effect_entries(
                 definition,
                 target_rank=target_rank,
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=CharacterService._talent_actor_id(s),
                 first_instance_id=next_instance_id,
                 server_tick=server_tick,
+                causer_level=character.level,
             )
             talent_modifiers = database.modifiers_for_rank(
                 definition, target_rank
@@ -571,14 +583,14 @@ class TalentService:
                                 for effect in previous_effects
                             ),
                         ),
-                        LOCAL_PLAYER_ACTOR_ID,
+                        CharacterService._talent_actor_id(s),
                     )
                 )
             commands.append(
                 ServerCommand(
                     STATUS_EFFECT_COMMAND,
                     StatusEffect(False, new_effects),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 )
             )
             commands.append(
@@ -661,6 +673,7 @@ class TalentService:
             response_bits,
             label='select-talent',
         )
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
         CharacterService._persist_gameplay_session(
             self, s, reason='talent selection', flush=True
         )
@@ -783,9 +796,10 @@ class TalentService:
                 database.status_effect_entries(
                     definition,
                     target_rank=target_rank,
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=CharacterService._talent_actor_id(s),
                     first_instance_id=next_instance_id,
                     server_tick=server_tick,
+                    causer_level=getattr(s.gameplay_character, 'level', 1),
                 )
                 if target_rank > 0
                 else ()
@@ -798,13 +812,13 @@ class TalentService:
                         False,
                         self._talent_effect_removals(previous_effects),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             if new_effects:
                 commands.append(ServerCommand(
                     STATUS_EFFECT_COMMAND,
                     StatusEffect(False, new_effects),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             commands.append(ServerCommand(
                 TALENT_SELECTION_INFO_COMMAND,
@@ -866,6 +880,7 @@ class TalentService:
             response_bits,
             label="deselect-talent",
         )
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent deselection", flush=True
         )
@@ -951,7 +966,7 @@ class TalentService:
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
                     currency,
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ),
                 ServerCommand(
                     UNLOCK_SKILL_TALENT_PRESELECTION_INFO_COMMAND,
@@ -1162,9 +1177,10 @@ class TalentService:
                 effects = database.status_effect_entries(
                     definition,
                     target_rank=int(selection.field_00),
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=CharacterService._talent_actor_id(s),
                     first_instance_id=next_instance_id,
                     server_tick=server_tick,
+                    causer_level=getattr(s.gameplay_character, 'level', 1),
                 )
                 database.modifiers_for_rank(
                     definition, int(selection.field_00)
@@ -1193,8 +1209,8 @@ class TalentService:
                     field_08=cooldown_tick,
                     field_18=0,
                     field_10=duration_ticks,
-                    field_1c=100,
-                    field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_1c=max(1, int(getattr(s.gameplay_character, 'level', 1))),
+                    field_20=CharacterService._talent_actor_id(s),
                     field_25=False,
                     field_26=False,
                     field_39=False,
@@ -1210,7 +1226,7 @@ class TalentService:
                         False,
                         self._talent_effect_removals(previous_effects),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             if stale_cooldowns:
                 commands.append(ServerCommand(
@@ -1224,19 +1240,19 @@ class TalentService:
                             for effect in stale_cooldowns
                         ),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             if new_effects:
                 commands.append(ServerCommand(
                     STATUS_EFFECT_COMMAND,
                     StatusEffect(False, tuple(new_effects)),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             if cooldown_entry is not None:
                 commands.append(ServerCommand(
                     STATUS_EFFECT_COMMAND,
                     StatusEffect(False, (cooldown_entry,)),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             commands.append(ServerCommand(
                 TALENT_SELECTION_INFO_COMMAND,
@@ -1338,6 +1354,7 @@ class TalentService:
             response_bits,
             label="select-talent-preset",
         )
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
         if cooldown_entry is not None:
             CharacterService._schedule_talent_preset_cooldown(
                 s, cooldown_entry, cooldown[2]
@@ -1444,7 +1461,7 @@ class TalentService:
                         False,
                         self._talent_effect_removals(previous_effects),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             commands.append(ServerCommand(
                 TALENT_SELECTION_INFO_COMMAND,
@@ -1504,6 +1521,7 @@ class TalentService:
             response_bits,
             label="reset-talent-category",
         )
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent category reset", flush=True
         )
@@ -1589,7 +1607,7 @@ class TalentService:
                         False,
                         self._talent_effect_removals(previous_effects),
                     ),
-                    LOCAL_PLAYER_ACTOR_ID,
+                    CharacterService._talent_actor_id(s),
                 ))
             commands.append(ServerCommand(
                 TALENT_SELECTION_INFO_COMMAND,
@@ -1671,6 +1689,7 @@ class TalentService:
             response_bits,
             label="reset-talent-preset",
         )
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent preset reset", flush=True
         )
@@ -1694,7 +1713,7 @@ class TalentService:
             s.gameplay_client_command_state[PVP_FLAG_COMMAND] = request
         CharacterService._accept_gameplay_state_command(s, PVP_FLAG_COMMAND)
         response = encode_pvp_flag_response(
-            request, actor_id=LOCAL_PLAYER_ACTOR_ID
+            request, actor_id=CharacterService._talent_actor_id(s)
         )
         s.send_reliable_ordered(
             response,

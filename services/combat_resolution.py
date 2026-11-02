@@ -1,9 +1,11 @@
 """Combat result serialization and status-effect delivery."""
 
 from __future__ import annotations
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from functools import lru_cache
 from pathlib import Path
+import os
 import sqlite3
 import math
 
@@ -23,6 +25,16 @@ from dso_server.gameplay.status_modifier_runtime import (
 COMBAT_BATCH_COMMAND_BUDGET = 16
 WIRE_UINT32_MAX = 0xFFFFFFFF
 ATTACK_SPEED_BONUS_STACK = "AttacksPerSecondBonus_stack"
+
+
+def _player_world_actor_id(session: Session) -> int:
+    actor_id = int(getattr(session, "gameplay_remote_actor_id", 0) or 0)
+    if actor_id:
+        return actor_id
+    character = getattr(session, "gameplay_character", None)
+    if character is None:
+        return LOCAL_PLAYER_ACTOR_ID
+    return int(CharacterService._remote_actor_id(character.character_id))
 
 
 @lru_cache(maxsize=4)
@@ -130,7 +142,24 @@ def _wire_uint32(value: int) -> int:
 
     return min(WIRE_UINT32_MAX, max(0, int(value)))
 
+
+def _wire_hit_damage_type(hit_tags) -> int:
+    """Return the R225 DamageType enum carried alongside hit tags.
+
+    ``hit_tags`` already contains the resolved skill/status DamageType ids
+    (Physical=0 through Poison=5). Keeping the separate Hit field at a fixed
+    value of 3 mislabeled physical, fire, and healing transitions as
+    Lightning in the client combat presentation.
+    """
+
+    for value in hit_tags or ():
+        damage_type = int(value)
+        if 0 <= damage_type <= 5:
+            return damage_type
+    return 0
+
 COMBAT_TEXT_BY_DAMAGE_TYPE = {
+    0: "DamageDone",
     1: "DamageDoneFire",
     2: "DamageDoneIce",
     3: "DamageDoneLightning",
@@ -162,11 +191,16 @@ def _load_caster_aura_owner_effects(database, value):
 
 
 def _combat_text_type(hit_tags, *, periodic_damage: bool) -> str:
-    """Select elemental floating text only for periodic effect damage."""
+    """Select an explicit label only for periodic damage overrides.
 
+    R225 renders direct hits from the numeric Hit fields and its ordinary or
+    critical reaction. Setting ``DamageDone`` as a string override there
+    selects a text-template path that displays zero, even though the
+    authoritative health transition is correct. DoT hits still need their
+    elemental label to distinguish them from direct damage.
+    """
     if not periodic_damage:
         return ""
-
     for damage_type in hit_tags:
         resource_id = COMBAT_TEXT_BY_DAMAGE_TYPE.get(int(damage_type))
         if resource_id:
@@ -211,7 +245,7 @@ class CombatResolutionService:
         value = StatusEffect(False, (removal,))
         s.send_reliable_ordered(
             encode_status_effect_batch(
-                value, actor_id=LOCAL_PLAYER_ACTOR_ID
+                value, actor_id=_player_world_actor_id(s)
             ),
             track=True,
             label="respawn-protection-cancelled-on-hit",
@@ -231,6 +265,15 @@ class CombatResolutionService:
 
         if int(recovered) <= 0:
             return
+        character = getattr(s, "gameplay_character", None)
+        actor_id = int(
+            getattr(s, "gameplay_remote_actor_id", 0)
+            or (
+                CharacterService._remote_actor_id(character.character_id)
+                if character is not None else 0
+            )
+            or LOCAL_PLAYER_ACTOR_ID
+        )
         hit = Hit(
             server_tick=int(server_tick) & 0xFFFFFFFF,
             hit_tags=(),
@@ -241,9 +284,9 @@ class CombatResolutionService:
             absorbed_damage=0,
             shield_damage=0,
             damage=max(1, _wire_uint32(recovered)),
-            damage_type=3,
-            attacker_actor_id=LOCAL_PLAYER_ACTOR_ID,
-            source_actor_id=LOCAL_PLAYER_ACTOR_ID,
+            damage_type=0,
+            attacker_actor_id=actor_id,
+            source_actor_id=actor_id,
             skill_id=0,
             impact_strength=0.0,
             field_80=False,
@@ -251,7 +294,7 @@ class CombatResolutionService:
             combat_text_type=("HealingSelf" if show_combat_text else ""),
         )
         packet = encode_combat_batch(CombatBatch((
-            HitServerCommand(hit, LOCAL_PLAYER_ACTOR_ID),
+            HitServerCommand(hit, actor_id),
         )))
         s.send_reliable_ordered(
             packet,
@@ -448,7 +491,9 @@ class CombatResolutionService:
                     absorbed_damage=0,
                     shield_damage=0,
                     damage=_wire_uint32(resolution.damage),
-                    damage_type=3,
+                    damage_type=_wire_hit_damage_type(
+                        getattr(resolution, "hit_tags", ())
+                    ),
                     attacker_actor_id=resolution.attacker_actor_id,
                     source_actor_id=(
                         resolution.source_actor_id
@@ -457,7 +502,10 @@ class CombatResolutionService:
                     ),
                     skill_id=0,
                     impact_strength=0.0,
-                    field_80=False,
+                    # In the release225 Hit handler, +0x6c is damage immunity
+                    # (DamageImmunitySelf / DamageImmunityOther -> "Bağışık").
+                    # Only set it when the target actually has damage immunity.
+                    field_80=bool(getattr(resolution, "damage_immune", False)),
                     field_81=False,
                     combat_text_type=_combat_text_type(
                         resolution.hit_tags,
@@ -754,7 +802,7 @@ class CombatResolutionService:
             field_08=start_tick,
             field_18=stack_index,
             field_10=duration,
-            field_1c=100,
+            field_1c=PLAYER_LEVEL_CAP,
             field_20=int(source_actor_id),
             # A detailed record is the create branch. Retail leaves field_25
             # false in every captured detailed combat entry.
@@ -1019,10 +1067,42 @@ class CombatResolutionService:
         )
         if not resolutions:
             return
+        if os.getenv("DSO_TRACE_COMBAT_RESOLUTIONS", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }:
+            for resolution in resolutions:
+                if (
+                    int(getattr(resolution, "damage", 0)) <= 0
+                    and not bool(getattr(resolution, "killed", False))
+                ):
+                    continue
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] combat resolution "
+                    f"label={label} attacker="
+                    f"{int(resolution.attacker_actor_id)} target="
+                    f"{int(resolution.target_actor_id)} damage="
+                    f"{int(resolution.damage)} hp="
+                    f"{int(resolution.current_health)}/"
+                    f"{int(resolution.maximum_health)} "
+                    f"damage_type={_wire_hit_damage_type(resolution.hit_tags)} "
+                    f"tags={tuple(resolution.hit_tags)} "
+                    f"text={_combat_text_type(resolution.hit_tags, periodic_damage=bool(resolution.periodic_damage))!r}"
+                )
         status_command_groups = (
             CharacterService._victim_effect_command_transactions(
                 s, resolutions, include_item_set_procs=include_item_set_procs
             )
+        )
+        player_actor_id = _player_world_actor_id(s)
+        status_command_groups = tuple(
+            tuple(
+                replace(command, actor_id=player_actor_id)
+                if isinstance(command, StatusEffectServerCommand)
+                and int(command.actor_id) == LOCAL_PLAYER_ACTOR_ID
+                else command
+                for command in group
+            )
+            for group in status_command_groups
         )
         batches = CharacterService._combat_batches_for_resolutions(
             resolutions, status_command_groups
@@ -1052,8 +1132,15 @@ class CombatResolutionService:
                 ),
             )
 
-        if any(resolution.killed and int(resolution.target_actor_id) == LOCAL_PLAYER_ACTOR_ID
-               for resolution in resolutions):
+        local_player_actor_ids = {
+            LOCAL_PLAYER_ACTOR_ID,
+            _player_world_actor_id(s),
+        }
+        if any(
+            resolution.killed
+            and int(resolution.target_actor_id) in local_player_actor_ids
+            for resolution in resolutions
+        ):
             CharacterService._notify_player_death(s)
         CharacterService._apply_caster_hosted_hit_effects(s, resolutions)
         CharacterService._apply_receiver_hosted_hit_auras(s, resolutions)
@@ -1427,7 +1514,7 @@ class CombatResolutionService:
                         field_08=start_tick,
                         field_18=stack_index,
                         field_10=duration,
-                        field_1c=100,
+                        field_1c=PLAYER_LEVEL_CAP,
                         field_20=LOCAL_PLAYER_ACTOR_ID,
                         field_25=False,
                         # This is an occurrence/replacement marker, not a
@@ -1592,6 +1679,13 @@ class CombatResolutionService:
                         LOCAL_PLAYER_ACTOR_ID,
                     ),
                 )
+            player_actor_id = _player_world_actor_id(s)
+            commands = [
+                replace(command, actor_id=player_actor_id)
+                if int(command.actor_id) == LOCAL_PLAYER_ACTOR_ID
+                else command
+                for command in commands
+            ]
             finish_effect_step(s.send_reliable_ordered,
                 encode_status_effect_command_batch(
                     StatusEffectCommandBatch(tuple(commands))
@@ -1669,7 +1763,7 @@ class CombatResolutionService:
             s.gameplay_runtime_status_effects.pop(entry.field_04, None)
             removal = CharacterService._consumable_cleanup_entry(entry, server_tick=s.gameplay_chase_server_tick)
         value = StatusEffect(False, (removal,))
-        s.send_reliable_ordered(encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID),
+        s.send_reliable_ordered(encode_status_effect_batch(value, actor_id=_player_world_actor_id(s)),
                                track=True, label='runtime-counted-status-expired')
         if s.gameplay_presence_callback:
             s.gameplay_presence_callback(s, ('status_effects', (value,)))

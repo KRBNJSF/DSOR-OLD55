@@ -122,8 +122,10 @@ a0203_kingscrypt02_03 -> a0203_kingscrypt02
 - `_Template_DifficultyFactors`
 - `_Template_MapTemplate.IgnoreDifficultySelection`
 
-The example access group selects map difficulty `3`. At player level 100 its
-monster level is `100 + 15 = 115`, matching the captured live flow. The
+The example access group selects map difficulty `3`. The R225 server caps
+players at level 55, so that profile's highest player-level example produces
+monster level `55 + 15 = 70`. The captured R261 live flow used level 100 and
+produced level 115. The
 physical map ID is used for map assets and routing; the requested access ID,
 map difficulty, and scaling difficulty are retained in account state and on
 the armed route.

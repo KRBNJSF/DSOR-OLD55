@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import itertools
+from dso_server.runtime import progression_queue
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.protocol.pvp_match_protocol import (
@@ -717,7 +718,19 @@ class MatchmakingService:
                 self, match, reason="a player declined"
             )
         elif everyone:
-            CharacterService._start_battleground_transfer(self, match)
+            scheduler = getattr(self, "_lifecycle_scheduler", None)
+            if scheduler is None:
+                CharacterService._start_battleground_transfer(self, match)
+            else:
+                # This handler runs under the session mutation gate. Transfer
+                # the group on a lifecycle worker so every participant's
+                # deferred progression can drain without lock inversion.
+                handle = scheduler.timer(
+                    0.0,
+                    CharacterService._start_battleground_transfer,
+                    args=(self, match),
+                )
+                handle.start()
 
     @staticmethod
     def _expire_match_acceptance(
@@ -844,6 +857,10 @@ class MatchmakingService:
             if session is None:
                 continue
             try:
+                progression_queue.wait_for_session(session)
+                CharacterService._flush_monster_kill_progress(
+                    self, session,
+                )
                 started = CharacterService._begin_map_transfer(
                     self,
                     session,

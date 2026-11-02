@@ -16,6 +16,7 @@ import threading
 import xml.etree.ElementTree as ElementTree
 
 from dso_server.gameplay.event_system import load_event_catalog, UINT32_MAX
+from dso_server.persistence import static_schema_compat as compat
 from dso_server.services import events as game_events
 from dso_server.paths import DEFAULT_LANGUAGE_ROOT, PACKAGE_ROOT
 from dso_server.runtime.admin_commands import call_admin_command
@@ -59,11 +60,27 @@ def _templates(path, revision, language_directory):
     aliases = _event_title_aliases()
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        bars_col = (
+            "EventProgressBars AS progress_bars"
+            if compat.has_columns(db, "_Template_Events", "EventProgressBars")
+            else "NULL AS progress_bars"
+        )
+        effects_col = (
+            "EventStatusEffects AS status_effects"
+            if compat.has_columns(db, "_Template_Events", "EventStatusEffects")
+            else "NULL AS status_effects"
+        )
+        where_clauses = []
+        if compat.has_columns(db, "_Template_Events", "ClientOnly"):
+            where_clauses.append("COALESCE(ClientOnly,0)=0")
+        if compat.has_columns(db, "_Template_Events", "MapLocal"):
+            where_clauses.append("COALESCE(MapLocal,0)=0")
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         rows = db.execute(
-            "SELECT Id AS template_id,Name AS template_name,LocaleIdTitle AS locale_title,MinPlayerLevel AS min_level,"
-            "MaxPlayerLevel AS max_level,Map AS map_id,TeleportTarget AS teleport_target,"
-            "EventStatusEffects AS status_effects,EventProgressBars AS progress_bars "
-            "FROM _Template_Events WHERE COALESCE(ClientOnly,0)=0 AND COALESCE(MapLocal,0)=0 ORDER BY Id").fetchall()
+            f"SELECT Id AS template_id,Name AS template_name,LocaleIdTitle AS locale_title,MinPlayerLevel AS min_level,"
+            f"MaxPlayerLevel AS max_level,Map AS map_id,TeleportTarget AS teleport_target,"
+            f"{effects_col},{bars_col} "
+            f"FROM _Template_Events {where_sql} ORDER BY Id").fetchall()
     result = []
     for row in rows:
         item = dict(row)
