@@ -36,7 +36,7 @@ def test_scaling_dungeon_has_at_least_ten_champions_at_each_tier(difficulty):
     encounter = load_local_monster_encounter(DEFAULT_STATIC_DB_PATH, 'a0203_kingscrypt02',
                  monster_level=100 + 5*difficulty, scaling_difficulty=difficulty)
     monsters = [c.value for c in encounter.spawn_batch.commands if isinstance(c, NewMonsterServerCommand)]
-    assert sum(m.rank in {'Rank_champion','Rank_leader','Rank_leader_no_entchantments'} for m in monsters) >= 10
+    assert sum('champion' in m.rank or 'leader' in m.rank for m in monsters) >= 10
     assert len({m.actor_id for m in monsters}) == len(monsters)
 
 

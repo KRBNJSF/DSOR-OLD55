@@ -25,11 +25,13 @@ from dso_server.services.pvp_team_identity import battleground_team_for_map
 from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.premium_bags import reconcile_premium_bags
 from dso_server.protocol.membership_protocol import membership_is_active
+from dso_server.protocol.commerce_protocol import load_ingredient_bag_templates
 from dso_server.protocol.inventory_codec import (
     BOOTSTRAP_ITEM_ID,
     BOOTSTRAP_ITEM_TEMPLATE,
     BOOTSTRAP_SECOND_RUNE_ID,
     InventoryInfo,
+    free_inventory_location,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
     repair_r225_two_hand_weapon_allocations,
@@ -54,6 +56,60 @@ from dso_server.gameplay.membership_effects import (
 )
 from dso_server.gameplay.skin_unlocks import repair_skin_source_inventory
 from dso_server.services.admin_effects import restore_admin_effects, limited_admin_speed_entries
+
+
+def reconcile_r225_ingredient_bag(inventory, static_database_path):
+    """Return R225 ingredient-bag items to their bag tabs and slot the rest.
+
+    The client keeps herbs, ores and other authored ingredient templates in
+    dedicated bag tabs addressed by ``field_180``/``field_1a0``. Earlier builds
+    of this server saved them as ordinary storage items, so move those back and
+    give every remaining item an ordinary slot.
+
+    Returns ``(item ids moved into the bag, item ids that stayed unslotted)``.
+    """
+
+    ingredient_templates = load_ingredient_bag_templates(static_database_path)
+    storage_names = ("storage_58", "storage_80", "storage_a8", "storage_d0")
+    bag_ids: set[int] = set()
+    moved_to_bag: list[int] = []
+    for item in inventory.items:
+        item_id = int(item.item_id)
+        if item.template_id not in ingredient_templates:
+            continue
+        bag_ids.add(item_id)
+        if any(item_id in getattr(inventory, name) for name in storage_names):
+            moved_to_bag.append(item_id)
+        for name in storage_names:
+            getattr(inventory, name).pop(item_id, None)
+        if item.template_id not in inventory.field_1a0:
+            inventory.field_1a0.append(item.template_id)
+    if inventory.field_180 or bag_ids:
+        saved_order = [int(value) for value in inventory.field_180]
+        inventory.field_180 = (
+            [item_id for item_id in saved_order if item_id in bag_ids]
+            + [item_id for item_id in sorted(bag_ids) if item_id not in saved_order]
+        )
+    allocated_ids = (
+        set(inventory.equipment_slots)
+        | set(inventory.storage_58)
+        | set(inventory.storage_80)
+        | set(inventory.storage_a8)
+        | set(inventory.storage_d0)
+    )
+    unslotted: list[int] = []
+    for item in inventory.items:
+        item_id = int(item.item_id)
+        if item_id in allocated_ids or item_id in bag_ids:
+            continue
+        location = free_inventory_location(inventory)
+        if location is None:
+            unslotted.append(item_id)
+            continue
+        storage_name, slot = location
+        getattr(inventory, storage_name)[item_id] = slot
+        allocated_ids.add(item_id)
+    return moved_to_bag, unslotted
 
 
 def normalize_stickerbook_entry(entry):
@@ -548,6 +604,16 @@ class PlayerInitializationStateService:
                 print(
                     f"[{GAMEPLAY_SERVICE_NAME}] normalized upgraded item "
                     f"levels for client compatibility: {normalized_item_ids}"
+                )
+            moved_to_bag, unslotted_ids = reconcile_r225_ingredient_bag(
+                inventory, self.static_database_path
+            )
+            if moved_to_bag or unslotted_ids:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] character {character.character_id}: "
+                    f"moved {len(moved_to_bag)} ingredient item(s) into the "
+                    f"ingredient bag {moved_to_bag}; allocated "
+                    f"{len(unslotted_ids)} unslotted item(s) {unslotted_ids}"
                 )
         removed_r225_starters = remove_unsupported_r225_starter_items(
             inventory

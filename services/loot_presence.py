@@ -11,6 +11,11 @@ from dso_server.runtime.transport import Session
 from dso_server.gameplay.mortis_arena import (
     MAP_ID as MORTIS_MAP, UNBOUND as MORTIS_FINAL_FORM, FINAL_GEM_REWARDS,
 )
+from dso_server.gameplay.monster_loot_settings import (
+    configured_boss_drops,
+    difficulty_loot_settings,
+    read_monster_loot_config,
+)
 
 
 class LootPresenceService:
@@ -86,12 +91,12 @@ class LootPresenceService:
         generator = random.Random()
         if event_catalog is None and hasattr(self, "static_database_path"):
             event_catalog = CharacterService._event_catalog(self)
+        loot_cache = (
+            getattr(self, "world_loot_cache", None)
+            or prime_world_loot_cache(encounter.static_database_path)
+        )
+        profile = loot_cache.monster_profiles.get(monster.template_id)
         if event_catalog is not None:
-            loot_cache = (
-                getattr(self, "world_loot_cache", None)
-                or prime_world_loot_cache(encounter.static_database_path)
-            )
-            profile = loot_cache.monster_profiles.get(monster.template_id)
             event_drops = event_catalog.collectible_drops(
                 map_id=event_map_id,
                 player_level=max(1, int(player_level)),
@@ -129,6 +134,41 @@ class LootPresenceService:
         # Database/cache work is pure and can take milliseconds. Generate with
         # provisional IDs, then reserve one exact map-global range in a tiny
         # world-lock transaction.
+        loot_settings = difficulty_loot_settings(map_difficulty)
+        raw_weights = loot_settings.get("rarity_weights")
+        rarity_weights = (
+            tuple(float(raw_weights[k]) for k in ("common", "uncommon", "magic", "rare", "epic"))
+            if isinstance(raw_weights, dict)
+            else (tuple(float(v) for v in raw_weights) if isinstance(raw_weights, (list, tuple)) and len(raw_weights) == 5 else None)
+        )
+        full_loot_config = read_monster_loot_config()
+        gem_cfg = full_loot_config.get("gem_drops", {})
+        gem_drop_chance = gem_cfg.get("normal_mob_chance", 0.01)
+        max_gem_rank = gem_cfg.get("max_gem_rank", "e")
+        elite_min_gems = gem_cfg.get("elite_min_count", 1)
+        elite_max_gems = gem_cfg.get("elite_max_count", 4)
+        monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+        is_boss_mob = bool(
+            (profile is not None and profile.rank_kind in {"boss", "worldboss"})
+            or str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
+            or "boss" in str(getattr(monster, "template_id", "")).casefold()
+        )
+        boss_drops = ()
+        if is_boss_mob:
+            for candidate_map in (
+                str(getattr(session, "gameplay_map_access_id", None) or ""),
+                str(getattr(session, "gameplay_map", None) or ""),
+                str(map_id or ""),
+            ):
+                if candidate_map:
+                    boss_drops = configured_boss_drops(
+                        encounter.static_database_path,
+                        candidate_map,
+                        class_name=class_name,
+                        item_level=max(1, int(monster.level)),
+                    )
+                    if boss_drops:
+                        break
         generation = generate_monster_loot(
             encounter.static_database_path,
             monster.template_id,
@@ -144,6 +184,12 @@ class LootPresenceService:
             extra_boss_gems=int(
                 getattr(socket_evaluation, "boss_bonus_gems", 0)
             ),
+            rarity_weights=rarity_weights,
+            monster_rank=monster_rank_val,
+            gem_drop_chance=gem_drop_chance,
+            max_gem_rank=max_gem_rank,
+            elite_min_gems=elite_min_gems,
+            elite_max_gems=elite_max_gems,
             guaranteed_gem_templates=(
                 FINAL_GEM_REWARDS
                 if str(encounter.map_id).casefold() == MORTIS_MAP
@@ -153,6 +199,10 @@ class LootPresenceService:
             additional_instant_consumables=event_drops,
             position_projector=position_projector,
             additional_event_loot=event_loot,
+            additional_boss_loot=boss_drops,
+            boss_drop_settings=full_loot_config.get("boss_drops"),
+            item_find_bonus_percent=float(loot_settings["item_find_bonus_percent"]),
+            currency_stack_multiplier=loot_settings["currency_stack_multiplier"],
         )
         generation = apply_socket_drop_amounts(
             socket_evaluation,

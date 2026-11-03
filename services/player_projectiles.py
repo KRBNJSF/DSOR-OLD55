@@ -423,6 +423,28 @@ class PlayerProjectileService:
                             socket_evaluation = (
                                 s.gameplay_socket_effect_evaluation
                             )
+                        from dso_server.gameplay.monster_loot_settings import configured_boss_drops, read_monster_loot_config
+                        monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+                        is_boss_mob = bool(
+                            str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
+                            or "boss" in str(getattr(monster, "template_id", "")).casefold()
+                        )
+                        boss_drops = ()
+                        if is_boss_mob:
+                            for candidate_map in (
+                                str(getattr(s, "gameplay_map_access_id", None) or ""),
+                                str(getattr(s, "gameplay_map", None) or ""),
+                                str(getattr(encounter, "map_id", "") or ""),
+                            ):
+                                if candidate_map:
+                                    boss_drops = configured_boss_drops(
+                                        encounter.static_database_path,
+                                        candidate_map,
+                                        class_name=class_name,
+                                        item_level=max(1, int(monster.level)),
+                                    )
+                                    if boss_drops:
+                                        break
                         loot_generation = generate_monster_loot(
                             encounter.static_database_path,
                             monster.template_id,
@@ -445,6 +467,9 @@ class PlayerProjectileService:
                                     0,
                                 )
                             ),
+                            monster_rank=monster_rank_val,
+                            additional_boss_loot=boss_drops,
+                            boss_drop_settings=read_monster_loot_config().get("boss_drops"),
                             position_projector=lambda candidate: (
                                 combat.ground_loot_position(
                                     resolution.target_actor_id,

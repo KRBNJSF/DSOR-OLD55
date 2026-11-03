@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import sqlite3
 
 from dso_server.runtime.context import *
+from dso_server.protocol.commerce_protocol import PurchasePrice
 from dso_server.runtime.admin_commands import track_inventory_reward
 from dso_server.runtime.transport import Session
 from dso_server.services.events import EVENT_NOTIFICATION_KIND
@@ -1034,8 +1036,6 @@ class CommerceService:
             if any(entry.offer_id.startswith("quickbar_") for entry in transaction.entries):
                 # The bar's plus button buys a direct offer without opening
                 # an NPC shop. Validate its tier and price independently.
-                import sqlite3
-                from dso_server.protocol.commerce_protocol import PurchasePrice
                 if len(transaction.entries) != 1 or transaction.field_80:
                     raise ValueError("invalid quickbar extension transaction")
                 entry = transaction.entries[0]
@@ -1098,8 +1098,171 @@ class CommerceService:
                 CharacterService._request_account_save(s, "quickbar extension purchase", flush=True)
                 return
             if transaction.shop_id != open_shop_id:
+                # The chest's lockpick prompt can submit several lockpick
+                # offer rows (or set the transaction mode bit) without an
+                # NPC shop context. Resolve each submitted offer from static
+                # data and accept this narrow transaction only when every
+                # row is a priced lockpick offer.
+                direct_lockpick_rows = []
+                if transaction.entries:
+                    with sqlite3.connect(
+                        self.static_database_path.resolve().as_uri() + "?mode=ro", uri=True
+                    ) as database:
+                        for entry in transaction.entries:
+                            if entry is None or not 1 <= entry.amount <= 1000:
+                                direct_lockpick_rows = []
+                                break
+                            row = database.execute(
+                                "SELECT PriceRC, Item, Amount FROM _Template_Offer "
+                                "WHERE Id=? COLLATE NOCASE",
+                                (entry.offer_id,),
+                            ).fetchone()
+                            if (
+                                row is None
+                                or str(row[1] or "").casefold() != "lockpick"
+                                or int(row[0] or 0) <= 0
+                            ):
+                                direct_lockpick_rows = []
+                                break
+                            direct_lockpick_rows.append((entry, row))
+                if direct_lockpick_rows:
+                    if inventory is None or currency is None or character is None:
+                        raise ValueError("player inventory is not initialized")
+                    lockpick_count = sum(
+                        max(1, int(row[2] or 1)) * entry.amount
+                        for entry, row in direct_lockpick_rows
+                    )
+                    price = PurchasePrice(rc=sum(
+                        int(row[0]) * entry.amount
+                        for entry, row in direct_lockpick_rows
+                    ))
+                    definition = load_purchase_item_definition(
+                        self.static_database_path, "lockpick",
+                    )
+                    currency, game_currencies, game_currency_update = debit_purchase_currency(
+                        currency, game_currencies, price,
+                        shop_currency_resource=None,
+                    )
+                    mutation = add_purchased_item(
+                        inventory, definition, lockpick_count,
+                        next_item_id=next_item_id,
+                        item_level=max(1, int(character.level)),
+                    )
+                    commands = [
+                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
+                        ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
+                    ]
+                    if game_currency_update is not None:
+                        commands.append(ServerCommand(
+                            GAME_CURRENCY_CHANGED_COMMAND,
+                            game_currency_update, LOCAL_PLAYER_ACTOR_ID,
+                        ))
+                    commands.extend((
+                        ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
+                        ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
+                    ))
+                    packet, packet_bits = encode_server_command_batch(
+                        tuple(commands), include_terminator=True,
+                    )
+                    with s.flow_lock:
+                        s.gameplay_currency_state = currency
+                        s.gameplay_game_currencies = game_currencies
+                        s.gameplay_inventory = inventory
+                        s.gameplay_next_item_id = mutation.next_item_id
+                    s.send_reliable_ordered_split(
+                        packet, total_bit_length=packet_bits,
+                        track=True, label_prefix="direct-lockpick-purchase",
+                    )
+                    self._credit_tier_spender_progress(s, price.rc)
+                    self._season_pass_feed(s, "SpendRealCurrency", count=price.rc)
+                    CharacterService._persist_gameplay_session(
+                        self, s, reason="direct lockpick transaction",
+                    )
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] handled direct lockpick "
+                        f"purchase ({lockpick_count} lockpick(s) for {price.rc} Andermant)"
+                    )
+                    return
+                # Some global offers are submitted directly from the store
+                # without opening an NPC shop. Accept only a single offer
+                # explicitly marked DirectlyBuyOffer in static data; this
+                # covers the Andermant lockpick buttons while preserving the
+                # normal open-shop validation for every other transaction.
+                if len(transaction.entries) == 1 and not transaction.field_80:
+                    direct_entry = transaction.entries[0]
+                    if not 1 <= direct_entry.amount <= 1000:
+                        raise ValueError("transaction amount is outside 1..1000")
+                    with sqlite3.connect(
+                        self.static_database_path.resolve().as_uri() + "?mode=ro", uri=True
+                    ) as database:
+                        row = database.execute(
+                            "SELECT PriceRC, Item, Amount, DirectlyBuyOffer, "
+                            "ScaleToPlayerLevel FROM _Template_Offer WHERE Id=?",
+                            (direct_entry.offer_id,),
+                        ).fetchone()
+                    if (
+                        row is not None
+                        and (row[3] or str(row[1] or "").casefold() == "lockpick")
+                        and int(row[0] or 0) > 0
+                    ):
+                        if inventory is None or currency is None or character is None:
+                            raise ValueError("player inventory is not initialized")
+                        definition = load_purchase_item_definition(
+                            self.static_database_path, str(row[1]),
+                        )
+                        price = PurchasePrice(rc=int(row[0]) * direct_entry.amount)
+                        currency, game_currencies, game_currency_update = debit_purchase_currency(
+                            currency, game_currencies, price,
+                            shop_currency_resource=None,
+                        )
+                        mutation = add_purchased_item(
+                            inventory, definition,
+                            max(1, int(row[2] or 1)) * direct_entry.amount,
+                            next_item_id=next_item_id,
+                            item_level=max(1, int(character.level)),
+                        )
+                        commands = [
+                            ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
+                            ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
+                        ]
+                        if game_currency_update is not None:
+                            commands.append(ServerCommand(
+                                GAME_CURRENCY_CHANGED_COMMAND,
+                                game_currency_update, LOCAL_PLAYER_ACTOR_ID,
+                            ))
+                        commands.extend((
+                            ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
+                            ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
+                        ))
+                        packet, packet_bits = encode_server_command_batch(
+                            tuple(commands), include_terminator=True,
+                        )
+                        with s.flow_lock:
+                            s.gameplay_currency_state = currency
+                            s.gameplay_game_currencies = game_currencies
+                            s.gameplay_inventory = inventory
+                            s.gameplay_next_item_id = mutation.next_item_id
+                        s.send_reliable_ordered_split(
+                            packet, total_bit_length=packet_bits,
+                            track=True, label_prefix="direct-offer-purchase",
+                        )
+                        self._credit_tier_spender_progress(s, price.rc)
+                        self._season_pass_feed(s, "SpendRealCurrency", count=price.rc)
+                        CharacterService._persist_gameplay_session(
+                            self, s, reason="direct offer transaction",
+                        )
+                        print(
+                            f"[{GAMEPLAY_SERVICE_NAME}] handled direct offer "
+                            f"{direct_entry.offer_id!r}: delivered "
+                            f"{[(item.template_id, item.amount) for item in mutation.changed_items]} "
+                            f"for {price.rc} Andermant"
+                        )
+                        return
                 raise ValueError(
-                    "transaction does not match the currently opened shop"
+                    "transaction does not match the currently opened shop "
+                    f"(transaction_shop={transaction.shop_id!r}, "
+                    f"open_shop={open_shop_id!r}, field_80={transaction.field_80}, "
+                    f"entries={[(entry.offer_id, entry.amount) if entry else None for entry in transaction.entries]!r})"
                 )
             if (
                 inventory is None
@@ -1272,14 +1435,22 @@ class CommerceService:
             changed_item_ids = tuple(
                 int(item.item_id) for item in changed_items
             )
+            roll_difficulty = max(
+                (
+                    offer.base_enchantment_tier_override
+                    for _, offer, _ in purchases
+                    if offer.base_enchantment_tier_override >= 0
+                ),
+                default=int(s.gameplay_map_difficulty),
+            )
             enchanted_item_ids = roll_new_equipment_enchantments(
                 self.static_database_path,
                 inventory,
                 changed_item_ids,
                 class_name=CLASS_NAMES[int(character.class_id)].lower(),
-                map_difficulty=int(s.gameplay_map_difficulty),
+                map_difficulty=roll_difficulty,
             )
-            if enchanted_item_ids:
+            if max_roll_item_ids:
                 items_by_id = {
                     int(item.item_id): item for item in inventory.items
                 }
@@ -1287,8 +1458,15 @@ class CommerceService:
                     item = items_by_id.get(item_id)
                     if item is None:
                         continue
+                    item.field_18 = 14469
+                    tier_override = int(item.field_38) if int(item.field_38) > 0 else 7
                     item.enchantments = [
-                        replace(enchantment, value=1.0)
+                        replace(
+                            enchantment,
+                            value=1.0,
+                            field_08=tier_override,
+                            field_0c=item.item_level,
+                        )
                         for enchantment in item.enchantments
                     ]
                 changed_items = [

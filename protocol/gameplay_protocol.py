@@ -2624,6 +2624,9 @@ class NewMonster:
     rank: str
     field_f0: str
     actor_id: int
+    # Full ``_Template_MonsterRanks.Id`` the client must resolve when
+    # ``field_e4`` is set. Empty keeps the historical canonical family.
+    rank_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -2650,12 +2653,28 @@ class MonsterSpawnBatch:
     commands: tuple[NewMonsterServerCommand | StatusEffectServerCommand, ...]
 
 
+def _canonical_monster_rank(rank: str) -> str:
+    r = str(rank or "").removeprefix("Rank_").casefold()
+    if "champion" in r:
+        return "champion"
+    if "leader" in r:
+        return "leader"
+    if "guardian" in r:
+        return "guardian"
+    if "worldboss" in r:
+        return "worldboss"
+    if "boss" in r or "sentinel" in r:
+        return "boss"
+    return "monster"
+
+
 def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
     writer.write_string(value.template_id)
     writer.write_uint32_le(len(value.stats))
     for stat in value.stats:
         writer.write_uint8(stat.kind)
         writer.write_float(stat.value)
+    wire_rank = value.rank_id or _canonical_monster_rank(value.rank)
     if is_release225():
         writer.write_uint32_le(int(value.field_88))
         writer.write_uint32_le(int(value.field_9c))
@@ -2669,7 +2688,7 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
         writer.write_bool(value.field_dc)
         writer.write_uint32_le(value.field_e0)
         writer.write_bool(value.field_e4)
-        writer.write_string(value.rank)
+        writer.write_string(wire_rank)
         writer.write_string(value.field_f0)
         writer.write_uint32_le(value.actor_id)
         return
@@ -2687,7 +2706,7 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
     writer.write_bool(value.field_dc)
     writer.write_uint32_le(value.field_e0)
     writer.write_bool(value.field_e4)
-    writer.write_string(value.rank)
+    writer.write_string(wire_rank)
     writer.write_string(value.field_f0)
     writer.write_uint32_le(value.actor_id)
 
@@ -2732,26 +2751,44 @@ def _read_new_monster_body(reader: BitReader) -> NewMonster:
             rank,
             field_f0,
             actor_id,
+            rank_id=rank if field_e4 else "",
         )
+    field_88 = reader.read_uint64_le()
+    field_90 = reader.read_uint64_le()
+    field_98 = reader.read_uint32_le()
+    field_9c = reader.read_uint32_le()
+    field_a0 = reader.read_float()
+    position = tuple(reader.read_float() for _ in range(3))
+    category = reader.read_uint8()
+    field_c4 = reader.read_uint32_le()
+    placement = _read_actor_placement(reader)
+    field_d8 = reader.read_uint32_le()
+    field_dc = reader.read_bool()
+    field_e0 = reader.read_uint32_le()
+    field_e4 = reader.read_bool()
+    rank = reader.read_string()
+    field_f0 = reader.read_string()
+    actor_id = reader.read_uint32_le()
     return NewMonster(
         template_id,
         stats,
-        reader.read_uint64_le(),
-        reader.read_uint64_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_float(),
-        tuple(reader.read_float() for _ in range(3)),
-        reader.read_uint8(),
-        reader.read_uint32_le(),
-        _read_actor_placement(reader),
-        reader.read_uint32_le(),
-        reader.read_bool(),
-        reader.read_uint32_le(),
-        reader.read_bool(),
-        reader.read_string(),
-        reader.read_string(),
-        reader.read_uint32_le(),
+        field_88,
+        field_90,
+        field_98,
+        field_9c,
+        field_a0,
+        position,
+        category,
+        field_c4,
+        placement,
+        field_d8,
+        field_dc,
+        field_e0,
+        field_e4,
+        rank,
+        field_f0,
+        actor_id,
+        rank_id=rank if field_e4 else "",
     )
 
 

@@ -119,3 +119,35 @@ def test_r225_new_monster_wire_layout():
     decoded = decode_monster_spawn_batch(payload, bits)
     assert decoded.commands[0].value.actor_id == 0x103c1
     assert decoded.commands[0].value.template_id == 'skeleton_warrior'
+
+
+def test_r225_new_monster_rank_override_round_trip():
+    from dso_server.protocol.gameplay_protocol import (
+        NewMonster, ActorPlacement, MonsterStat, NewMonsterServerCommand,
+        MonsterSpawnBatch, encode_monster_spawn_batch, decode_monster_spawn_batch,
+    )
+    m = NewMonster(
+        template_id='a0504_g_gen_skeleton_archer',
+        stats=(MonsterStat(0, 100.0),),
+        field_88=5000,
+        field_90=5000,
+        field_98=0,
+        field_9c=14,
+        field_a0=0.0,
+        position=(10.0, 20.0, 30.0),
+        category=0,
+        field_c4=0,
+        placement=ActorPlacement(0x10001, 0x103c1, 2, False, False),
+        field_d8=0,
+        field_dc=True,
+        field_e0=0xFFFFFFFF,
+        field_e4=True,
+        rank='leader',
+        field_f0='',
+        actor_id=0x103c1,
+        rank_id='leader_scalingDungeon',
+    )
+    payload, bits = encode_monster_spawn_batch(MonsterSpawnBatch((NewMonsterServerCommand(m),)))
+    decoded = decode_monster_spawn_batch(payload, bits).commands[0].value
+    assert decoded.field_e4 is True
+    assert decoded.rank_id == 'leader_scalingDungeon'

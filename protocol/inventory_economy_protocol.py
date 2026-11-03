@@ -955,7 +955,10 @@ def refresh_item_economy_values(
     )
 
     path = str(Path(static_database_path))
-    row = _item_economy_row(path, item.template_id)
+    try:
+        row = _item_economy_row(path, item.template_id)
+    except (ValueError, KeyError):
+        return item
     item.field_30 = item_stack_vc_value(item, row)
     if force_melt_value or int(item.field_34) <= 0:
         enchantments = {

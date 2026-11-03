@@ -541,3 +541,18 @@ def test_multiple_pending_bookings_credit_shared_wallet_once_each(cms):
     assert cms.store.get(44).currency.andermant == 150
     cms.service.delivery.deliver(42)
     assert cms.store.get(44).currency.andermant == 150
+
+
+def test_unlock_all_recipes_handles_database_without_achievement_reference(cms):
+    cookie, csrf = login(cms)
+    code, res, _ = request(
+        cms, "POST", "/api/characters/42/unlock-all-recipes", {"reason": "Unlock all test"}, cookie, csrf
+    )
+    assert code == 200, res
+    assert res["ok"] is True
+    assert res["newly_unlocked"] > 0
+    assert res["total_unlocked"] > 0
+    saved = cms.store.get(42)
+    assert len(saved.recipe_book_resources) == res["total_unlocked"]
+    assert any(row["action"] == "character.recipes.unlock_all"
+               for row in cms.service.repository.history("admin_audit")["rows"])

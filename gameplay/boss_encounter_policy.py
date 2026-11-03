@@ -412,7 +412,7 @@ def _select_boss_spawn_candidates(
     override = _BOSS_TEMPLATE_OVERRIDES.get(str(map_id).casefold())
     if override and _is_concrete_boss(static_database_path, override):
         anchor = rows[0]
-        return ((anchor[0], anchor[1], override, -1),)
+        return ((*anchor[:2], override, -1, *anchor[4:]),)
     return rows
 
 

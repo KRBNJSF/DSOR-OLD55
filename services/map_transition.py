@@ -12,6 +12,7 @@ decoder (one u32).
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -29,6 +30,7 @@ from dso_server.protocol.gameplay_protocol import (
 from dso_server.gameplay.map_event_state import map_key
 from dso_server.gameplay.map_difficulty_state import (
     is_concrete_map_access,
+    map_entry_requirements,
     map_teleport_access_group_override,
 )
 from dso_server.gameplay.quest_content import QUEST_STATE_ACCEPTED, active_tasks
@@ -42,6 +44,26 @@ LOGOUT_COUNTDOWN_SECONDS = 10.0
 _LEGACY_EXIT_URL_REDIRECTS = {
     ("f4102_dun", "f4102_exit_to_f4100"): ("f4100_hub", "f4102_dun"),
 }
+
+
+def _charge_after_armed_travel_item(requirements, template_id: str):
+    """Drop the ration the armed travel item already paid for.
+
+    A scaling MapConfig's ``TeleportKeyId`` is the access window's total
+    price for that difficulty, travel item included.  The armed one is
+    consumed before this list is charged, so its template is billed for the
+    remainder only.
+    """
+
+    return tuple(
+        discounted
+        for discounted in (
+            replace(requirement, amount=requirement.amount - 1)
+            if requirement.template_id == template_id else requirement
+            for requirement in requirements
+        )
+        if discounted.amount > 0
+    )
 
 
 class MapTransitionService:
@@ -353,6 +375,79 @@ class MapTransitionService:
             "character selection"
         )
 
+    def _entry_key_requirements(
+            self, s: Session, access, *,
+            include_teleport: bool = False) -> tuple:
+        """Authored entry keys for a resolved destination access row.
+
+        ``include_teleport`` adds the map-access window's ``TeleportKeyId``
+        list.  Only the travel-item path asks for it: that list is the price
+        the window shows for the chosen difficulty, travel ration included.
+        """
+
+        active_event_ids = set(
+            CharacterService._event_catalog(self).active_template_ids()
+        )
+        if is_release225():
+            # R225 difficulty gates are installed into the client's
+            # EventUpdate, not the schedule, so the catalog cannot see them.
+            from dso_server.services.events import (
+                _release225_difficulty_key_state,
+            )
+            updates, _progress = _release225_difficulty_key_state(
+                self.static_database_path
+            )
+            active_event_ids.update(
+                entry.event_name for entry in updates
+            )
+        return map_entry_requirements(
+            self.static_database_path,
+            access,
+            include_teleport=include_teleport,
+            active_event_ids=active_event_ids,
+        )
+
+    @staticmethod
+    def _consume_entry_keys(s: Session, requirements) -> object | None:
+        """Take the entry keys, or raise before changing any session state."""
+
+        if not requirements:
+            return None
+        with s.flow_lock:
+            inventory = s.gameplay_inventory
+            if inventory is None:
+                raise ValueError("the map entry requires an inventory")
+            carried: dict[str, int] = {}
+            for item in inventory.items:
+                carried[item.template_id] = (
+                    carried.get(item.template_id, 0) + int(item.amount)
+                )
+            missing = [
+                f"{requirement.amount}x {requirement.template_id} "
+                f"(carried {carried.get(requirement.template_id, 0)})"
+                for requirement in requirements
+                if carried.get(requirement.template_id, 0) < requirement.amount
+            ]
+            if missing:
+                raise ValueError(
+                    "the map entry requires " + ", ".join(missing)
+                )
+            builder = InventoryMutationBuilder(
+                inventory, s.gameplay_next_item_id
+            )
+            for requirement in requirements:
+                builder.consume_template(
+                    requirement.template_id,
+                    requirement.amount,
+                    preserve_item_ids=True,
+                )
+            mutation = builder.finish()
+            s.gameplay_inventory = mutation.inventory
+            s.gameplay_next_item_id = max(
+                int(s.gameplay_next_item_id), int(mutation.next_item_id),
+            )
+        return mutation
+
     def _begin_map_transfer(
             self, s: Session, destination_map_id: str, *,
             spawn_position=None, reason: str,
@@ -550,6 +645,9 @@ class MapTransitionService:
     def _activate_map_exit(
             self, s: Session, definition, *, trigger: str,
             destination_access_id: str | None = None) -> bool:
+        consumed_entry_keys = False
+        original_inventory = None
+        original_next_item_id = 0
         try:
             character = s.gameplay_character
             selected_access_id = str(
@@ -608,6 +706,23 @@ class MapTransitionService:
                     f"{definition.name!r} has no matching destination entry; "
                     f"using respawn point ({exc})"
                 )
+            entry_requirements = CharacterService._entry_key_requirements(
+                self, s, destination_access
+            )
+            if entry_requirements:
+                with s.flow_lock:
+                    original_inventory = copy.deepcopy(s.gameplay_inventory)
+                    original_next_item_id = int(s.gameplay_next_item_id)
+                CharacterService._consume_entry_keys(s, entry_requirements)
+                consumed_entry_keys = True
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] map exit "
+                    f"{definition.name!r} consumed entry keys: "
+                    + ", ".join(
+                        f"{requirement.amount}x {requirement.template_id}"
+                        for requirement in entry_requirements
+                    )
+                )
             started = CharacterService._begin_map_transfer(
                 self,
                 s,
@@ -620,12 +735,20 @@ class MapTransitionService:
                 ),
             )
         except (OSError, ValueError) as exc:
+            if consumed_entry_keys:
+                with s.flow_lock:
+                    s.gameplay_inventory = original_inventory
+                    s.gameplay_next_item_id = original_next_item_id
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] rejected map exit "
                 f"{definition.name!r} ({trigger}): {exc}"
             )
             return False
         if not started:
+            if consumed_entry_keys:
+                with s.flow_lock:
+                    s.gameplay_inventory = original_inventory
+                    s.gameplay_next_item_id = original_next_item_id
             return False
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] activated map exit via {trigger}: "
@@ -1303,6 +1426,7 @@ class MapTransitionService:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected quest-locked map travel to {map_id!r}")
             return
         consumed_travel_item = False
+        consumed_entry_keys = False
         if pending is not None:
             if float(pending.get("expires_at", 0.0)) < time.perf_counter():
                 with s.flow_lock:
@@ -1342,9 +1466,21 @@ class MapTransitionService:
                     player_level=player_level,
                     scaling_difficulty=difficulty,
                 )
+                expected_target_norm = re.sub(
+                    r"_\d\d_", "_XX_", str(pending["target_map_id"])
+                ).casefold()
+                requested_target_norm = re.sub(
+                    r"_\d\d_", "_XX_", str(map_id)
+                ).casefold()
+                expected_group_norm = re.sub(
+                    r"_\d\d_", "_XX_", expected_access.access_group_id
+                ).casefold()
+                requested_group_norm = re.sub(
+                    r"_\d\d_", "_XX_", requested_access.access_group_id
+                ).casefold()
                 if (
-                    expected_access.access_group_id.casefold()
-                    != requested_access.access_group_id.casefold()
+                    expected_target_norm != requested_target_norm
+                    and expected_group_norm != requested_group_norm
                 ):
                     print(
                         f"[{GAMEPLAY_SERVICE_NAME}] rejected TravelItem "
@@ -1409,18 +1545,40 @@ class MapTransitionService:
                 print(f"[{GAMEPLAY_SERVICE_NAME}] rejected travel to {map_id!r}: {stone_price} copper needed")
                 return
         try:
+            access = resolve_map_access(
+                self.static_database_path,
+                map_id,
+                player_level=max(1, int(getattr(character, "level", 1))),
+                scaling_difficulty=difficulty,
+            )
             if getattr(request, "entry_name", None):
-                access = resolve_map_access(self.static_database_path, map_id,
-                    player_level=max(1, int(getattr(character, "level", 1))),
-                    scaling_difficulty=difficulty)
                 spawn_position = load_local_entry_position(
                     self.static_database_path, access.physical_map_id, request.entry_name)
             elif spawn_position is None:
-                access = resolve_map_access(self.static_database_path, map_id,
-                    player_level=max(1, int(getattr(character, "level", 1))),
-                    scaling_difficulty=difficulty)
                 spawn_position = load_local_travel_point_position(
                     self.static_database_path, access.physical_map_id)
+            entry_requirements = CharacterService._entry_key_requirements(
+                self, s, access, include_teleport=consumed_travel_item,
+            )
+            if consumed_travel_item:
+                entry_requirements = _charge_after_armed_travel_item(
+                    entry_requirements, str(pending["template_id"])
+                )
+            if entry_requirements:
+                CharacterService._consume_entry_keys(
+                    s, entry_requirements
+                )
+                consumed_entry_keys = True
+                paid = ", ".join(
+                    f"{requirement.amount}x {requirement.template_id}"
+                    for requirement in entry_requirements
+                )
+                if consumed_travel_item:
+                    paid += f", 1x {pending['template_id']} (armed)"
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] travel to {map_id!r} "
+                    f"consumed entry keys: {paid}"
+                )
             started = CharacterService._begin_map_transfer(
                 self,
                 s,
@@ -1434,7 +1592,7 @@ class MapTransitionService:
                 scaling_difficulty=difficulty,
             )
         except (OSError, ValueError) as exc:
-            if consumed_travel_item:
+            if consumed_travel_item or consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
                     s.gameplay_next_item_id = original_next_item_id
@@ -1442,7 +1600,7 @@ class MapTransitionService:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected map travel: {exc}")
             return
         if not started:
-            if consumed_travel_item:
+            if consumed_travel_item or consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
                     s.gameplay_next_item_id = original_next_item_id

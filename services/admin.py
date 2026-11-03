@@ -25,6 +25,14 @@ from dso_server.gameplay.quest_content import (
 from dso_server.gameplay.achievement_content import (
     AchievementProgress, complete_achievement, load_achievement_catalog,
 )
+from dso_server.gameplay.monster_loot_settings import (
+    DEFAULT_MONSTER_LOOT_CONFIG_PATH,
+    _parse_boss_drops,
+    cms_region_catalog,
+    read_monster_loot_config,
+    region_equipment,
+    save_monster_loot_config,
+)
 from dso_server.persistence.admin_registry import AdminRepository
 from dso_server.persistence.npc_shop_overrides import NpcShopOverrideStore
 from dso_server.protocol.character_selection import CLASS_NAMES
@@ -631,7 +639,7 @@ class AdminService:
             copied_ids.add(new_id)
             inventory.items.append(duplicate)
 
-            if old_id in source_ingredients:
+            if old_id in source_ingredients and not is_release225():
                 inventory.field_180.append(new_id)
             else:
                 old_bank = source_banks.get(old_id)
@@ -805,6 +813,9 @@ class AdminService:
         with closing(sqlite3.connect(
             f"file:{self.static_database_path.as_posix()}?mode=ro", uri=True,
         )) as database:
+            cols = {
+                r[1] for r in database.execute("PRAGMA table_info(_Template_CraftingRecipes)").fetchall()
+            }
             all_resources = {
                 str(row[0]) for row in database.execute(
                     "SELECT DISTINCT RecipeItemReference "
@@ -812,7 +823,7 @@ class AdminService:
                     "WHERE RecipeItemReference IS NOT NULL "
                     "AND RecipeItemReference<>''"
                 )
-            }
+            } if "RecipeItemReference" in cols else set()
             recipe_achievement_ids = {
                 str(row[0]).casefold() for row in database.execute(
                     "SELECT DISTINCT AchievementReference "
@@ -820,7 +831,7 @@ class AdminService:
                     "WHERE AchievementReference IS NOT NULL "
                     "AND AchievementReference<>''"
                 )
-            }
+            } if "AchievementReference" in cols else set()
         previous = set(state.recipe_book_resources)
         resources = tuple(sorted(previous | all_resources))
         achievements = {
@@ -1176,6 +1187,33 @@ class AdminService:
         if path == "/api/maps":
             return page([m for m in map_catalog(self.static_database_path)
                          if search in m["map_id"].casefold() or search in m["type"].casefold()], query)
+        if path == "/api/monster-drops":
+            config = read_monster_loot_config(DEFAULT_MONSTER_LOOT_CONFIG_PATH)
+            regions = cms_region_catalog(self.static_database_path)
+            selected_region = str(query.get("region", ""))
+            region_data = next((row for row in regions if row["region"] == selected_region), None)
+            if region_data is not None:
+                configured = config["region_drops"].get(selected_region)
+                by_id = {entry["template_id"]: entry for entry in configured or ()}
+                items = []
+                default_chance = float(config.get("boss_drops", {}).get("default_chance_percent", 15.0))
+                for item in region_data["items"]:
+                    rule = by_id.get(item["Id"])
+                    items.append({
+                        "template_id": item["Id"], "name": item["Name"],
+                        "rarity": item["DefaultRarity"], "class": item["CharClass"],
+                        "min_level": item["MinDropLevel"], "max_level": item["MaxDropLevel"],
+                        "chance_percent": float(rule.get("chance_percent", default_chance)) if rule else default_chance,
+                        "enabled": bool(rule.get("enabled", True)) if rule else True,
+                    })
+            else:
+                items = []
+            return {
+                "config": config,
+                "regions": [{"id": row["region"], "name": row.get("display_name", row["region"])} for row in regions],
+                "selected_region": selected_region,
+                "items": items,
+            }
         if path == "/api/npc-shops":
             return page(self.npc_shop_overrides.list_shops(search), query)
         if path.startswith("/api/npc-shops/"):
@@ -1316,6 +1354,44 @@ class AdminService:
             with self._lock:
                 self._sessions.pop(token, None)
             return {"ok": True}
+        if path == "/api/monster-drops":
+            reason = reason_from(payload)
+            config = read_monster_loot_config(DEFAULT_MONSTER_LOOT_CONFIG_PATH)
+            changed = []
+            if "boss_drops" in payload:
+                config["boss_drops"] = _parse_boss_drops(payload["boss_drops"])
+                changed.append("boss_drops")
+            if "difficulty" in payload or "elite_population" in payload:
+                config["difficulty"] = payload.get("difficulty", config["difficulty"])
+                config["elite_population"] = payload.get("elite_population", config["elite_population"])
+                changed.extend(("difficulty", "elite_population"))
+            if "region" in payload:
+                region = str(payload.get("region", ""))
+                entries = payload.get("items")
+                catalog_map = {row["region"]: {item["Id"] for item in row["items"]} for row in cms_region_catalog(self.static_database_path)}
+                if region not in catalog_map:
+                    raise ValueError("unknown map region")
+                if not isinstance(entries, list):
+                    raise ValueError("region items must be a list")
+                eligible = catalog_map[region]
+                clean = []
+                for item in entries:
+                    if not isinstance(item, dict) or item.get("template_id") not in eligible:
+                        raise ValueError("drop item is not a unique or set item for this region")
+                    clean.append({
+                        "template_id": item["template_id"],
+                        "chance_percent": max(0.0, min(100.0, float(item.get("chance_percent", 15.0)))),
+                        "enabled": bool(item.get("enabled", True)),
+                    })
+                config["region_drops"][region] = clean
+                changed.append(f"region:{region}")
+            if not changed:
+                raise ValueError("no monster drop settings were provided")
+            saved = save_monster_loot_config(config, DEFAULT_MONSTER_LOOT_CONFIG_PATH)
+            self.repository.audit(account.username, "monster_drops.update", 0, {
+                "changed": changed, "reason": reason,
+            })
+            return {"ok": True, "config": saved, "changed": changed}
         reason = reason_from(payload)
         if path.startswith("/api/npc-shops/"):
             parts = path.strip("/").split("/")

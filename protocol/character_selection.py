@@ -167,6 +167,9 @@ class BitReader:
     def read_uint8(self) -> int:
         return self.read_bits(8)
 
+    def read_uint16_le(self) -> int:
+        return struct.unpack("<H", self.read_bytes(2))[0]
+
     def read_uint32_le(self) -> int:
         return struct.unpack("<I", self.read_bytes(4))[0]
 
@@ -238,6 +241,9 @@ class BitWriter:
 
     def write_uint8(self, value: int) -> None:
         self.write_bytes(bytes((_unsigned(value, 8, "uint8"),)))
+
+    def write_uint16_le(self, value: int) -> None:
+        self.write_bytes(struct.pack("<H", _unsigned(value, 16, "uint16")))
 
     def write_uint32_le(self, value: int) -> None:
         self.write_bytes(struct.pack("<I", _unsigned(value, 32, "uint32")))

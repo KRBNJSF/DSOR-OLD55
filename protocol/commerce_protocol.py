@@ -10,7 +10,7 @@ unlocked premium ``storage_80`` bag.
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -197,6 +197,21 @@ def load_purchase_item_definition(
             ),
             unit_vc_price=max(0, int(row["PriceVC"] or 0)),
             rune_gem=bool(row["RuneGem"] or 0),
+        )
+    finally:
+        database.close()
+
+
+def load_ingredient_bag_templates(static_database_path: str | Path) -> frozenset[str]:
+    """Templates the client stores in its ingredient bag tabs."""
+
+    database = _open_read_only(Path(static_database_path))
+    try:
+        return frozenset(
+            str(row[0])
+            for row in database.execute(
+                "SELECT ItemTemplateId FROM _Template_IngredientBag WHERE IsLive=1"
+            )
         )
     finally:
         database.close()
@@ -507,6 +522,12 @@ def add_purchased_item(
                 raise ValueError("ordinary inventory storage is full")
             storage_name, slot = location
             getattr(info, storage_name)[new_id] = slot
+            if is_release225() and (
+                definition.template_id.startswith("ore_")
+                or definition.template_id.startswith("herb_")
+            ):
+                if definition.template_id not in info.field_1a0:
+                    info.field_1a0.append(definition.template_id)
         changed_items.append(new_item)
         remaining -= stack_amount
 

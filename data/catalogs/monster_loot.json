@@ -1,0 +1,99 @@
+{
+  "difficulty": {
+    "0": {
+      "item_find_bonus_percent": 1.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 39.0,
+        "uncommon": 38.0,
+        "magic": 19.0,
+        "rare": 4.0,
+        "epic": 0.0
+      }
+    },
+    "1": {
+      "item_find_bonus_percent": 1.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 6.0,
+        "uncommon": 58.0,
+        "magic": 29.0,
+        "rare": 6.0,
+        "epic": 1.0
+      }
+    },
+    "2": {
+      "item_find_bonus_percent": 2.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 2.0,
+        "uncommon": 55.0,
+        "magic": 34.0,
+        "rare": 8.0,
+        "epic": 1.0
+      }
+    },
+    "3": {
+      "item_find_bonus_percent": 3.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 1.0,
+        "uncommon": 44.0,
+        "magic": 44.0,
+        "rare": 10.0,
+        "epic": 1.0
+      }
+    },
+    "4": {
+      "item_find_bonus_percent": 4.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 32.0,
+        "magic": 53.0,
+        "rare": 13.0,
+        "epic": 2.0
+      }
+    },
+    "5": {
+      "item_find_bonus_percent": 5.0,
+      "currency_stack_multiplier": null,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 20.0,
+        "magic": 55.0,
+        "rare": 20.0,
+        "epic": 5.0
+      }
+    },
+    "6": {
+      "item_find_bonus_percent": 1.0,
+      "currency_stack_multiplier": 5.0,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 15.0,
+        "magic": 50.0,
+        "rare": 25.0,
+        "epic": 10.0
+      }
+    }
+  },
+  "boss_drops": {
+    "guaranteed_unique": true,
+    "max_uniques_per_kill": 1,
+    "default_chance_percent": 15.0
+  },
+  "region_drops": {},
+  "elite_population": {
+    "base": 10,
+    "per_difficulty": 2,
+    "leaders_per_two_difficulties": 1,
+    "leaders_base": 1
+  },
+  "gem_drops": {
+    "normal_mob_chance": 0.01,
+    "max_gem_rank": "e",
+    "elite_min_count": 1,
+    "elite_max_count": 4
+  }
+}

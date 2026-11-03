@@ -170,7 +170,7 @@ class PlayerInitializationWorldService:
                     maximum_health,
                     float(maximum_resource),
                 ),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=actor_id,
             ),
             track=True,
             label="town-rest-vitals",
@@ -1370,7 +1370,7 @@ class PlayerInitializationWorldService:
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(maximum_health, float(maximum_resource)),
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=actor_id,
                 ),
                 track=True,
                 label="late-town-rest-vitals",

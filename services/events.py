@@ -7,7 +7,6 @@ from dso_server.protocol.command_ids import command_id, is_release225
 from datetime import datetime, timezone
 from functools import lru_cache
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -56,47 +55,54 @@ def _epoch_seconds(moment: datetime | None) -> int:
 def _release225_difficulty_key_state(
     static_database_path,
 ) -> tuple[tuple[EventUpdateEntry, ...], EventProgressInfo]:
-    """Disable R225 map-key costs so Hell I–III stay available to everyone."""
+    """Expose R225 Hell I–III with their authored key costs visible.
+
+    Rows for difficulties 4–6 gate their visibility behind shared unlock
+    events (``pw_difficulty_unlock``, ``scaling_difficulty_unlock``).  Each
+    keyed row also tags its ``KeyId`` with a tier event such as
+    ``season_difficulty_06_key``; the client only renders the cost while that
+    event is active, so both the unlock gates and the ``*_key`` tier events
+    are activated here.  The ``*_no_key`` counterparts stay off: retail turns
+    them on only for the scheduled free-access promotions, and the server
+    waives the cost exactly when they are active.
+    """
 
     if not is_release225():
         return (), EventProgressInfo(())
     path = resident_content.resolved(static_database_path)
-    key_pattern = re.compile(
-        r"pw_enter_locked_difficulty_key:\d+:(season_difficulty_0[456])_key",
-        re.IGNORECASE,
-    )
     try:
         with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as database:
             access_events: set[str] = set()
-            requested_access_events: set[str] = set()
-            for _difficulty, map_event, encoded_keys in database.execute(
-                "SELECT Difficulty, EventId, KeyId FROM _Template_MapConfig "
+            key_cost_events: set[str] = set()
+            for map_event, key_id, teleport_key_id in database.execute(
+                "SELECT EventId, KeyId, TeleportKeyId FROM _Template_MapConfig "
                 "WHERE CAST(Difficulty AS INTEGER) BETWEEN 4 AND 6"
             ):
                 if str(map_event or "").strip():
-                    event_name = str(map_event).strip().casefold()
-                    access_events.add(event_name)
-                    requested_access_events.add(event_name)
-                for token in str(encoded_keys or "").split(";"):
-                    match = key_pattern.search(token.strip())
-                    if match:
-                        access_events.add(
-                            f"{match.group(1).casefold()}_no_key"
-                        )
+                    access_events.add(str(map_event).strip().casefold())
+                for raw in (key_id, teleport_key_id):
+                    for token in str(raw or "").split(";"):
+                        fields = [field.strip() for field in token.split(":")]
+                        event_id = fields[2].casefold() if len(fields) > 2 else ""
+                        if event_id.endswith("_key") and not event_id.endswith(
+                            "_no_key"
+                        ):
+                            key_cost_events.add(event_id)
             # The R225 client has seven selectable difficulty indexes. Some
             # newer MapConfig exports reuse pw_difficulty_unlock for rows 7–10
             # as well. Activating that shared event exposes tiers outside the
             # client's lookup table, which can assert while opening Parallel
             # World before the server even receives a travel request. Keep
-            # the R225 tier-specific no-key events, but only force the shared
+            # the R225 tier-specific gates, but only force the shared
             # visibility gate when this catalog itself stops at the R225 cap.
             if not access_events:
                 return (), EventProgressInfo(())
-            placeholders = ",".join("?" for _ in access_events)
+            wanted_events = access_events | key_cost_events
+            placeholders = ",".join("?" for _ in wanted_events)
             event_rows = database.execute(
                 "SELECT rowid - 1, LOWER(Id) FROM _Template_Events "
                 f"WHERE LOWER(Id) IN ({placeholders})",
-                tuple(sorted(access_events)),
+                tuple(sorted(wanted_events)),
             ).fetchall()
     except sqlite3.Error:
         return (), EventProgressInfo(())
@@ -552,9 +558,9 @@ class EventService:
             ),
         ))
         if difficulty_key_updates:
-            # R225 MapConfig rows gate Hell I–III on pw_difficulty_unlock.
-            # Keep that gate and each tier's *_no_key event active so all
-            # tiers stay visible without requiring inventory keys.
+            # R225 MapConfig rows gate Hell I–III on pw_difficulty_unlock and
+            # tag their KeyId with a *_key tier event. Activate both so the
+            # client shows the requirement; the *_no_key waivers stay off.
             forced_names = {
                 entry.event_name.casefold()
                 for entry in difficulty_key_updates
@@ -572,7 +578,7 @@ class EventService:
             if int(character.level) >= 55:
                 print(
                     f"[{GAMEPLAY_SERVICE_NAME}] enabled R225 Hell I–III "
-                    f"difficulty/free-entry events for {character.name}: "
+                    f"difficulty unlock and key-cost events for {character.name}: "
                     + ", ".join(
                         entry.event_name for entry in difficulty_key_updates
                     )

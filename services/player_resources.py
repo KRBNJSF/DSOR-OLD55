@@ -76,12 +76,17 @@ def _resource_bound_effect_ids(database_path: str) -> frozenset[int]:
 
 
 def _player_stats_actor_id(actor_id: int) -> int:
-    """ActorStatsUpdate for this connection targets its local actor (1).
+    """Address ActorStatsUpdate to this connection's own player actor.
 
-    Gameplay and Hit commands use the per-map actor id, but the owning
-    client's health/resource HUD is bound to its local-player alias.
+    R225 resolves actor-scoped commands against the local player's
+    generational actor id (the value stored at ``world[0x60]`` and compared
+    by 0x1401aa3e0); id 1 is unknown and the packet is dropped, so the class
+    resource gauge (rage/mana/concentration/steam) never moves. Older clients
+    bind the HUD to the fixed local-player alias instead.
     """
 
+    if is_release225() and int(actor_id) > 0:
+        return int(actor_id)
     return LOCAL_PLAYER_ACTOR_ID
 
 
@@ -531,7 +536,13 @@ class PlayerResourceService:
         packet, packet_bits = encode_server_command_batch(
             (
                 ServerCommand(
-                    INVENTORY_INFO_COMMAND, delta, LOCAL_PLAYER_ACTOR_ID
+                    INVENTORY_INFO_COMMAND,
+                    delta,
+                    (
+                        CharacterService._inventory_actor_id(s)
+                        if is_release225()
+                        else LOCAL_PLAYER_ACTOR_ID
+                    ),
                 ),
             ),
             include_terminator=True,

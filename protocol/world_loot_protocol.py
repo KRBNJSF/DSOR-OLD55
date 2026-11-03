@@ -15,10 +15,10 @@ chance) and uses a small rank policy only for the missing list cardinality.
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from collections.abc import Callable, Mapping
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 import math
@@ -299,6 +299,9 @@ class StaticLootCache:
     standard_gems_by_rank: dict[
         str, tuple[LootItemDefinition, ...]
     ]
+    tier_weights_by_difficulty: dict[
+        int, tuple[tuple[int, ...], tuple[float, ...]]
+    ] = field(default_factory=dict)
 
     def gems_for_rank(self, rank: str) -> tuple[LootItemDefinition, ...]:
         """Return the gem pool for ``rank``, falling back to the best one.
@@ -623,9 +626,16 @@ def _load_static_loot_cache(
                 and definition.probability_weight > 0.0
             )
         )
-        # Per-difficulty rarity weighting arrived with the difficulty rework;
-        # the legacy build has no table carrying these columns, so kill-path
-        # rarity falls back to the caller's default weighting.
+        # Newer clients store rarity percentages directly in MapDifficulty.
+        DEFAULT_MAP_DIFFICULTY_RARITY_WEIGHTS = {
+            0: (39.0, 38.0, 19.0, 4.0, 0.0),   # Normal
+            1: (6.0, 58.0, 29.0, 6.0, 1.0),    # Painful
+            2: (2.0, 55.0, 34.0, 8.0, 1.0),    # Excruciating
+            3: (1.0, 44.0, 44.0, 10.0, 1.0),   # Fatal
+            4: (0.0, 32.0, 53.0, 13.0, 2.0),   # Infernal I
+            5: (0.0, 20.0, 55.0, 20.0, 5.0),   # Infernal II
+            6: (0.0, 15.0, 50.0, 25.0, 10.0),  # Infernal III
+        }
         rarity_weights_by_difficulty = {}
         difficulty_rows = ()
         if compat.table_exists(database, "_Template_MapDifficulty"):
@@ -648,6 +658,39 @@ def _load_static_loot_cache(
                 rare,
                 epic,
             )
+        for diff_id, def_weights in DEFAULT_MAP_DIFFICULTY_RARITY_WEIGHTS.items():
+            if diff_id not in rarity_weights_by_difficulty:
+                rarity_weights_by_difficulty[diff_id] = def_weights
+        tier_weights_by_difficulty: dict[
+            int, tuple[tuple[int, ...], tuple[float, ...]]
+        ] = {}
+        if compat.table_exists(database, "_Template_DifficultyFactors"):
+            factor_columns = compat.columns(database, "_Template_DifficultyFactors")
+            tier_column_pairs = tuple(
+                (tier, f"DropChanceTier{tier}")
+                for tier in range(1, 11)
+                if f"DropChanceTier{tier}" in factor_columns
+            )
+            if tier_column_pairs and "Id" in factor_columns:
+                selected_tier_cols = ", ".join(
+                    f'COALESCE("{col_name}", 0)' for _, col_name in tier_column_pairs
+                )
+                for row in database.execute(
+                    f'SELECT Id, {selected_tier_cols} FROM _Template_DifficultyFactors'
+                ).fetchall():
+                    diff_id = int(row[0])
+                    row_tiers = []
+                    row_weights = []
+                    for (tier, _), raw_w in zip(tier_column_pairs, row[1:]):
+                        w = max(0.0, float(raw_w or 0.0))
+                        if w > 0.0:
+                            row_tiers.append(tier)
+                            row_weights.append(w)
+                    if row_tiers and sum(row_weights) > 0.0:
+                        tier_weights_by_difficulty[diff_id] = (
+                            tuple(row_tiers),
+                            tuple(row_weights),
+                        )
         enchantment_tiers = frozenset(
             int(row["Tier"])
             for row in database.execute(
@@ -711,6 +754,7 @@ def _load_static_loot_cache(
             rank: tuple(sorted(values, key=lambda value: value.template_id))
             for rank, values in standard_gems_by_rank.items()
         },
+        tier_weights_by_difficulty=tier_weights_by_difficulty,
     )
 
 
@@ -1043,19 +1087,50 @@ def _appearance(
     return str(rng.choice(candidates)) if candidates else ""
 
 
-def _roll_equipment_rarity(
+def _roll_item_tier(
     database: StaticLootCache,
     map_difficulty: int,
     rng: random.Random,
 ) -> int:
+    """Roll an equipment crafting tier from _Template_DifficultyFactors."""
+    diff_key = int(map_difficulty)
+    if diff_key <= 0:
+        return 0
+    if not database.tier_weights_by_difficulty:
+        return diff_key if diff_key in database.enchantment_tiers else 0
+
+    tier_info = database.tier_weights_by_difficulty.get(diff_key)
+    if tier_info is None and database.tier_weights_by_difficulty:
+        max_diff = max(database.tier_weights_by_difficulty.keys(), default=0)
+        if diff_key >= max_diff and max_diff > 0:
+            tier_info = database.tier_weights_by_difficulty.get(max_diff)
+
+    if not tier_info:
+        return diff_key if diff_key in database.enchantment_tiers else 0
+
+    tiers, weights = tier_info
+    if sum(weights) <= 0.0:
+        return 0
+    return int(rng.choices(tiers, weights=weights, k=1)[0])
+
+
+def _roll_equipment_rarity(
+    database: StaticLootCache,
+    map_difficulty: int,
+    rng: random.Random,
+    rarity_weights: tuple[float, float, float, float, float] | None = None,
+) -> int:
     """Roll the five ordinary rarities from MapDifficulty percentages."""
 
-    weights = database.rarity_weights_by_difficulty.get(
-        int(map_difficulty),
-        database.rarity_weights_by_difficulty.get(
-            0, (100.0, 0.0, 0.0, 0.0, 0.0)
-        ),
-    )
+    if rarity_weights is not None and len(rarity_weights) == 5 and sum(rarity_weights) > 0.0:
+        weights = rarity_weights
+    else:
+        weights = database.rarity_weights_by_difficulty.get(
+            int(map_difficulty),
+            database.rarity_weights_by_difficulty.get(
+                0, (100.0, 0.0, 0.0, 0.0, 0.0)
+            ),
+        )
     if sum(weights) <= 0.0:
         return 0
     return int(rng.choices(range(len(weights)), weights=weights, k=1)[0])
@@ -1579,6 +1654,15 @@ def roll_new_equipment_enchantments(
                 continue
         elif item.enchantments:
             continue
+        if int(item.field_38) == 0 and map_difficulty > 0:
+            item.field_38 = _roll_item_tier(database, map_difficulty, rng)
+            base_values_changed = True
+
+        enchantment_tier = (
+            int(item.field_38)
+            if int(item.field_38) > 0
+            else int(map_difficulty)
+        )
         definition = LootItemDefinition(
             template_id=str(row["Id"]),
             item_category=str(row.get("ItemCategory") or ""),
@@ -1599,7 +1683,7 @@ def roll_new_equipment_enchantments(
             class_name=str(class_name),
             item_level=max(1, int(item.item_level)),
             rarity=max(0, min(7, int(item.field_08))),
-            enchantment_tier=int(map_difficulty),
+            enchantment_tier=enchantment_tier,
             rng=rng,
         )
         if item.enchantments or base_values_changed:
@@ -1661,12 +1745,17 @@ def _difficulty_scaled_stack_amount(
     map_difficulty: int,
     *,
     event_progress: bool = False,
+    override_multiplier: float | None = None,
 ) -> int:
-    multiplier = _difficulty_stack_multiplier(
-        database,
-        template_id,
-        map_difficulty,
-        event_progress=event_progress,
+    multiplier = (
+        max(0.0, float(override_multiplier))
+        if override_multiplier is not None
+        else _difficulty_stack_multiplier(
+            database,
+            template_id,
+            map_difficulty,
+            event_progress=event_progress,
+        )
     )
     return max(
         1,
@@ -1794,6 +1883,16 @@ def generate_monster_loot(
         | None
     ) = None,
     additional_event_loot: tuple[tuple[str, int], ...] = (),
+    additional_boss_loot: tuple[tuple[str, float], ...] = (),
+    item_find_bonus_percent: float = 0.0,
+    currency_stack_multiplier: float | None = None,
+    rarity_weights: tuple[float, float, float, float, float] | None = None,
+    monster_rank: str | None = None,
+    gem_drop_chance: float | None = None,
+    max_gem_rank: str = "e",
+    elite_min_gems: int = 1,
+    elite_max_gems: int = 4,
+    boss_drop_settings: dict | None = None,
 ) -> WorldLootGeneration:
     """Generate editable NewItem state for one lethal monster transition.
 
@@ -1818,15 +1917,37 @@ def generate_monster_loot(
     database = prime_world_loot_cache(static_database_path)
     try:
         profile = database.monster_profiles[str(template_id)]
-    except KeyError as exc:
-        raise ValueError(
-            f"unknown monster template {template_id!r}"
-        ) from exc
+    except KeyError:
+        profile = MonsterLootProfile(
+            template_id=str(template_id),
+            monster_level=max(1, int(monster_level or 1)),
+            rank_id="monster",
+            rank_kind="normal",
+            drop_chance=0.0,
+            loot_stack_size=0.0,
+            loot_list_id="",
+            health_event_loot_lists="",
+            andermant_drop_chance=0.0,
+        )
     if monster_level is not None:
         profile = replace(
             profile,
             monster_level=max(1, int(monster_level)),
         )
+    if monster_rank is not None:
+        norm = str(monster_rank).removeprefix("Rank_").casefold()
+        if norm.startswith("leader"):
+            profile = replace(profile, rank_kind="leader")
+        elif norm.startswith("champion"):
+            profile = replace(profile, rank_kind="champion")
+        elif norm.startswith("boss") or norm.startswith("worldboss"):
+            profile = replace(profile, rank_kind="boss" if norm.startswith("boss") else "worldboss")
+        elif norm.startswith("guardian"):
+            profile = replace(profile, rank_kind="guardian")
+        elif norm.startswith("sentinel"):
+            profile = replace(profile, rank_kind="sentinel")
+    elif "boss" in str(template_id).casefold():
+        profile = replace(profile, rank_kind="boss")
     equipment_item_level = profile.monster_level
     try:
         specifications: list[
@@ -1857,8 +1978,10 @@ def generate_monster_loot(
         main_enabled = bool(profile.loot_list_id) and not profile.loot_list_id.endswith(
             "_empty"
         )
+        item_find_multiplier = 1.0 + max(0.0, float(item_find_bonus_percent)) / 100.0
         if force_drops or (
-            main_enabled and generator.random() <= profile.drop_chance
+            main_enabled
+            and generator.random() <= min(1.0, profile.drop_chance * item_find_multiplier)
         ):
             gold_amount = max(
                 1,
@@ -1940,7 +2063,7 @@ def generate_monster_loot(
                         break
                 for definition in chosen:
                     rarity = _roll_equipment_rarity(
-                        database, map_difficulty, generator
+                        database, map_difficulty, generator, rarity_weights=rarity_weights
                     )
                     specifications.append(
                         (
@@ -2010,17 +2133,49 @@ def generate_monster_loot(
                 )
             )
 
+        # Standard Gem Drops:
+        # - Normal mobs: ~1% chance to drop 1 gem, max rank 'e' (Cilal?/Polished).
+        # - Champions, Leaders, Bosses, WorldBosses, Guardians, Sentinels:
+        #   100% chance to drop between 1 and 4 gems, max rank 'e' (Cilal?/Polished).
+        # Explicit encounter rewards (guaranteed_gem_templates) bypass standard random gem drops.
+        is_elite_or_boss = profile.rank_kind in {
+            "champion", "leader", "boss", "worldboss", "guardian", "sentinel"
+        }
+        gem_count = 0
+        if not guaranteed_gem_templates:
+            if is_elite_or_boss:
+                gem_count = generator.randint(max(1, int(elite_min_gems)), max(1, int(elite_max_gems)))
+            else:
+                normal_chance = float(0.01 if gem_drop_chance is None else gem_drop_chance)
+                if generator.random() < normal_chance:
+                    gem_count = 1
+
+        if gem_count > 0:
+            max_char = str(max_gem_rank or "e").casefold()[:1]
+            max_idx = max(0, min(ord("e") - ord("a"), ord(max_char) - ord("a")))
+            # Scale rank by monster level (1..55+) and difficulty (0..6)
+            level_step = max(0, (profile.monster_level - 1) // 12)
+            diff_step = max(0, int(map_difficulty) // 2)
+            base_idx = max(0, min(max_idx, level_step + diff_step))
+            for _ in range(gem_count):
+                roll_idx = base_idx
+                if roll_idx > 0 and generator.random() < 0.35:
+                    roll_idx -= 1
+                roll_idx = max(0, min(max_idx, roll_idx))
+                g_rank = chr(ord("a") + roll_idx)
+                g_pool = database.gems_for_rank(g_rank)
+                if g_pool:
+                    specifications.append(
+                        (generator.choice(g_pool), 1, 1, "", 0)
+                    )
+
+        # Jewel of Gem Fortune (extra_boss_gems)
         if (
             profile.rank_kind in {"worldboss", "boss"}
             and int(extra_boss_gems) > 0
         ):
-            # Gem ranks a..s are the authored upgrade ladder. Select a
-            # deterministic level band, then let the loot RNG choose among
-            # the five ordinary families at that rank. High-level monsters
-            # land past the ladder's released end, so the request is clamped
-            # to the best rank that actually grants a stat.
             gem_rank = chr(
-                ord("a") + min(18, max(0, (profile.monster_level - 1) // 10))
+                ord("a") + min(4, max(0, (profile.monster_level - 1) // 10))
             )
             gem_pool = database.gems_for_rank(gem_rank)
             if gem_pool:
@@ -2034,12 +2189,15 @@ def generate_monster_loot(
         # back to a different rank, and add one of each outside event scaling.
         for gem_template in dict.fromkeys(guaranteed_gem_templates):
             row = database.items_by_id.get(gem_template)
-            if row is None or row.get("ItemCategory") != "EquipmentGem":
-                raise ValueError(f"guaranteed gem {gem_template!r} is not an equipment gem")
+            auto_pick = "None"
+            if row is not None:
+                if row.get("ItemCategory") != "EquipmentGem":
+                    raise ValueError(f"guaranteed gem {gem_template!r} is not an equipment gem")
+                auto_pick = str(row.get("AutoPickUp") or "None")
             specifications.append((
                 LootItemDefinition(
                     gem_template, "EquipmentGem",
-                    str(row.get("AutoPickUp") or "None"), "0", "0", "",
+                    auto_pick, "0", "0", "",
                 ),
                 1, 1, "", 0,
             ))
@@ -2102,6 +2260,65 @@ def generate_monster_loot(
                 if rarity_name in EQUIPMENT_RARITIES else 0,
             ))
 
+        if profile.rank_kind in {"boss", "worldboss"} or "boss" in str(template_id).casefold():
+            if boss_drop_settings is None:
+                try:
+                    from dso_server.gameplay.monster_loot_settings import read_monster_loot_config
+                    boss_cfg = read_monster_loot_config().get("boss_drops", {})
+                except Exception:
+                    boss_cfg = {}
+            else:
+                boss_cfg = boss_drop_settings
+
+            max_uniques = max(1, int(boss_cfg.get("max_uniques_per_kill", 1)))
+            guaranteed = bool(boss_cfg.get("guaranteed_unique", True))
+
+            selected_boss_templates = []
+            if additional_boss_loot:
+                shuffled_loot = list(additional_boss_loot)
+                generator.shuffle(shuffled_loot)
+
+                for template_id_drop, chance in shuffled_loot:
+                    if force_drops:
+                        selected_boss_templates.append(template_id_drop)
+                        continue
+
+                    diff_bonus = 1.0 + (max(0, int(map_difficulty)) * 0.10)
+                    effective_chance = min(1.0, max(0.0, float(chance)) * item_find_multiplier * diff_bonus)
+                    if generator.random() <= effective_chance:
+                        selected_boss_templates.append(template_id_drop)
+                        if len(selected_boss_templates) >= max_uniques:
+                            break
+
+                if not selected_boss_templates and guaranteed and not force_drops:
+                    chosen_drop = generator.choice(shuffled_loot)
+                    selected_boss_templates.append(chosen_drop[0])
+
+            for template_id_drop in selected_boss_templates:
+                row = database.items_by_id.get(str(template_id_drop))
+                if row is None:
+                    continue
+                rarity_name = str(row.get("DefaultRarity") or "Unique")
+                specifications.append((
+                    LootItemDefinition(
+                        str(template_id_drop),
+                        str(row.get("ItemCategory") or "Armor"),
+                        str(row.get("AutoPickUp") or "None"),
+                        str(row.get("MinSocketCount") or "0"),
+                        str(row.get("MaxSocketCount") or "0"),
+                        str(row.get("AppearanceCollection") or ""),
+                        slot_types=_tokens(row.get("SlotType")),
+                        char_classes=_tokens(row.get("CharClass")),
+                        base_enchantments=_resource_ids(row.get("BaseEnchantments")),
+                        enchantment_specification=str(row.get("Enchantments") or ""),
+                    ),
+                    1,
+                    equipment_item_level,
+                    "",
+                    EQUIPMENT_RARITIES.index(rarity_name)
+                    if rarity_name in EQUIPMENT_RARITIES else 5,
+                ))
+
         # Apply the database's map-difficulty stack curve in one final pass so
         # every generated Currency item, including future loot-list additions,
         # follows its GroupTags. Event progress uses the same VC curve even
@@ -2116,6 +2333,11 @@ def generate_monster_loot(
                     map_difficulty,
                     event_progress=(
                         definition.template_id in event_collectible_ids
+                    ),
+                    override_multiplier=(
+                        currency_stack_multiplier
+                        if definition.template_id == "money_vc"
+                        else None
                     ),
                 )
                 if (
@@ -2158,6 +2380,27 @@ def generate_monster_loot(
                 else 0
             )
             item_row = database.items_by_id.get(definition.template_id, {})
+            is_mercenary = (
+                definition.item_category in MERCENARY_EQUIPMENT_CATEGORIES
+            )
+            is_equipment = (
+                is_mercenary
+                or definition.item_category in EQUIPMENT_ITEM_CATEGORIES
+                or _is_equipment_row(item_row)
+            )
+            if is_mercenary:
+                item_tier = 16
+            elif is_equipment and int(map_difficulty) > 0:
+                item_tier = _roll_item_tier(database, map_difficulty, generator)
+            else:
+                item_tier = 0
+
+            enchantment_tier = (
+                item_tier
+                if item_tier > 0
+                else (int(map_difficulty) if int(map_difficulty) in database.enchantment_tiers else 0)
+            )
+
             item = ItemInfo(
                 item_id=item_id,
                 amount=amount,
@@ -2177,12 +2420,7 @@ def generate_monster_loot(
                 template_id=definition.template_id,
                 field_100=item_position,
                 field_80=appearance,
-                field_38=(
-                    16
-                    if definition.item_category
-                    in MERCENARY_EQUIPMENT_CATEGORIES
-                    else 0
-                ),
+                field_38=item_tier,
                 field_3e=True,
                 enchantments=(
                     _roll_item_enchantments(
@@ -2191,7 +2429,7 @@ def generate_monster_loot(
                         class_name=class_name,
                         item_level=max(1, int(item_level)),
                         rarity=rarity,
-                        enchantment_tier=map_difficulty,
+                        enchantment_tier=enchantment_tier,
                         rng=generator,
                     )
                     # Lootboxes keep their authored rarity (the christmas
@@ -2365,7 +2603,7 @@ def inventory_loot_text_type(item_category: str) -> int | None:
     keep the silent pickup.
     """
 
-    return {"Key": 6, "NoAutoUseCurrency": 7}.get(str(item_category))
+    return {"Key": 6, "NoAutoUseCurrency": 7, "IngredientItem": 7}.get(str(item_category))
 
 
 def _write_loot_received(
@@ -2457,12 +2695,37 @@ def encode_world_pickup_response(
         _write_currency_changed_body(writer, currency)
         writer.write_uint32_le(int(actor_id))
     elif inventory is not None:
-        for state in (inventory.delta, inventory.final):
+        is_ingredient = (
+            not is_release225()
+            and (
+                str(drop.item_category).casefold() == "ingredientitem"
+                or any(
+                    str(item.template_id).casefold().startswith("ore_")
+                    or str(item.template_id).casefold().startswith("herb_")
+                    for item in inventory.delta.items
+                )
+                or any(
+                    int(item.item_id) in set(inventory.inventory.field_180)
+                    for item in inventory.delta.items
+                )
+            )
+        )
+        if is_ingredient:
+            # Ingredient-bag stacks have no ordinary primary storage slot.
+            # Supplying them through the changed-item delta path causes the
+            # client to assert in UI::InventoryWidget::UpdateItemInIngredientBag
+            # when the ingredient bag widget is uninitialized or not open.
+            # Resend one authoritative full view with field_1e0=False.
             writer.write_uint8(0xFF)
             writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
-            write_inventory_info_body(writer, state)
+            write_inventory_info_body(writer, inventory.inventory)
             writer.write_uint32_le(int(actor_id))
-
+        else:
+            for state in (inventory.delta, inventory.final):
+                writer.write_uint8(0xFF)
+                writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
+                write_inventory_info_body(writer, state)
+                writer.write_uint32_le(int(actor_id))
     writer.write_uint8(0xFF)
     return writer.finish()
 

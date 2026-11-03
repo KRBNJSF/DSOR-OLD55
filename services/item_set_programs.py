@@ -409,12 +409,17 @@ def _publish_program_changes(s, publication, *, generation):
     for kind, value in publication:
         if s.gameplay_chase_generation != generation:
             return
+        packet_actor_id = (
+            CharacterService._inventory_actor_id(s)
+            if is_release225()
+            else LOCAL_PLAYER_ACTOR_ID
+        )
         if kind == "status":
-            packet = encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID)
+            packet = encode_status_effect_batch(value, actor_id=packet_actor_id)
         elif kind == "health":
             packet = encode_actor_stats_update_batch(
                 value,
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=packet_actor_id,
             )
         else:
             if s.gameplay_presence_callback is not None:

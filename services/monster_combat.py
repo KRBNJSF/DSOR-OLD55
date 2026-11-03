@@ -325,7 +325,11 @@ class MonsterCombatService(
                 target_session.gameplay_last_heal_server_tick = server_tick
             packet = encode_actor_stats_update_batch(
                 ActorStatsUpdate(current_health, current_resource),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=(
+                    int(actor_id)
+                    if is_release225()
+                    else LOCAL_PLAYER_ACTOR_ID
+                ),
             )
             target_session.send_reliable_ordered(
                 packet,

@@ -500,67 +500,123 @@ def _open_read_only(path: Path) -> sqlite3.Connection:
     return database
 
 
-def _max_tier_trinket_gems(
-    database: sqlite3.Connection, class_name: str
-) -> tuple[sqlite3.Row, ...]:
-    """Return the strongest authored trinket jewels and runes for a class."""
+def _magic_royal_gems(database: sqlite3.Connection) -> tuple[sqlite3.Row, ...]:
+    """Return all authored Magic-tier Royal Gems."""
+    return tuple(database.execute(
+        "SELECT * FROM _Template_Item WHERE Id LIKE 'gem_%_i_magic' AND Obsolete=0 ORDER BY Id"
+    ).fetchall())
 
+
+def _supreme_runes(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.Row, ...]:
+    """Return the max-tier (Supreme) variant of every rune."""
     rows = database.execute(
-        "SELECT * FROM _Template_Item "
-        "WHERE ItemCategory IN ('EquipmentJewel', 'EquipmentRune') "
-        "AND GemSlotType IN ('JewelTrinket', 'RuneTrinket') "
-        "AND Obsolete=0 ORDER BY Id"
+        "SELECT * FROM _Template_Item WHERE ItemCategory='EquipmentGem' "
+        "AND (Name LIKE '%rune%' OR Id LIKE '%rune%') AND Obsolete=0 "
+        "ORDER BY Id"
     ).fetchall()
-    candidates = []
-    for row in rows:
-        allowed_classes = {
-            value.strip().casefold()
-            for value in str(row["CharClass"] or "").replace(";", ",").split(",")
-            if value.strip()
-        }
-        if allowed_classes and class_name not in allowed_classes:
+    groups: dict[str, list[tuple[int, sqlite3.Row]]] = {}
+    for r in rows:
+        item_class = str(r["CharClass"] or "").lower()
+        if item_class and class_name not in item_class and item_class != "none":
             continue
-        if not any(
-            _row_val(row, name)
-            for name in (
-                "BaseEnchantments", "Enchantments", "UniqueModifier",
-                "StatusEffectId", "StatusEffectValue0", "StatusEffectValue1",
-                "StatusEffectValue2", "StatusEffectValue3", "StatusEffectValue4",
-            )
-        ):
-            continue
-        candidates.append(row)
-
-    rarity_tiers = {
-        "common": 0,
-        "uncommon": 1,
-        "magic": 2,
-        "rare": 3,
-        "epic": 4,
-    }
-    strongest: dict[tuple[str, str], tuple[tuple[int, int], sqlite3.Row]] = {}
-    for row in candidates:
-        template_id = str(row["Id"])
-        suffix = template_id.rsplit("_", 1)
-        if len(suffix) == 2 and suffix[1].casefold() in rarity_tiers:
-            key = (str(row["ItemCategory"]), suffix[0])
-            tier = (1, rarity_tiers[suffix[1].casefold()])
-        elif len(suffix) == 2 and re.fullmatch(r"\d{2}", suffix[1]):
-            key = (str(row["ItemCategory"]), suffix[0])
-            tier = (2, int(suffix[1]))
+        m = re.match(r"^(.*?)_0(\d)$", str(r["Id"]))
+        if m:
+            base, tier = m.group(1), int(m.group(2))
+            groups.setdefault(base, []).append((tier, r))
         else:
-            # Non-tiered seasonal and special templates have no stronger
-            # variant, so retain them as their own max-tier offer.
-            key = (str(row["ItemCategory"]), template_id)
-            tier = (0, 0)
-        current = strongest.get(key)
-        if current is None or tier > current[0]:
-            strongest[key] = (tier, row)
-    return tuple(
-        row for _, row in sorted(
-            strongest.values(), key=lambda entry: str(entry[1]["Id"])
-        )
+            groups.setdefault(str(r["Id"]), []).append((0, r))
+    results = []
+    for _, items in sorted(groups.items()):
+        items.sort(key=lambda x: x[0], reverse=True)
+        results.append(items[0][1])
+    return tuple(results)
+
+
+def _all_jewels(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.Row, ...]:
+    """Return all unique/event and highest-tier craftable jewels."""
+    rows = database.execute(
+        "SELECT * FROM _Template_Item WHERE ItemCategory='EquipmentGem' "
+        "AND Id NOT LIKE 'gem_%' AND Name NOT LIKE '%rune%' AND Id NOT LIKE '%rune%' AND Obsolete=0 "
+        "ORDER BY Id"
+    ).fetchall()
+    groups: dict[str, list[tuple[int, sqlite3.Row]]] = {}
+    rarity_order = {"common": 0, "uncommon": 1, "magic": 2, "rare": 3, "epic": 4, "unique": 5}
+    for j in rows:
+        jid = str(j["Id"])
+        item_class = str(j["CharClass"] or "").lower()
+        if item_class and class_name not in item_class and item_class != "none":
+            continue
+        m = re.match(r"^(.*?)_(common|uncommon|magic|rare|epic)$", jid)
+        if m:
+            base, rar = m.group(1), m.group(2)
+            groups.setdefault(base, []).append((rarity_order[rar], j))
+            continue
+        m = re.match(r"^(.*?)_0(\d)$", jid)
+        if m:
+            base, tier = m.group(1), int(m.group(2))
+            groups.setdefault(base, []).append((tier, j))
+            continue
+        groups.setdefault(jid, []).append((0, j))
+    results = []
+    for _, items in sorted(groups.items()):
+        items.sort(key=lambda x: x[0], reverse=True)
+        results.append(items[0][1])
+    return tuple(results)
+
+
+def _smith_equipment_rows(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.Row, ...]:
+    """Return PW sets, Dragan sets, Witch sets, Mystery Cube sets, boss cloaks, and mythics."""
+    item_cols = {r[1] for r in database.execute("PRAGMA table_info(_Template_Item)").fetchall()}
+    icon_conf_expr = "IconConfiguration" if "IconConfiguration" in item_cols else "'' AS IconConfiguration"
+    
+    rows = database.execute(f"""
+        SELECT Id, DefaultRarity, CharClass, SlotType, ItemCategory, MaxSocketCount, IconBrush, {icon_conf_expr}
+        FROM _Template_Item
+        WHERE DefaultRarity IN ('Unique', 'Set', 'Mythic')
+          AND Obsolete = 0
+        ORDER BY Id
+    """).fetchall()
+    
+    pw_keywords = (
+        '_pw_', '_pw0', 'ammon', 'grimmag', 'heredur', 'bearach', 'arachna',
+        'khalys', 'herald', 'sigrismarr', 'gorga', 'mortis', 'medusa',
+        'destruct', 'nefertari', 'balor', 'asar'
     )
+    dragan_keywords = ('dragan',)
+    witch_keywords = ('newmoon', 'karabossa', 'magotina', 'witch', 'bloodmage', 'vargulf', 'fullmoon')
+    cube_keywords = ('mysticcube', 'mysticcubes')
+    boss_cloak_keywords = (
+        'heredur', 'grimmag', 'arachna', 'bearach', 'khalys', 'herald',
+        'sigris', 'gorga', 'mortis', 'destruct', 'balor', 'dragan',
+        'karabossa', 'magotina', 'nefertari', 'kaylin', 'gwenfara',
+        'sargon', 'asar', 'medusa', 'e_bos'
+    )
+    
+    matched = []
+    for r in rows:
+        item_id = str(r['Id']).lower()
+        item_class = str(r['CharClass'] or '').lower()
+        if item_class and class_name not in item_class and item_class != 'none':
+            continue
+            
+        slot = str(r['SlotType'] or '').lower()
+        cat = str(r['ItemCategory'] or '')
+        
+        is_cloak = (
+            cat in ('Cloak', 'OffenseBackitem', 'DefenseBackitem')
+            or 'cloak' in slot or 'backitem' in slot or 'banner' in slot
+        )
+        is_boss_cloak = is_cloak and any(k in item_id for k in boss_cloak_keywords)
+        is_pw = any(k in item_id for k in pw_keywords) and not is_cloak
+        is_dragan = any(k in item_id for k in dragan_keywords) and not is_cloak
+        is_witch = any(k in item_id for k in witch_keywords) and not is_cloak
+        is_cube = any(k in item_id for k in cube_keywords)
+        is_mythic = str(r['DefaultRarity']) == 'Mythic'
+        
+        if is_pw or is_dragan or is_witch or is_cube or is_boss_cloak or is_mythic:
+            matched.append(r)
+            
+    return tuple(matched)
 
 
 def _socket_limit_at_level(schedule: object, level: int) -> int:
@@ -592,6 +648,18 @@ def _maximum_socket_setup(schedule: object, max_item_level: int) -> tuple[int, i
         return 1, 0
     level = min(max(1, max_item_level), max(thresholds))
     return level, _socket_limit_at_level(text, level)
+
+
+def _resolve_shop_icon(offer_icon: str, item_icon: str) -> str:
+    offer_icon = (offer_icon or "").strip()
+    item_icon = (item_icon or "").strip()
+    if offer_icon and offer_icon != "icons/icon_name" and not offer_icon.startswith("icons_recipebook"):
+        return offer_icon
+    if item_icon and item_icon != "icons/icon_name" and not item_icon.startswith("icons_recipebook"):
+        return item_icon
+    if (offer_icon and "generic" in offer_icon) or (item_icon and "generic" in item_icon):
+        return "icons/event_bos01_bossbox_03"
+    return item_icon or offer_icon
 
 
 def load_shop_offers(
@@ -639,7 +707,7 @@ def load_shop_offers(
             item_id = str(row["Item"] or "")
             if item_id:
                 item_row = database.execute(
-                    "SELECT ActiveEvents, EventId, OnlyActiveDuringEvent "
+                    "SELECT ActiveEvents, EventId, OnlyActiveDuringEvent, IconBrush "
                     "FROM _Template_Item WHERE Id=? LIMIT 1",
                     (item_id,),
                 ).fetchone()
@@ -709,7 +777,10 @@ def load_shop_offers(
                     directly_buy_offer=bool(_row_val(row, "DirectlyBuyOffer", False)),
                     rarity=rarity,
                     category=category,
-                    icon_brush=str(_row_val(row, "IconBrush", "") or ""),
+                    icon_brush=_resolve_shop_icon(
+                        str(_row_val(row, "IconBrush", "") or ""),
+                        str(_row_val(item_row, "IconBrush", "") or "") if item_row is not None else ""
+                    ),
                     icon_configuration=str(_row_val(row, "IconConfiguration", "") or ""),
                     item_id=item_id,
                     discount_events=_parse_string_floats(_row_val(row, "DiscountEvent", "")),
@@ -757,7 +828,7 @@ def load_shop_offers(
             if category_id not in categories:
                 categories.append(category_id)
             item = database.execute(
-                "SELECT DefaultRarity,CharClass FROM _Template_Item WHERE Id=?",
+                "SELECT DefaultRarity, CharClass, IconBrush FROM _Template_Item WHERE Id=?",
                 (row["item_id"],),
             ).fetchone()
             if item is None:
@@ -837,7 +908,7 @@ def load_shop_offers(
                     directly_buy_offer=False,
                     rarity=rarity,
                     category=category_id,
-                    icon_brush="",
+                    icon_brush=str(_row_val(item, "IconBrush", "") or ""),
                     icon_configuration="",
                     item_id=str(row["item_id"]),
                 )
@@ -846,84 +917,60 @@ def load_shop_offers(
         # order within a category, and long NPC inventories otherwise bury new
         # items at the very end of the shop list.
         offers = cms_offers + offers
-        if str(shop["Id"]).casefold().startswith("smith_hub"):
-            # The local smith is the class-filtered source for the current
-            # Mythic equipment, both mythic Dragan set versions, plus unique
-            # belts and weapon modifiers. Items are generated at level 145
-            # with their strongest supported socket layout, 100% enchantment
-            # rolls, and maximum base values; no static.db4 rows are rewritten.
-            item_cols = {
-                r[1]
-                for r in database.execute(
-                    "PRAGMA table_info(_Template_Item)"
-                ).fetchall()
-            }
-            icon_conf_expr = (
-                "IconConfiguration"
-                if "IconConfiguration" in item_cols
-                else "'' AS IconConfiguration"
-            )
-            equipment_rows = database.execute(
-                "SELECT Id,DefaultRarity,CharClass,SlotType,ItemCategory,"
-                f"MaxSocketCount,IconBrush,{icon_conf_expr} "
-                "FROM _Template_Item WHERE MinDropLevel<=145 "
-                "AND MaxDropLevel>=145 AND ("
-                "(DefaultRarity='Mythic' AND lower(CharClass)=? "
-                "AND ItemCategory IN ('Armor','Weapon','SmallWeapon',"
-                "'Jewelry','OffenseBackitem','DefenseBackitem')) OR "
-                "(DefaultRarity='Set' AND lower(CharClass)=? "
-                "AND lower(Id) LIKE '%mythic%dragan%' "
-                "AND ItemCategory IN ('Armor','Weapon','SmallWeapon',"
-                "'Jewelry','OffenseBackitem','DefenseBackitem')) OR "
-                "(DefaultRarity='Unique' AND ("
-                "(lower(SlotType) LIKE '%beltslot%' AND "
-                "(lower(CharClass)=? OR coalesce(CharClass,'')='')) OR "
-                "(ItemCategory='WeaponModifier' AND lower(CharClass)=?)))"
-                ") ORDER BY Id",
-                (class_name, class_name, class_name, class_name),
-            ).fetchall()
+        if "smith" in str(shop["Id"]).casefold():
             present_items = {offer.item_id for offer in offers}
-            for item in equipment_rows:
+            for item in _smith_equipment_rows(database, class_name):
                 template_id = str(item["Id"])
+                cat = str(item["ItemCategory"] or "")
+                slot = str(item["SlotType"] or "").lower()
                 slot_types = tuple(
                     value.strip()
                     for value in str(item["SlotType"] or "").split(",")
                     if value.strip()
                 )
-                category_name = {
-                    "Armor": "Armor",
-                    "Jewelry": "Jewelry",
-                    "OffenseBackitem": "Cloak",
-                    "DefenseBackitem": "Cloak",
-                    "WeaponModifier": "Armor",
-                }.get(str(item["ItemCategory"]), "TwoHand"
-                    if "LeftHandSlot" in slot_types else "OneHand")
+                if cat in ("Cloak", "OffenseBackitem", "DefenseBackitem") or "cloak" in slot or "backitem" in slot or "banner" in slot:
+                    category_name = "Cloak"
+                elif cat in ("Shield", "Absorber", "Orb", "DefenseQuiver", "Offhand"):
+                    category_name = "Shield"
+                elif cat == "Jewelry" or any(s in slot for s in ("ringslot", "amuletslot", "neckslot", "beltslot")):
+                    category_name = "Jewelry"
+                elif cat in ("WeaponModifier", "Armor"):
+                    category_name = "Armor"
+                elif cat in ("Weapon", "SmallWeapon", "OneHand", "TwoHand"):
+                    if "lefthandslot" in slot and "righthandslot" in slot:
+                        category_name = "TwoHand"
+                    elif "twohand" in cat.lower():
+                        category_name = "TwoHand"
+                    else:
+                        category_name = "OneHand"
+                elif "lefthandslot" in slot:
+                    category_name = "TwoHand"
+                else:
+                    category_name = "Armor"
+
                 category = OFFER_CATEGORY_IDS[category_name]
                 if category not in categories:
                     categories.append(category)
                 socket_count = _socket_limit_at_level(
-                    item["MaxSocketCount"], 145
+                    item["MaxSocketCount"], 55
                 )
                 if template_id in present_items:
                     offers = [
                         replace(
                             offer,
                             unlocked_socket_count=socket_count,
-                            item_level_override=145,
+                            item_level_override=55,
                             enchantment_roll_quality_override=100,
-                            base_enchantment_tier_override=16,
+                            base_enchantment_tier_override=7,
                         )
                         if offer.item_id == template_id else offer
                         for offer in offers
                     ]
                     continue
-                rarity = OFFER_RARITY_IDS[str(item["DefaultRarity"])]
+                rarity = OFFER_RARITY_IDS.get(str(item["DefaultRarity"] or "Unique"), OFFER_RARITY_IDS["Unique"])
                 offers.append(
                     ShopOffer(
-                        resource_id=(
-                            f"smith_{str(item['DefaultRarity']).lower()}"
-                            f"_145_{template_id}"
-                        ),
+                        resource_id=f"smith_t7_55_{template_id}",
                         price_rc=0,
                         price_vc=1,
                         price_gc=0,
@@ -951,24 +998,59 @@ def load_shop_offers(
                         icon_configuration=str(_row_val(item, "IconConfiguration", "") or ""),
                         item_id=template_id,
                         unlocked_socket_count=socket_count,
-                        item_level_override=145,
+                        item_level_override=55,
                         enchantment_roll_quality_override=100,
-                        base_enchantment_tier_override=16,
+                        base_enchantment_tier_override=7,
                     )
                 )
                 present_items.add(template_id)
         if str(shop["Id"]) == "jewelry_hub_all":
-            for item in _max_tier_trinket_gems(database, class_name):
+            # 1. Magic Royal Gems
+            for item in _magic_royal_gems(database):
                 template_id = str(item["Id"])
-                resource_id = f"jewelry_max_tier_{template_id}"
+                resource_id = f"jewelry_royal_magic_{template_id}"
                 price_override = cms_overrides["prices"].get(resource_id, {})
-                rarity_name = str(item["DefaultRarity"] or "Common")
-                try:
-                    rarity = OFFER_RARITY_IDS[rarity_name]
-                except KeyError as exc:
-                    raise ValueError(
-                        f"item {template_id!r} uses unknown rarity {rarity_name!r}"
-                    ) from exc
+                offers.append(
+                    ShopOffer(
+                        resource_id=resource_id,
+                        price_rc=int(price_override.get("price_rc", 0)),
+                        price_vc=int(price_override.get("price_vc", 1)),
+                        price_gc=int(price_override.get("price_gc", 0)),
+                        price_ec=int(price_override.get("price_ec", 0)),
+                        price_uc=int(price_override.get("price_uc", 0)),
+                        price_arena=int(price_override.get("price_arena", 0)),
+                        price_ic=int(price_override.get("price_ic", 0)),
+                        amount=1,
+                        difficulty=0,
+                        timed_offer_amount=0,
+                        min_player_level=1,
+                        max_player_level=200,
+                        is_recommended=False,
+                        dynamic_price=False,
+                        is_new=False,
+                        auto_identify=False,
+                        once_per_character=False,
+                        scale_to_player_level=False,
+                        hide_not_suitable=False,
+                        event_timed=False,
+                        directly_buy_offer=False,
+                        rarity=OFFER_RARITY_IDS["Magic"],
+                        category=OFFER_CATEGORY_IDS["ItemGem"],
+                        icon_brush=str(_row_val(item, "IconBrush", "") or ""),
+                        icon_configuration=str(_row_val(item, "IconConfiguration", "") or ""),
+                        item_id=template_id,
+                    )
+                )
+                if OFFER_CATEGORY_IDS["ItemGem"] not in categories:
+                    categories.append(OFFER_CATEGORY_IDS["ItemGem"])
+
+            # 2. Supreme Runes
+            for item in _supreme_runes(database, class_name):
+                template_id = str(item["Id"])
+                resource_id = f"jewelry_supreme_rune_{template_id}"
+                price_override = cms_overrides["prices"].get(resource_id, {})
+                rarity_name = str(item["DefaultRarity"] or "Unique")
+                rarity = OFFER_RARITY_IDS.get(rarity_name, OFFER_RARITY_IDS["Unique"])
                 offers.append(
                     ShopOffer(
                         resource_id=resource_id,
@@ -995,34 +1077,21 @@ def load_shop_offers(
                         directly_buy_offer=False,
                         rarity=rarity,
                         category=OFFER_CATEGORY_IDS["ItemGemCe55"],
-                        icon_brush="",
-                        icon_configuration="",
+                        icon_brush=str(_row_val(item, "IconBrush", "") or ""),
+                        icon_configuration=str(_row_val(item, "IconConfiguration", "") or ""),
                         item_id=template_id,
                     )
                 )
                 if OFFER_CATEGORY_IDS["ItemGemCe55"] not in categories:
                     categories.append(OFFER_CATEGORY_IDS["ItemGemCe55"])
-            trinkets = database.execute(
-                "SELECT Id, DefaultRarity, MaxSocketCount, MaxDropLevel "
-                "FROM _Template_Item "
-                "WHERE ItemCategory IN ('RuneTrinket', 'JewelTrinket') "
-                "AND Obsolete=0 ORDER BY Id"
-            ).fetchall()
-            for item in trinkets:
+
+            # 3. All Jewels
+            for item in _all_jewels(database, class_name):
                 template_id = str(item["Id"])
-                rarity_name = str(item["DefaultRarity"] or "Common")
-                try:
-                    rarity = OFFER_RARITY_IDS[rarity_name]
-                except KeyError as exc:
-                    raise ValueError(
-                        f"item {template_id!r} uses unknown rarity {rarity_name!r}"
-                    ) from exc
-                max_item_level = max(1, int(item["MaxDropLevel"] or 200))
-                item_level, socket_count = _maximum_socket_setup(
-                    item["MaxSocketCount"], max_item_level
-                )
-                resource_id = f"jewelry_max_sockets_{template_id}"
+                resource_id = f"jewelry_jewel_{template_id}"
                 price_override = cms_overrides["prices"].get(resource_id, {})
+                rarity_name = str(item["DefaultRarity"] or "Unique")
+                rarity = OFFER_RARITY_IDS.get(rarity_name, OFFER_RARITY_IDS["Unique"])
                 offers.append(
                     ShopOffer(
                         resource_id=resource_id,
@@ -1049,11 +1118,9 @@ def load_shop_offers(
                         directly_buy_offer=False,
                         rarity=rarity,
                         category=OFFER_CATEGORY_IDS["ItemGemCe55"],
-                        icon_brush="",
-                        icon_configuration="",
+                        icon_brush=str(_row_val(item, "IconBrush", "") or ""),
+                        icon_configuration=str(_row_val(item, "IconConfiguration", "") or ""),
                         item_id=template_id,
-                        unlocked_socket_count=socket_count,
-                        item_level_override=item_level,
                     )
                 )
                 if OFFER_CATEGORY_IDS["ItemGemCe55"] not in categories:

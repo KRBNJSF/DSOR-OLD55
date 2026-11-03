@@ -57,7 +57,7 @@ from dso_server.protocol.prop_protocol import (
 # starts after the highest authored NPC id, including NPCs gated for later
 # events. This matches the working DRASA path, which allocates prop ids after
 # the map's NPC ids.
-PROP_INDEX_LIMIT = 0x10000
+PROP_INDEX_LIMIT = 1000
 
 
 def prop_index(prop_id: int) -> int:
@@ -71,15 +71,20 @@ def spawn_prop_id(
     row_id: int,
     *,
     prop_actor_base: int = LOCAL_PROP_ID_BASE,
+    spot_index: int | None = None,
 ) -> int:
     """Prop id for spawn-point ``row_id`` placed after ``scene_row_limit`` rows."""
 
-    index = int(scene_row_limit) + int(row_id) - 1
-    if prop_index(prop_actor_base) + index >= PROP_INDEX_LIMIT:
-        raise ValueError(
-            f"prop index {index} exceeds the client's 16-bit prop slot range"
-        )
-    return int(prop_actor_base) + index
+    base_slot = prop_index(prop_actor_base)
+    if spot_index is not None:
+        index = int(scene_row_limit) + int(spot_index)
+    else:
+        index = int(scene_row_limit) + int(row_id) - 1
+    slot = base_slot + index
+    if slot >= PROP_INDEX_LIMIT:
+        available = max(1, PROP_INDEX_LIMIT - base_slot)
+        slot = base_slot + (index % available)
+    return (int(prop_actor_base) & ~0xFFFF) + slot
 # Retail sends an empty operation string in every PropInfo, even for the
 # crafting workbench and for eggs the player then clicks: the client keeps
 # the template's own operation, and an empty string does not block clicking.
@@ -94,6 +99,46 @@ WIRE_PROP_OPERATION = ""
 # their kill.  Nothing in the map data gates the rows themselves, so the server
 # gates them by tier.
 BLOODSHED_DIFFICULTY = 8
+
+# A Mighty Threat actors are authored as several location and treasure-monster
+# rows in the map-clear EventSet. The server selects exactly one per map run.
+A_MIGHTY_THREAT_MAPS = frozenset({
+    "a0402_culttower01", "a0403_culttower02", "a0405_swampcave",
+    "a0406_dun", "a0503_dun", "a0504_dun", "a0505_dun",
+    "a0600_dragonfortress", "a0601_defiledsanctum",
+    "a0602_dragonslair01", "a0603_dragonslair02", "b1202_dun",
+    "b1204_dun", "c2102_dun", "c2301_dun", "c2203_dun",
+    "c2302_dun", "c2303_dun", "f4102_dun", "f4202_dun",
+    "g0001_beach_01_dun", "g0002_jungle_01_dun",
+    "g0005_temple_ice_03_dun", "g0006_temple_water_01_dun",
+    "g0007_temple_fire_01_dun", "g0010_temple_life_01_dun",
+    "g0011_temple_death_01_dun", "h0003_oasis_dun",
+    "h0004_temple_dun", "h0006_valley_dun",
+    "h0007_treasure_cave_dun", "a0202_kingscrypt01",
+    "a0203_kingscrypt02", "a0301_witchhole", "a0303_wildcave",
+    "ce202504", "ce202503", "ce202502",
+})
+A_MIGHTY_THREAT_SENTINELS = frozenset({
+    "a0202_sentinel_skeleton_archer_scale",
+    "a0203_sentinel_undead_mage_scale",
+    "a0301_sentinel_meanie_summoner_scale",
+    "a0303_sentinel_beastman_stag_scale",
+    "ce202504_sentinel_eye_demon_scale",
+    "ce202503_sentinel_mindless_fiends_scale",
+    "ce202502_sentinel_shijieshouwei_scale",
+})
+A_MIGHTY_THREAT_TREASURE_MONSTERS = frozenset({
+    "a0000_duria_dungeons_treasure_monster_01",
+    "a0000_teganswall_dungeons_treasure_monster_01",
+    "b0000_norselands_dungeons_treasure_monster_01",
+    "c0000_helios_dungeons_treasure_monster_01",
+    "f0000_myrdosh_dungeons_treasure_monster_01",
+    "g0000_lortac_dungeons_treasure_monster_01",
+    "h0000_qaizah_dungeons_treasure_monster_01",
+})
+A_MIGHTY_THREAT_TEMPLATES = (
+    A_MIGHTY_THREAT_SENTINELS | A_MIGHTY_THREAT_TREASURE_MONSTERS
+)
 
 # Spawn-point chest variants are authored on top of each other: one location
 # holds a ``normal_*`` free chest (map-level loot, tier 0), one ``scaling_*``
@@ -590,6 +635,8 @@ class MapPropDefinition:
         # needs a server prop id so PropInteraction can fire the map signal.
         if self.instance_id.casefold() == "fracturedplanes_rift":
             return True
+        if is_ingredient_prop(self):
+            return True
         if self.always_present:
             # Retail published a scene amphora (PropInfo on approach) and
             # answered its click with loot; chests whose list the server can
@@ -607,6 +654,23 @@ class MapPropDefinition:
             state=state,
             operation=WIRE_PROP_OPERATION,
         )
+
+
+def is_ingredient_prop(
+    definition=None,
+    *,
+    template_id: str = "",
+    operation: str = "",
+) -> bool:
+    """True for ore veins and herb props that can be collected for crafting."""
+
+    template_id = str(getattr(definition, "template_id", "") or template_id or "").casefold()
+    operation = str(getattr(definition, "operation", "") or operation or "").casefold()
+    return (
+        template_id.startswith("ore_")
+        or template_id.startswith("herb_")
+        or operation in {"ingredient_ore_channeling", "ingredient_herb_channeling"}
+    )
 
 
 def selected_map_difficulty(player) -> int:
@@ -968,6 +1032,88 @@ class MapEventContent:
         default_factory=dict
     )
 
+    def a_mighty_threat_candidate_templates(self, catalog) -> frozenset[str]:
+        """Templates that can end the map's Sentinel/Goblin encounter.
+
+        The map-local event names differ between the main scaling dungeons
+        and Qaizah maps. Their shared fast-travelpoint event lists the actual
+        Sentinel and regional treasure-monster templates in kill signals.
+        """
+
+        if not any(
+            "sentinel_lootchest_" in (
+                f"{prop.instance_id} {prop.template_id}"
+            ).casefold()
+            for prop in self.props
+        ):
+            return frozenset()
+        templates = set()
+        for event in catalog.events.values():
+            if (
+                not event.applies_to(self.map_id)
+                or "scaling_map_fast_travelpoint_start" not in event.key
+            ):
+                continue
+            for signal_id in event.start_signals:
+                rule = catalog.rule(signal_id)
+                if rule is not None and rule.event_type == "playerkilledmonster":
+                    templates.update(
+                        str(template).casefold() for template in rule.params
+                        if str(template).strip()
+                    )
+        return frozenset(templates)
+
+    def a_mighty_threat_spawn_event_set_rows(
+            self, catalog=None) -> frozenset[int]:
+        """EventSets containing a selected Sentinel/Goblin spawn candidate."""
+
+        candidate_templates = (
+            self.a_mighty_threat_candidate_templates(catalog)
+            if catalog is not None else frozenset()
+        )
+        if not candidate_templates:
+            # Fallback for callers without the signal catalog. Keep the legacy
+            # convention narrow and still require a real candidate spawn row.
+            map_clear_sets = {
+                int(row)
+                for row, definition in self.event_sets.items()
+                if any(
+                    str(event).casefold().endswith(
+                        "_scaling_dungeons_map_leader_spawn"
+                    )
+                    for event in definition.events
+                )
+            }
+            candidate_templates = (
+                A_MIGHTY_THREAT_SENTINELS
+                | A_MIGHTY_THREAT_TREASURE_MONSTERS
+                | frozenset(
+                    row.template_id.casefold() for row in self.spawn_rows
+                    if "_sentinel_" in row.template_id.casefold()
+                    or "_map_leader_" in row.template_id.casefold()
+                )
+            )
+        else:
+            map_clear_sets = set(self.event_sets)
+        return frozenset(
+            int(row) for row in map_clear_sets
+            if any(
+                spawn.event_set_row == int(row)
+                and spawn.template_id.casefold() in candidate_templates
+                for spawn in self.spawn_rows
+            )
+        )
+
+    def a_mighty_threat_spawn_event_keys(self, catalog) -> frozenset[str]:
+        """Client event flags that would locally instantiate candidate rows."""
+
+        rows = self.a_mighty_threat_spawn_event_set_rows(catalog)
+        return frozenset(
+            str(event).casefold()
+            for row in rows
+            for event in self.event_sets[row].events
+        )
+
     def server_driven_event_sets(self, catalog) -> frozenset[int]:
         """EventSet rows whose flags a server-evaluated map-local event flips.
 
@@ -1201,12 +1347,32 @@ def _load_map_event_content(
 
         props = []
         prop_actor_base = local_prop_actor_base(database_path, map_id)
+        base_slot = prop_index(prop_actor_base)
         scene_row_limit = int(
             database.execute(
                 "SELECT COALESCE(MAX(rowid), 0) FROM _Instance_StateObject"
             ).fetchone()[0]
         )
-        for row in database.execute(
+        try:
+            spawn_point_rows = database.execute(
+                """
+                SELECT rowid, _ID, StateObjectId, Transform,
+                       COALESCE(EventSetRow, -1)
+                FROM _Instance_StateObjectSpawnPoint
+                WHERE TRIM(COALESCE(StateObjectId, ''))<>''
+                ORDER BY rowid
+                """
+            ).fetchall()
+        except sqlite3.OperationalError:
+            spawn_point_rows = []
+
+        spawn_spots: dict[str, int] = {}
+        for row in spawn_point_rows:
+            transform_key = str(row[3] or "")
+            if transform_key not in spawn_spots:
+                spawn_spots[transform_key] = len(spawn_spots)
+
+        scene_rows = database.execute(
             f"""
             SELECT rowid, Guid, _ID, Id, Transform, COALESCE(EventSetRow, -1),
                    COALESCE(InteractOperation, ''), COALESCE(OperationId, ''),
@@ -1217,7 +1383,22 @@ def _load_map_event_content(
             FROM _Instance_StateObject
             ORDER BY rowid
             """
-        ):
+        ).fetchall()
+
+        collapse_scene_spots = (
+            base_slot + scene_row_limit + len(spawn_spots) >= PROP_INDEX_LIMIT
+        )
+        scene_spots: dict[str, int] = {}
+        if collapse_scene_spots:
+            for row in scene_rows:
+                transform_key = str(row[4] or "")
+                if transform_key not in scene_spots:
+                    scene_spots[transform_key] = len(scene_spots)
+            effective_scene_limit = len(scene_spots)
+        else:
+            effective_scene_limit = scene_row_limit
+
+        for row in scene_rows:
             (
                 row_id, guid, instance_id, template_id, transform,
                 event_set_row, interact_operation, operation_id, one_shot,
@@ -1258,8 +1439,17 @@ def _load_map_event_content(
                 bool(quest_switch_id)
                 and template_id.casefold() in quest_controlled_templates
             )
+            if collapse_scene_spots:
+                idx = scene_spots.get(str(transform or ""), int(row_id) - 1)
+            else:
+                idx = int(row_id) - 1
+            prop_slot = base_slot + idx
+            if prop_slot >= PROP_INDEX_LIMIT:
+                available = max(1, PROP_INDEX_LIMIT - base_slot)
+                prop_slot = base_slot + (idx % available)
+            assigned_prop_id = (int(prop_actor_base) & ~0xFFFF) + prop_slot
             props.append(MapPropDefinition(
-                prop_id=prop_actor_base + int(row_id) - 1,
+                prop_id=assigned_prop_id,
                 row_id=int(row_id),
                 kind="scene",
                 instance_id=instance_id,
@@ -1287,18 +1477,6 @@ def _load_map_event_content(
                 key_id=str(key_id).strip(),
                 key_amount=max(0, int(key_amount or 0)),
             ))
-        try:
-            spawn_point_rows = database.execute(
-                """
-                SELECT rowid, _ID, StateObjectId, Transform,
-                       COALESCE(EventSetRow, -1)
-                FROM _Instance_StateObjectSpawnPoint
-                WHERE TRIM(COALESCE(StateObjectId, ''))<>''
-                ORDER BY rowid
-                """
-            ).fetchall()
-        except sqlite3.OperationalError:
-            spawn_point_rows = []
         for row_id, instance_id, template_id, transform, event_set_row in spawn_point_rows:
             try:
                 _matrix, position, rotation = _read_transform(transform)
@@ -1313,11 +1491,13 @@ def _load_map_event_content(
                 instance_id.casefold() in signal_props
                 or template_id.casefold() in signal_props
             )
+            spot_id = spawn_spots.get(str(transform or ""), int(row_id) - 1)
             props.append(MapPropDefinition(
                 prop_id=spawn_prop_id(
-                    scene_row_limit,
+                    effective_scene_limit,
                     row_id,
                     prop_actor_base=prop_actor_base,
+                    spot_index=spot_id,
                 ),
                 row_id=int(row_id),
                 kind="spawn",
@@ -1393,19 +1573,17 @@ def _load_map_event_content(
         # replay were silently ignored.  Publish the chests under fresh
         # prop ids with a zero GUID so the client instantiates them from
         # the non-quest templates instead.
-        next_index = max(prop_index(prop.prop_id) for prop in props) + 1
-        if (
-            prop_index(prop_actor_base) + next_index + len(chest_props)
-            > PROP_INDEX_LIMIT
-        ):
-            raise ValueError(
-                f"map {map_id!r} has no free reward chest prop slots"
-            )
+        base_slot = prop_index(prop_actor_base)
+        max_used = max((prop_index(prop.prop_id) for prop in props), default=base_slot)
+        next_index = max_used + 1
+        if next_index + len(chest_props) > PROP_INDEX_LIMIT:
+            available = max(1, PROP_INDEX_LIMIT - base_slot - len(chest_props))
+            next_index = base_slot + ((next_index - base_slot) % available)
         replacements = {}
         for offset, prop in enumerate(chest_props):
             replacements[prop.prop_id] = replace(
                 prop,
-                prop_id=prop_actor_base + next_index + offset,
+                prop_id=(int(prop_actor_base) & ~0xFFFF) + next_index + offset,
                 # These visual twins use the same chest graphics and state
                 # files as pw_run_lootchest, but are not QuestControlled in
                 # the client data.
@@ -1513,6 +1691,12 @@ class MapEventRuntime:
     fractured_planes_limit_timer: object | None = None
     fractured_planes_tower_timer: object | None = None
     fractured_planes_floor_completed: bool = False
+    # A Mighty Threat's sentinel points are authored as a stack of possible
+    # locations. Keep the one selected actor for this map run so a replay of
+    # the event publication cannot choose a second point (or reroll goblin).
+    scaling_dungeon_sentinel_spawn: tuple[int, str] | None = None
+    a_mighty_threat_position: tuple[float, float, float] | None = None
+    a_mighty_threat_chest_revealed: bool = False
     pending_start_tokens: dict[str, object] = field(default_factory=dict)
     wave_countdown_digits: dict[str, int] = field(default_factory=dict)
     instance_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -1553,9 +1737,7 @@ class MapEventRuntime:
         self.enabled_event_sets = set(
             self.content.enabled_event_set_rows(self.initial_flags)
         )
-        for definition in self._select_chest_variants(
-            self.content.baseline_props()
-        ):
+        for definition in self.select_props(self.content.baseline_props()):
             self.props[definition.prop_id] = PropRuntimeState(definition)
         for definition in self.select_props(
             self.content.props_for_sets(self.enabled_event_sets)
@@ -1726,7 +1908,8 @@ class MapEventRuntime:
     ) -> tuple[MapPropDefinition, ...]:
         """Reduce overlapping spawn-point props to the one this instance shows.
 
-        Scene objects pass through untouched.  Spawn-point props within
+        Scene objects and non-chest spawn props pass through untouched.
+        Spawn-point chests within
         ``CHEST_LOCATION_RADIUS`` of each other in the same EventSet form one
         location; ``normal_*`` templates are kept only on tier 0 and
         ``scaling_*`` ones only above it, then one rarity is rolled from
@@ -1739,7 +1922,13 @@ class MapEventRuntime:
         selected = []
         locations = []
         for definition in self._select_chest_variants(definitions):
-            if definition.kind != "spawn":
+            is_chest_spawn = (
+                definition.kind == "spawn"
+                and "chest" in (
+                    f"{definition.instance_id} {definition.template_id}"
+                ).casefold()
+            )
+            if not is_chest_spawn:
                 selected.append(definition)
                 continue
             for row, anchor, members in locations:
@@ -1793,7 +1982,134 @@ class MapEventRuntime:
             tiered = [m for m in candidates if in_tier(m)] or candidates
             plain = [m for m in tiered if "goblin" not in m.template_id.casefold()]
             selected.append(min(plain or tiered, key=lambda m: m.row_id))
+        selected = self._space_close_bloodshed_chests(selected)
+        sentinel_chests = tuple(
+            definition for definition in selected
+            if "sentinel_lootchest_" in (
+                f"{definition.instance_id} {definition.template_id}"
+            ).casefold()
+        )
+        if sentinel_chests:
+            selected_spawn = self.scaling_dungeon_sentinel_spawn
+            selected_row = next((
+                row for row in self.content.spawn_rows
+                if selected_spawn is not None
+                and int(row.row_id) == int(selected_spawn[0])
+            ), None)
+            selected_position = (
+                self.a_mighty_threat_position
+                or (selected_row.position if selected_row is not None else None)
+            )
+            if selected_row is not None:
+                chosen = min(
+                    sentinel_chests,
+                    key=lambda prop: sum(
+                        (float(axis) - float(target)) ** 2
+                        for axis, target in zip(
+                            prop.position, selected_position or selected_row.position,
+                        )
+                    ),
+                )
+            else:
+                chosen = random.Random(
+                    f"{self.instance_id}:a-mighty-threat-sentinel-chest"
+                ).choice(sentinel_chests)
+            selected = [
+                definition for definition in selected
+                if "sentinel_lootchest_" not in (
+                    f"{definition.instance_id} {definition.template_id}"
+                ).casefold()
+            ]
+            selected.append(
+                replace(chosen, position=selected_position)
+                if selected_position is not None else chosen
+            )
         return tuple(selected)
+
+    def _space_close_bloodshed_chests(
+            self, definitions: Iterable[MapPropDefinition],
+    ) -> list[MapPropDefinition]:
+        """Keep nearby Bloodshed reward chests from rendering on top of each other.
+
+        Some maps author one Bloodshed chest per EventSet, with neighboring
+        locations only three metres apart. Since those EventSets activate in
+        separate transitions, ordinary per-EventSet chest selection cannot
+        see the adjacent chests. Spread only tightly clustered Bloodshed
+        chests while preserving their count and the cluster's center.
+        """
+
+        anchors: dict[int, list[tuple[float, float, float]]] = {}
+        for prop in self.content.props:
+            if (
+                prop.kind != "spawn"
+                or prop.event_set_row < 0
+                or "bloodshed_chest" not in (
+                    f"{prop.instance_id} {prop.template_id}"
+                ).casefold()
+            ):
+                continue
+            anchors.setdefault(int(prop.event_set_row), []).append(
+                tuple(float(axis) for axis in prop.position)
+            )
+        centers = {
+            row: tuple(
+                sum(position[axis] for position in positions) / len(positions)
+                for axis in range(3)
+            )
+            for row, positions in anchors.items()
+        }
+        remaining = set(centers)
+        adjusted: dict[int, tuple[float, float, float]] = {}
+        while remaining:
+            seed = remaining.pop()
+            cluster = {seed}
+            frontier = [seed]
+            while frontier:
+                current = frontier.pop()
+                neighbors = {
+                    row for row in remaining
+                    if abs(centers[row][1] - centers[current][1]) <= 5.0
+                    and math.hypot(
+                        centers[row][0] - centers[current][0],
+                        centers[row][2] - centers[current][2],
+                    ) <= 20.0
+                }
+                remaining.difference_update(neighbors)
+                cluster.update(neighbors)
+                frontier.extend(neighbors)
+            if len(cluster) < 2:
+                continue
+            values = [centers[row] for row in cluster]
+            x_span = max(pos[0] for pos in values) - min(pos[0] for pos in values)
+            z_span = max(pos[2] for pos in values) - min(pos[2] for pos in values)
+            axis = 0 if x_span >= z_span else 2
+            ordered = sorted(cluster, key=lambda row: (centers[row][axis], row))
+            coordinates = [centers[row][axis] for row in ordered]
+            if all(
+                second - first >= 5.0
+                for first, second in zip(coordinates, coordinates[1:])
+            ):
+                continue
+            packed = [coordinates[0]]
+            for coordinate in coordinates[1:]:
+                packed.append(max(coordinate, packed[-1] + 5.0))
+            shift = (
+                coordinates[0] + coordinates[-1]
+                - packed[0] - packed[-1]
+            ) / 2.0
+            for row, coordinate in zip(ordered, packed, strict=True):
+                position = list(centers[row])
+                position[axis] = coordinate + shift
+                adjusted[row] = tuple(position)
+        return [
+            replace(prop, position=adjusted[int(prop.event_set_row)])
+            if int(prop.event_set_row) in adjusted
+            and "bloodshed_chest" in (
+                f"{prop.instance_id} {prop.template_id}"
+            ).casefold()
+            else prop
+            for prop in definitions
+        ]
 
     def _select_chest_variants(
         self, definitions: Iterable[MapPropDefinition],
@@ -1810,7 +2126,21 @@ class MapEventRuntime:
 
         selected = []
         spots = []
+        ingredient_spots = []
         for definition in definitions:
+            if is_ingredient_prop(definition):
+                for row, anchor, members in ingredient_spots:
+                    if row == definition.event_set_row and all(
+                        abs(a - b) <= CHEST_LOCATION_RADIUS
+                        for a, b in zip(anchor, definition.position)
+                    ):
+                        members.append(definition)
+                        break
+                else:
+                    ingredient_spots.append(
+                        (definition.event_set_row, definition.position, [definition])
+                    )
+                continue
             if definition.kind != "scene" or not has_prop_loot(
                 definition.loot_list_id or definition.chest_id
             ):
@@ -1842,6 +2172,14 @@ class MapEventRuntime:
             selected.append(random.Random(
                 f"{self.instance_key}:chest:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
             ).choices(members, weights=weights)[0])
+        for row, anchor, members in ingredient_spots:
+            if len(members) == 1:
+                selected.append(members[0])
+                continue
+            members.sort(key=lambda value: value.row_id)
+            selected.append(random.Random(
+                f"{self.instance_key}:ingredient:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
+            ).choice(members))
         return tuple(selected)
 
     def publish_props(
@@ -1902,4 +2240,6 @@ __all__ = [
     "load_map_event_content",
     "load_map_signal_catalog",
     "map_key",
+    "is_ingredient_prop",
+    "selected_map_difficulty",
 ]

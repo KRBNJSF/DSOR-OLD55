@@ -855,9 +855,14 @@ class MonsterActivityService:
                         max(0, int(resolution.current_health)),
                         current_resource,
                     ),
-                    # The owning client addresses its local player as actor 1.
-                    # Keep the generational id for authoritative pool lookup.
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    # R225 resolves actor-scoped commands against the local
+                    # player's generational id and drops id 1 as unknown.
+                    # The generational id is also the authoritative pool key.
+                    actor_id=(
+                        local_server_actor_id
+                        if is_release225()
+                        else LOCAL_PLAYER_ACTOR_ID
+                    ),
                 )
                 s.send_reliable_ordered(
                     packet,

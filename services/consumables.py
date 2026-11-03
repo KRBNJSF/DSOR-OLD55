@@ -130,7 +130,9 @@ class ConsumableService:
         s.send_reliable_ordered(
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(current, current_resource),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=(
+                    actor_id if is_release225() else LOCAL_PLAYER_ACTOR_ID
+                ),
             ),
             track=True,
             label=label,

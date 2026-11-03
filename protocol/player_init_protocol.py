@@ -2540,15 +2540,22 @@ def build_local_player_init_commands(
         entry for entry in exit_info.exits
         if bytes(entry.instance_guid) not in native_exit_guids
     ))
-    if len(npc_commands) % 2:
+    # Maps without an NPC catalog still carry destroyable props, and their
+    # count is unrelated to the actor pairing.  Validate only the NPC
+    # commands; they are authored as adjacent NewNPC/NPCInfo pairs.
+    actor_commands = tuple(
+        command for command in npc_commands
+        if command.command_id in {NEW_NPC_COMMAND, NPC_INFO_COMMAND}
+    )
+    if len(actor_commands) % 2:
         raise ValueError(
             "local initialization requires complete NewNPC/NPCInfo pairs"
         )
-    for index, command in enumerate(npc_commands):
+    for index, command in enumerate(actor_commands):
         expected = NEW_NPC_COMMAND if index % 2 == 0 else NPC_INFO_COMMAND
         if command.command_id != expected:
             raise ValueError(
-                f"map entity command {index} must be 0x{expected:04x}"
+                f"map actor command {index} must be 0x{expected:04x}"
             )
 
     empty_achievement = ServerCommand(
@@ -2942,7 +2949,7 @@ def build_local_player_init_commands(
     # The client remembers processed variation GUIDs. Create event-bound
     # entities only after their event is active so initialization cannot
     # remove them and leave later creation requests permanently ignored.
-    commands.extend(npc_commands)
+    commands.extend(actor_commands)
     commands.extend(event_bound_variations)
     commands.extend(deferred_destroyables)
     if has_variation_info:

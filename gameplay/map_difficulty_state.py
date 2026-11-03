@@ -9,6 +9,7 @@ are not interchangeable.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
@@ -402,4 +403,117 @@ def resolve_map_access(
         map_difficulty,
         scaling_difficulty,
         monster_level,
+    )
+
+
+@dataclass(frozen=True)
+class MapEntryKey:
+    """One authored item the player must carry to enter a map access row."""
+
+    template_id: str
+    amount: int
+
+
+def _parse_entry_key_tokens(
+    key_id: str,
+    teleport_key_id: str,
+    *,
+    active_event_ids: frozenset[str],
+) -> tuple[MapEntryKey, ...]:
+    """Merge ``item[:amount[:event]]`` tokens, keeping the largest amount.
+
+    ``TeleportKeyId`` repeats the difficulty keys already listed in ``KeyId``
+    next to the travel-item cost; merging by template avoids charging twice.
+    A token gated by ``<event>`` is skipped while the corresponding
+    ``<event without _key>_no_key`` event is active (R225's key-free Hell
+    difficulties).
+    """
+
+    merged: dict[str, int] = {}
+    for raw in (key_id, teleport_key_id):
+        for token in str(raw or "").split(";"):
+            fields = [field.strip() for field in token.split(":")]
+            template_id = fields[0]
+            if not template_id:
+                continue
+            amount_text = fields[1] if len(fields) > 1 else ""
+            amount = int(amount_text) if amount_text.isdecimal() else 1
+            if amount <= 0:
+                continue
+            event_id = fields[2].casefold() if len(fields) > 2 else ""
+            if event_id.endswith("_key") and (
+                event_id[:-len("_key")] + "_no_key"
+            ) in active_event_ids:
+                continue
+            merged[template_id] = max(merged.get(template_id, 0), amount)
+    return tuple(
+        MapEntryKey(template_id, merged[template_id])
+        for template_id in sorted(merged)
+    )
+
+
+def map_entry_requirements(
+    static_database_path: str | Path,
+    access: MapAccessSelection | str,
+    *,
+    include_teleport: bool = False,
+    active_event_ids: Iterable[str] = (),
+) -> tuple[MapEntryKey, ...]:
+    """Return the items an entry into ``access`` consumes.
+
+    ``KeyId`` is the entry cost for the selected MapConfig row.  A bare
+    template row (for example ``a0506_boss``) keeps its per-difficulty keys on
+    the sibling rows, so the selected scaling difficulty selects that row.
+    """
+
+    request_map_id = (
+        access.request_map_id
+        if isinstance(access, MapAccessSelection)
+        else str(access)
+    )
+    scaling_difficulty = (
+        max(0, int(access.scaling_difficulty))
+        if isinstance(access, MapAccessSelection)
+        else 0
+    )
+    with _open_read_only(static_database_path) as database:
+        present = compat.columns(database, compat.MAP_CONFIG_TABLE)
+        if "KeyId" not in present:
+            return ()
+        wanted = ("Id", "MapTemplate", "Difficulty", "KeyId", "TeleportKeyId")
+        selected = compat.projection(database, compat.MAP_CONFIG_TABLE, wanted)
+        row = database.execute(
+            f"SELECT {selected} FROM {compat.MAP_CONFIG_TABLE} "
+            "WHERE Id=? ORDER BY rowid LIMIT 1",
+            (request_map_id,),
+        ).fetchone()
+        if row is None:
+            row = database.execute(
+                f"SELECT {selected} FROM {compat.MAP_CONFIG_TABLE} "
+                "WHERE MapTemplate=? "
+                "ORDER BY CASE WHEN CAST(Difficulty AS INTEGER)=0 THEN 0 ELSE 1 END, "
+                "CAST(Difficulty AS INTEGER), Id LIMIT 1",
+                (request_map_id,),
+            ).fetchone()
+        if row is None:
+            return ()
+        _row_id, map_template, raw_difficulty, key_id, teleport_key_id = row
+        difficulty = int(raw_difficulty or 0)
+        if scaling_difficulty > max(0, difficulty):
+            tier = database.execute(
+                f"SELECT {selected} FROM {compat.MAP_CONFIG_TABLE} "
+                "WHERE MapTemplate=? AND CAST(Difficulty AS INTEGER)=? "
+                "ORDER BY rowid LIMIT 1",
+                (str(map_template), scaling_difficulty),
+            ).fetchone()
+            if tier is not None and (
+                str(tier[3] or "").strip() or str(tier[4] or "").strip()
+            ):
+                key_id, teleport_key_id = tier[3], tier[4]
+    return _parse_entry_key_tokens(
+        str(key_id or ""),
+        str(teleport_key_id or "") if include_teleport else "",
+        active_event_ids=frozenset(
+            str(event_id).casefold() for event_id in active_event_ids
+        ),
     )

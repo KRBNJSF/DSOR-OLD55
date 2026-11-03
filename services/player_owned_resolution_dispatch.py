@@ -30,7 +30,14 @@ class PlayerOwnedResolutionDispatchService:
         if entries:
             value = StatusEffect(False, tuple(entries))
             s.send_reliable_ordered(
-                encode_status_effect_batch(value, actor_id=LOCAL_PLAYER_ACTOR_ID),
+                encode_status_effect_batch(
+                    value,
+                    actor_id=(
+                        CharacterService._inventory_actor_id(s)
+                        if is_release225()
+                        else LOCAL_PLAYER_ACTOR_ID
+                    ),
+                ),
                 track=True, label="player-left-managed-aura",
             )
             if s.gameplay_presence_callback is not None:

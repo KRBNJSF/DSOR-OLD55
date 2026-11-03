@@ -297,15 +297,21 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             if targeting == "actor" and explicit:
                 if entity.actor_id not in explicit:
                     continue
+                def _actor_sample_reach(sample):
+                    if abs(sample[1] - origin[1]) > CLIENT_AREA_HEIGHT_TOLERANCE:
+                        return distance(origin, sample)
+                    return math.hypot(sample[0] - origin[0], sample[2] - origin[2])
+
                 if geometry.skill_type.casefold() == "meleetarget":
                     if entity.target_radius is not None:
                         size = max(0.0, entity.target_radius)
                     # A submitted walking sample can lag the authoritative
-                    # position. Accept either endpoint, as projectile contact
-                    # does, without inventing hits along the intervening path.
-                    reach = min(distance(origin, position), distance(origin, entity.position))
+                    # position. Accept either endpoint or recent positions, as
+                    # projectile and planar contact do, without inflating distance across slopes.
+                    samples = (position, entity.position, *entity.recent_positions)
+                    reach = min(_actor_sample_reach(s) for s in samples)
                 else:
-                    reach = distance(origin, position)
+                    reach = _actor_sample_reach(position)
                 # HandleActorTargetSkill (0x1409d6b10) hits when the centre
                 # distance minus both actors' shape radii is within HitRange:
                 # Angry Strike reached a medium monster 0.525 m further.
@@ -326,6 +332,8 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
                 # across its cone and the server judged one stale sample).
                 reach = None
                 for sample in (position, entity.position, *entity.recent_positions):
+                    if abs(sample[1] - origin[1]) > CLIENT_AREA_HEIGHT_TOLERANCE:
+                        continue
                     dx, dz = sample[0] - origin[0], sample[2] - origin[2]
                     sample_reach = math.hypot(dx, dz)
                     forward = dx * aim[0] + dz * aim[1]
@@ -392,9 +400,14 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
         position = entity.observed_position
         return static_reach(origin, position) + entity.collision_radius >= distance(origin, position)
 
+    def _reach_dist(a, b):
+        if abs(a[1] - b[1]) <= CLIENT_AREA_HEIGHT_TOLERANCE:
+            return math.hypot(a[0] - b[0], a[2] - b[2])
+        return distance(a, b)
+
     by_id = {e.actor_id: e for e in entities}
     direct = [by_id[v] for v in explicit if v in by_id and (
-        maximum_range <= 0 or distance(origin, by_id[v].observed_position)
+        maximum_range <= 0 or _reach_dist(origin, by_id[v].observed_position)
         <= maximum_range + by_id[v].collision_radius) and in_sight(by_id[v])]
     contacts = {}
     if point is not None:

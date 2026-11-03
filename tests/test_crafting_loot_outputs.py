@@ -95,8 +95,10 @@ def snapshot(s):
 
 def grant_access(s, recipe_id):
     with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
+        cols = {r[1] for r in database.execute("PRAGMA table_info(_Template_CraftingRecipes)").fetchall()}
+        ach_col = "AchievementReference" if "AchievementReference" in cols else "''"
         book, achievement = database.execute(
-            "SELECT RecipeItemReference, AchievementReference FROM _Template_CraftingRecipes WHERE Id=?",
+            f"SELECT RecipeItemReference, {ach_col} FROM _Template_CraftingRecipes WHERE Id=?",
             (recipe_id,),
         ).fetchone()
     if book:

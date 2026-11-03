@@ -863,25 +863,11 @@ class PresenceVisualService:
                         track=True,
                         label=f"player-summon-transform-{actor_id}",
                     )
-                packet, packet_bits = encode_monster_spawn_batch(
-                    group.spawn_batch
+                CharacterService._send_monster_spawn_batch(
+                    session,
+                    group.spawn_batch,
+                    label=f"player-summon-spawn-{actor_id}",
                 )
-                if len(packet) > TAIL_FRAG_SIZE:
-                    session.send_reliable_ordered_split(
-                        packet,
-                        total_bit_length=packet_bits,
-                        track=True,
-                        label_prefix=(
-                            f'player-summon-{actor_id}-'
-                            f'player-summon-{actor_id}'
-                        ),
-                    )
-                else:
-                    session.send_reliable_ordered(
-                        (packet, packet_bits),
-                        track=True,
-                        label=f"player-summon-spawn-{actor_id}",
-                    )
                 with session.flow_lock:
                     session.gameplay_summon_actor_ids.add(actor_id)
 

@@ -80,8 +80,9 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         if len(lengths) != 1:
             raise AdminError(400, "one content length is required")
         length = int(lengths[0])
-        if not 1 <= length <= 16384:
-            raise AdminError(413, "request body must be from 1 to 16,384 bytes")
+        maximum = 1_000_000 if urlsplit(self.path).path == "/api/monster-drops" else 16384
+        if not 1 <= length <= maximum:
+            raise AdminError(413, f"request body must be from 1 to {maximum:,} bytes")
         payload = json.loads(self.rfile.read(length))
         if not isinstance(payload, dict):
             raise ValueError("JSON object required")
@@ -101,7 +102,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             path = parsed.path
             self._origin()
             assets = {"/": ("index.html", "text/html"), "/admin.css": ("admin.css", "text/css")}
-            for name in ("admin.js", "admin_ui.js", "admin_pages.js", "admin_character.js", "admin_booking.js", "admin_live.js", "admin_events.js", "admin_shops.js", "admin_season_pass.js"):
+            for name in ("admin.js", "admin_ui.js", "admin_pages.js", "admin_character.js", "admin_booking.js", "admin_live.js", "admin_events.js", "admin_shops.js", "admin_season_pass.js", "admin_monster_drops.js"):
                 assets["/" + name] = (name, "text/javascript")
             if not write and path in assets:
                 name, kind = assets[path]

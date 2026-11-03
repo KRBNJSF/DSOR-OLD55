@@ -423,6 +423,56 @@ class WorldService:
         return MonsterSpawnBatch(tuple(kept))
 
     @staticmethod
+    def _send_monster_spawn_batch(
+        viewer,
+        batch: MonsterSpawnBatch,
+        *,
+        label: str = "monster-spawn-batch",
+        max_chunk_bytes: int = 1000,
+    ) -> None:
+        """Send a MonsterSpawnBatch without UDP packet fragmentation.
+
+        DSO retail client drops fragmented 0x85 gameplay datagrams. If an
+        oversized batch (e.g. multiple monsters with elite/champion status effects)
+        exceeds max_chunk_bytes, split it into smaller standalone MonsterSpawnBatch
+        sub-batches so each datagram fits comfortably within TAIL_FRAG_SIZE (1232).
+        """
+        if batch is None or not batch.commands:
+            return
+        packet, packet_bits = encode_monster_spawn_batch(batch)
+        if len(packet) <= max_chunk_bytes:
+            viewer.send_reliable_ordered(
+                (packet, packet_bits),
+                track=True,
+                label=label,
+            )
+            return
+
+        current_commands = []
+        for cmd in batch.commands:
+            test_commands = list(current_commands)
+            test_commands.append(cmd)
+            test_pkt, _ = encode_monster_spawn_batch(MonsterSpawnBatch(tuple(test_commands)))
+            if len(test_pkt) > max_chunk_bytes and current_commands:
+                sub_pkt, sub_bits = encode_monster_spawn_batch(MonsterSpawnBatch(tuple(current_commands)))
+                viewer.send_reliable_ordered(
+                    (sub_pkt, sub_bits),
+                    track=True,
+                    label=label,
+                )
+                current_commands = [cmd]
+            else:
+                current_commands = test_commands
+
+        if current_commands:
+            sub_pkt, sub_bits = encode_monster_spawn_batch(MonsterSpawnBatch(tuple(current_commands)))
+            viewer.send_reliable_ordered(
+                (sub_pkt, sub_bits),
+                track=True,
+                label=label,
+            )
+
+    @staticmethod
     def _forget_published_monsters(s, actor_ids) -> None:
         """Release actor ids from the sent ledger once the client drops them.
 
@@ -500,6 +550,7 @@ class WorldService:
                 wire_position
             )
             spawned = set(s.gameplay_spawned_monster_actor_ids)
+            sent = set(s.gameplay_new_monster_sent_actor_ids)
             announced = set(s.gameplay_announced_monster_actor_ids)
             standalone = s.gameplay_presence_callback is None
             fractured_run = bool(
@@ -546,7 +597,8 @@ class WorldService:
                 ) ** 2 + 1e-9
             )
         }
-        discarded = forgotten.intersection(spawned)
+        discarded = forgotten.intersection(sent)
+        forgotten_unspawned = (forgotten.intersection(spawned)) - sent
         if not forgotten:
             return ()
         discarded_actor_ids = tuple(sorted(discarded))
@@ -572,7 +624,7 @@ class WorldService:
             ):
                 return ()
             s.gameplay_spawned_monster_actor_ids.difference_update(
-                discarded
+                discarded | forgotten_unspawned
             )
             CharacterService._forget_published_monsters(s, discarded)
             for actor_id in forgotten:
@@ -912,18 +964,13 @@ class WorldService:
                     for group in nearby_groups
                     for actor_id in group.actor_ids
                     if actor_id in proactive_actor_ids
-                    and actor_id not in s.gameplay_spawned_monster_actor_ids
+                    and actor_id not in s.gameplay_new_monster_sent_actor_ids
                 }
                 for group in nearby_groups:
                     s.gameplay_announced_monster_actor_ids.update(
                         group.actor_ids
                     )
-                s.gameplay_spawned_monster_actor_ids.update(
-                    proactive_spawn_ids
-                )
                 s.gameplay_requested_actor_ids.update(proactive_spawn_ids)
-                if proactive_spawn_ids:
-                    s.gameplay_monsters_spawned = True
                 s.gameplay_vicinity_announced = bool(
                     s.gameplay_announced_monster_actor_ids
                 )
@@ -958,20 +1005,14 @@ class WorldService:
                 else:
                     batch = None
                 if batch is not None:
-                    packet, packet_bits = encode_monster_spawn_batch(batch)
-                    if len(packet) > TAIL_FRAG_SIZE:
-                        s.send_reliable_ordered_split(
-                            packet,
-                            total_bit_length=packet_bits,
-                            track=True,
-                            label_prefix="authored-priority-monster-spawn",
+                    WorldService._send_monster_spawn_batch(
+                        s, batch, label="authored-priority-monster-spawn",
+                    )
+                    with s.flow_lock:
+                        s.gameplay_spawned_monster_actor_ids.update(
+                            scripted_group.actor_ids
                         )
-                    else:
-                        s.send_reliable_ordered(
-                            (packet, packet_bits),
-                            track=True,
-                            label="authored-priority-monster-spawn",
-                        )
+                        s.gameplay_monsters_spawned = True
                     delivered_positions = {
                         actor_id: current_positions[actor_id]
                         for actor_id in scripted_group.actor_ids
@@ -1162,22 +1203,9 @@ class WorldService:
                 s, combat, spawn_batch, label="monster-spawn-batch",
             )
         if spawn_batch is not None:
-            packet, packet_bits = encode_monster_spawn_batch(spawn_batch)
-            if len(packet) > TAIL_FRAG_SIZE:
-                s.send_reliable_ordered_split(
-                    packet,
-                    total_bit_length=packet_bits,
-                    track=True,
-                    label_prefix=(
-                        'monster-spawn-batch-monster-spawn-batch'
-                    ),
-                )
-            else:
-                s.send_reliable_ordered(
-                    (packet, packet_bits),
-                    track=True,
-                    label="monster-spawn-batch",
-                )
+            WorldService._send_monster_spawn_batch(
+                s, spawn_batch, label="monster-spawn-batch",
+            )
             # Keep the visibility publication here, after NewMonster has an
             # ordered slot, so map workers cannot send Move/attacks ahead of
             # actor creation.
@@ -1507,12 +1535,17 @@ class WorldService:
             remote_actor_id = s.gameplay_remote_actor_id
             event_catalog = s.gameplay_event_catalog
             modifier_sources = snapshot_player_modifier_sources(s)
+        player_combat_id = (
+            int(getattr(candidate_combat, "player_actor_id", 0) or 0)
+            if candidate_combat is not None else 0
+        )
         pickup_actor_id = int(
             remote_actor_id
             or (
                 CharacterService._remote_actor_id(character.character_id)
                 if character is not None else 0
             )
+            or player_combat_id
             or LOCAL_PLAYER_ACTOR_ID
         )
         if candidate_drop is None:
@@ -1861,7 +1894,11 @@ class WorldService:
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(int(current), current_resource),
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=(
+                        CharacterService._inventory_actor_id(s)
+                        if is_release225()
+                        else LOCAL_PLAYER_ACTOR_ID
+                    ),
                 ),
                 track=True,
                 label=("health-sphere-resource" if restored_resource is not None
@@ -1952,15 +1989,15 @@ class WorldService:
                     # Keys reach world loot only as event Loot-list drops
                     # (christmas sugar beets) and amphorae, authored to
                     # auto-pick-up. Retail auto-picked amphora Draken
-                    # (NoAutoUseCurrency) into the bag too.
+                    # (NoAutoUseCurrency) and crafting ingredients into the bag too.
                     and drop.item_category in {
                         'Currency', 'InstantConsumable', 'Key',
-                        'NoAutoUseCurrency',
+                        'NoAutoUseCurrency', 'IngredientItem',
                     }
                     and math.hypot(
                         drop.item.field_100[0] - player_position[0],
                         drop.item.field_100[2] - player_position[2],
-                    ) <= 2.5
+                    ) <= 3.0
                 )
             )
         for item_id in item_ids:

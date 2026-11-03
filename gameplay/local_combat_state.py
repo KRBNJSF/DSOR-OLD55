@@ -39,6 +39,7 @@ from dso_server.gameplay.combat_entities import (
     scaled_skill_damage,
     PLANAR_MELEE_TARGET_SKILLS,
     PLANAR_MELEE_TARGET_VERTICAL_REACH,
+    CLIENT_AREA_HEIGHT_TOLERANCE,
 )
 
 from dso_server.protocol.combat_protocol import (
@@ -12712,25 +12713,17 @@ class LocalCombatState:
                 pending_geometry is not None
                 and pending_geometry.resource_id.casefold() in PLANAR_MELEE_TARGET_SKILLS
             )
-            if planar_melee_target:
-                outside = not any(
-                    abs(sample[1] - pending.origin[1])
-                    <= PLANAR_MELEE_TARGET_VERTICAL_REACH
-                    and math.hypot(
-                        sample[0] - pending.origin[0],
-                        sample[2] - pending.origin[2],
-                    )
-                    <= pending.area_radius + contact_radius
-                    + PLAYER_PROJECTILE_HITBOX_TOLERANCE
-                    for sample in samples
+            outside = not any(
+                abs(sample[1] - pending.origin[1])
+                <= CLIENT_AREA_HEIGHT_TOLERANCE
+                and math.hypot(
+                    sample[0] - pending.origin[0],
+                    sample[2] - pending.origin[2],
                 )
-            else:
-                outside = not any(
-                    self._distance(sample, pending.origin)
-                    <= pending.area_radius + contact_radius
-                    + PLAYER_PROJECTILE_HITBOX_TOLERANCE
-                    for sample in samples
-                )
+                <= pending.area_radius + contact_radius
+                + PLAYER_PROJECTILE_HITBOX_TOLERANCE
+                for sample in samples
+            )
             if outside:
                 if planar_melee_target:
                     print(
