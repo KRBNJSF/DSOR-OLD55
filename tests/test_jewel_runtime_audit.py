@@ -6,12 +6,88 @@ import time
 import sqlite3
 import pytest
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server.protocol.gameplay_protocol import (
+    decode_status_effect_command_batch,
+)
 from dso_server.protocol.socket_effect_protocol import SocketEffectDatabase
 from dso_server.services.base import CharacterService
 from dso_server.services.player_projectiles import PlayerProjectileService
 from dso_server.tests.test_item_set_events import wearer
 from dso_server.tests.test_monster_location_auras import _state as location_state
 from dso_server.tests.test_pvp_matchmaking import _session
+
+
+def test_r225_gem_programs_split_jewels_from_runes():
+    db = SocketEffectDatabase(DEFAULT_STATIC_DB_PATH)
+    assert db.programs[
+        "jewel_unique_critRating_BuffCritDmgAttackSpeed_common"
+    ].category == "EquipmentJewel"
+    assert db.programs["unique_gem_healthregen_00"].category == "EquipmentRune"
+
+
+def test_jewel_of_rage_reproc_refreshes_from_first_occurrence(wearer):
+    """The R225 jewel must never advance a counted occurrence on proc.
+
+    A counted replacement makes the client rebuild the zero-duration static
+    template (no countdown) and can be rejected outright, after which the
+    cleanup removal erases the visible buff.
+    """
+
+    db = SocketEffectDatabase(DEFAULT_STATIC_DB_PATH)
+    program = db.programs[
+        "jewel_unique_critRating_BuffCritDmgAttackSpeed_common"
+    ]
+    rule = replace(program.rules[0], chance=1.0, skill_group="")
+    wearer.gameplay_socket_effect_evaluation = SimpleNamespace(
+        rules_for_event=lambda event: (rule,) if event == "hitcritical" else (),
+        cast_rules=(),
+    )
+    effect_ids = {
+        rule.definition.effect_id,
+        *(definition.effect_id for definition in rule.nested_user_definitions),
+    }
+    now = [100.0]
+    with patch(
+        "dso_server.services.socket_effects.time.perf_counter",
+        side_effect=lambda: now[0],
+    ):
+        first = CharacterService._dispatch_socket_event(
+            wearer, "hitcritical", server_tick=200
+        )
+        now[0] = 102.01
+        second = CharacterService._dispatch_socket_event(
+            wearer, "hitcritical", server_tick=250
+        )
+
+    assert first and second
+    entries = [
+        entry
+        for entry, _expiry in wearer.gameplay_runtime_status_effects.values()
+    ]
+    assert {entry.effect_id for entry in entries} == effect_ids
+    assert all(entry.field_18 == 0 for entry in entries)
+    assert all(not entry.field_26 for entry in entries)
+    assert {
+        entry.field_10 for entry in entries
+        if entry.effect_id != rule.definition.effect_id
+    } == {250}
+
+    payload, bit_length = wearer.send_reliable_ordered.call_args.args[0]
+    batch = decode_status_effect_command_batch(payload, bit_length)
+    cleanup = batch.commands[0].value.entries
+    # The two-second proc gap outlives the 0.08 s container, so only the two
+    # ten-second children still need their previous instance removed.
+    assert {entry.effect_id for entry in cleanup} == (
+        effect_ids - {rule.definition.effect_id}
+    )
+    assert all(not entry.has_details for entry in cleanup)
+    added = [
+        entry for command in batch.commands[1:]
+        for entry in command.value.entries
+    ]
+    assert {entry.effect_id for entry in added} == effect_ids
+    assert all(entry.has_details and entry.field_18 == 0 for entry in added)
+
 
 @pytest.mark.parametrize("rank", ["common", "uncommon", "magic", "rare", "epic"])
 def test_blocked_energy_accumulates_two_real_occurrences(wearer, rank):

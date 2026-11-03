@@ -969,6 +969,9 @@ class InventoryMapService:
                 inventory, _relocated_essences = (
                     repair_ammunition_slot_allocations(inventory)
                 )
+                inventory, _relocated_consumables = (
+                    repair_consumable_slot_allocations(inventory)
+                )
                 item = next(
                     (
                         item for item in inventory.items
@@ -1064,6 +1067,7 @@ class InventoryMapService:
                         unavailable_slots=tuple(
                             slot for slot in (18, 19)
                             if slot not in s.gameplay_rune_trinket_unlocked_slots
+                            and slot not in consumable_equipment_slots()
                         ),
                     )
                     if (

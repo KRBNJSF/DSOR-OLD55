@@ -176,6 +176,7 @@ from dso_server.protocol.inventory_codec import (
     AMMUNITION_SLOTS,
     active_ammunition_equipment_slot,
     ammunition_equipment_slots,
+    consumable_equipment_slots,
     LEGACY_SECONDARY_AMMUNITION_SLOT,
     SECONDARY_AMMUNITION_SLOT,
     active_equipment_slots,
@@ -186,6 +187,7 @@ from dso_server.protocol.inventory_codec import (
     rekey_inventory_items,
     repair_bootstrap_class_equipment,
     repair_ammunition_slot_allocations,
+    repair_consumable_slot_allocations,
     store_inventory_item,
 )
 from dso_server.protocol.item_set_protocol import ItemSetDatabase

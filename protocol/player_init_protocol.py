@@ -2446,6 +2446,36 @@ def decode_server_command_batch(
     return tuple(commands)
 
 
+def ingredient_bag_setup_commands(
+    inventory: InventoryInfo, actor_id: int,
+) -> tuple[ServerCommand, ...]:
+    """Re-emit the inventory authoritatively so the client builds its bags.
+
+    The player's inventory is delivered with ``field_1e0=True``, which the
+    client merges without (re)building the ingredient-bag registry that
+    ``UI::InventoryWidget::GetIngredientBag`` scans. A later changed-item
+    delta for a herb/ore/extract then asserts at inventorywidget.cc:2579
+    because the ``(tabIndex, rarityIndex)`` pair is not registered.
+    ``field_1e0=False`` runs ``SetupIngredientBags`` first; the workbench and
+    Season Pass flows already rely on this same authoritative refresh.
+    """
+
+    if not is_release225() or not inventory.field_180:
+        return ()
+    return (
+        ServerCommand(
+            INVENTORY_INFO_COMMAND,
+            replace(
+                inventory,
+                field_1e0=False,
+                changed_item_ids=[],
+                field_158={},
+            ),
+            actor_id,
+        ),
+    )
+
+
 def build_local_player_init_commands(
     new_player: NewPlayerWire,
     inventory: InventoryInfo,
@@ -2765,6 +2795,7 @@ def build_local_player_init_commands(
         (ServerCommand(SKILL_BOOK_INFO_COMMAND, skill_book, actor_id),)
         if include_skill_book_info else ()
     )
+    ingredient_commands = ingredient_bag_setup_commands(inventory, actor_id)
 
     commands = [
         ServerCommand(NEW_PLAYER_COMMAND, new_player, None),
@@ -2826,6 +2857,7 @@ def build_local_player_init_commands(
                 actor_id,
             ),
             ServerCommand(INVENTORY_INFO_COMMAND, replace(inventory, field_1e0=True), actor_id),
+            *ingredient_commands,
             ServerCommand(
                 STICKERBOOK_INFO_COMMAND,
                 StickerbookInfo(0, tuple(stickerbook_entries)),
@@ -2997,6 +3029,7 @@ def build_local_player_init_commands(
         + int(membership_update is not None)
         + int(has_variation_info)
         - int(not include_skill_book_info)
+        + len(ingredient_commands)
     )
     # Empty StatusEffect snapshots are rejected by this client, and its
     # SpecialOffer decoder does not accept the reconstructed R225 offer body.

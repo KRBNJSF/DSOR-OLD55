@@ -31,6 +31,18 @@ SOCKET_ITEM_CATEGORIES = frozenset({
     "equipmentjewel",
     "equipmentrune",
 })
+
+
+def socket_item_category(category: str, rune_gem: bool) -> str:
+    """Normalize R225's combined gem category to the split jewel/rune names.
+
+    Jewel-only runtime rules (proc cooldown, fresh occurrence refresh) key on
+    ``EquipmentJewel``, which R225 never stores directly.
+    """
+
+    if str(category).casefold() == "equipmentgem":
+        return "EquipmentRune" if rune_gem else "EquipmentJewel"
+    return str(category)
 IMMEDIATE_TRIGGERS = frozenset({"", "immediate", "immediatemanaged"})
 DISABLED_TRIGGERS = frozenset({"disabled", "never"})
 SUPPORTED_MODIFIER_KINDS = frozenset({
@@ -772,7 +784,7 @@ class SocketEffectDatabase:
         with self._connect() as database:
             rows = database.execute(
                 """
-                SELECT Id, ItemCategory, BaseModifier, UniqueModifier
+                SELECT Id, ItemCategory, RuneGem, BaseModifier, UniqueModifier
                 FROM _Template_Item
                 WHERE lower(ItemCategory) IN (
                     'equipmentgem', 'equipmentjewel', 'equipmentrune',
@@ -787,20 +799,23 @@ class SocketEffectDatabase:
                 parse_socket_program(row["BaseModifier"])
                 + parse_socket_program(row["UniqueModifier"])
             )
+            category = socket_item_category(
+                str(row["ItemCategory"]), bool(row["RuneGem"])
+            )
             rules = tuple(
                 rule for modifier in modifiers
                 for rule in (
                     self._rule(
                         str(row["Id"]),
                         modifier,
-                        category=str(row["ItemCategory"]),
+                        category=category,
                     ),
                 )
                 if rule is not None
             )
             result[str(row["Id"])] = SocketItemProgram(
                 template_id=str(row["Id"]),
-                category=str(row["ItemCategory"]),
+                category=category,
                 modifiers=modifiers,
                 rules=rules,
             )

@@ -397,3 +397,36 @@ Further local disassembly of the R225 client identifies BottomBar's dedicated
 zero-based indices as action-slot codes; entry 10 therefore selects the
 MountSlot widget. The server now preserves an owned mount at this entry while
 rejecting it from all ordinary quickbar slots.
+
+## R/H/U/D potion slots (2026-11-03)
+
+Dropping a potion onto the four bottle widgets does not stay in the
+`QuickSlotsInfo` resource string: `UI::BottombarWidget::OnDropIcon`
+(`0x14034a3ac`) maps the action-slot code through `0x14087e528`
+(11->13, 12->16, 13->18, 14->15, 15->17, 17->14) and sends that id as the
+`EquipmentSlotId` of an ordinary inventory equip request. A drop between two
+potion widgets is handled locally by `0x1403524ec` and sends nothing. The
+widgets themselves paint from the equipment allocation: the kind-1 branch of
+`RefreshQuickslots` (`0x14011e04c`) at indices 12-15 clears the generic action
+slot and repaints the potion widget from the client's potion model, so the
+resource string cannot restore a lost assignment.
+
+The server resolved `ConsumableSlot` to `(37, 38, 39, 40)`, the later client's
+allocation table, so every drop was rejected as
+`cannot be equipped in requested slot 16/17` and the widget stayed empty after
+each map load. `consumable_equipment_slots()` now returns `(15, 16, 17, 18)`
+for release225_13 and keeps `(37, 38, 39, 40)` for later builds. The locked
+rune-slot filter in the equip handler no longer treats slot 18 as unavailable
+on R225, where it is the fourth potion slot.
+
+After login the client replays its remembered potion assignments as equip
+requests; with this mapping those are accepted and the four allocations are
+persisted in `inventory.equipment_slots`. Live run: all four potion slots were
+restored on the first login after the fix and survived relog.
+
+Potion resource effects are applied server-side: `_handle_consumable_item_use`
+applies `CurrSkillResource` StartModifiers immediately through
+`_apply_player_status_resource`, and `_schedule_consumable_timers` runs a
+`consumable-resource-tick` timer for every potion whose tick modifiers contain
+`CurrSkillResource`. Mana/regeneration/combined potions and universal lotions
+now move the resource orb as soon as they are drunk.

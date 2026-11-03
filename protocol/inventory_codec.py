@@ -42,6 +42,18 @@ def ammunition_equipment_slots() -> tuple[int, int]:
     return (13, 14) if is_release225() else AMMUNITION_SLOTS
 
 
+# Later-client potion allocation ids. R225's BottombarWidget maps action slots
+# 12..15 (R/H/U/D) to EquipmentSlotId 15..18 through 0x14087e528 and sends the
+# mapped id with its equip request; 37..40 exist only in the later table.
+CONSUMABLE_EQUIPMENT_SLOTS = (37, 38, 39, 40)
+
+
+def consumable_equipment_slots() -> tuple[int, ...]:
+    """Return the potion equipment ids used by the active client protocol."""
+
+    return (15, 16, 17, 18) if is_release225() else CONSUMABLE_EQUIPMENT_SLOTS
+
+
 def active_ammunition_equipment_slot() -> int:
     return ammunition_equipment_slots()[0]
 BOOTSTRAP_SECOND_RUNE_ID = 0x00F00002
@@ -1056,6 +1068,81 @@ def repair_ammunition_slot_allocations(
             continue
         inventory.equipment_slots.pop(item_id, None)
         inventory.storage_58[item_id] = free
+        moved.append(item_id)
+    return inventory, tuple(moved)
+
+
+def repair_consumable_slot_allocations(
+    info: InventoryInfo,
+) -> tuple[InventoryInfo, tuple[int, ...]]:
+    """Migrate saved potion allocations to this client's equipment ids.
+
+    R225's bottombar equips potions into EquipmentSlotId 15..18; the later
+    table's 37..40 fall outside its four potion widgets and make
+    ``InventoryWidget::AddItemInEquipmentAt`` assert while rebuilding the
+    inventory at login. A save written by the older mapping is moved onto the
+    equivalent R225 slot, then any free potion slot, then ordinary inventory,
+    and finally ``premium_inventory_overflow`` so no out-of-domain id is
+    ever serialized.
+    """
+
+    if not is_release225():
+        return info, ()
+    active_slots = consumable_equipment_slots()
+    legacy_to_active = dict(
+        zip(CONSUMABLE_EQUIPMENT_SLOTS, active_slots)
+    )
+    legacy_by_id: dict[int, int] = {}
+    for item_id, raw_slots in info.equipment_slots.items():
+        for slot in raw_slots:
+            target = legacy_to_active.get(int(slot))
+            if target is not None:
+                legacy_by_id[int(item_id)] = target
+                break
+    if not legacy_by_id:
+        return info, ()
+    inventory = copy.deepcopy(info)
+    moved: list[int] = []
+    for item_id, target_slot in sorted(legacy_by_id.items()):
+        occupied = {
+            int(slot)
+            for other_id, slots in inventory.equipment_slots.items()
+            if int(other_id) != item_id
+            for slot in slots
+        }
+        if target_slot not in occupied:
+            inventory.equipment_slots[item_id] = (target_slot,)
+            moved.append(item_id)
+            continue
+        free_slot = next(
+            (
+                candidate for candidate in active_slots
+                if candidate not in occupied
+            ),
+            None,
+        )
+        if free_slot is not None:
+            inventory.equipment_slots[item_id] = (free_slot,)
+            moved.append(item_id)
+            continue
+        used = set(inventory.storage_58.values())
+        free = next(
+            (
+                candidate for candidate in range(inventory.storage_size)
+                if candidate not in used
+            ),
+            None,
+        )
+        inventory.equipment_slots.pop(item_id, None)
+        if free is not None:
+            inventory.storage_58[item_id] = free
+            moved.append(item_id)
+            continue
+        for item in inventory.items:
+            if int(item.item_id) == item_id:
+                inventory.items.remove(item)
+                inventory.premium_inventory_overflow.append(item)
+                break
         moved.append(item_id)
     return inventory, tuple(moved)
 

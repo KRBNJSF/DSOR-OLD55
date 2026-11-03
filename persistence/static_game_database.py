@@ -13,7 +13,10 @@ import threading
 from dso_server.runtime import resident_content
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.persistence import static_schema_compat as compat
-from dso_server.protocol.inventory_codec import ammunition_equipment_slots
+from dso_server.protocol.inventory_codec import (
+    ammunition_equipment_slots,
+    consumable_equipment_slots,
+)
 from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.character_selection import (
     CLASS_NAMES,
@@ -264,7 +267,7 @@ class StaticGameDatabase:
             "RuneTrinketSlot": (13, 14, 15, 16, 17, 18, 19),
             "JewelTrinketSlot": (20, 21, 22),
             "AmmoSlot": ammunition_equipment_slots(),
-            "ConsumableSlot": (37, 38, 39, 40),
+            "ConsumableSlot": consumable_equipment_slots(),
         }
         try:
             candidates = tuple(slot for slot in equivalent_slots[slot_type]

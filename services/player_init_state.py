@@ -35,6 +35,7 @@ from dso_server.protocol.inventory_codec import (
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
     repair_r225_two_hand_weapon_allocations,
+    repair_consumable_slot_allocations,
 )
 from dso_server.gameplay.map_unlocks import (
     restored_map_unlocks, saved_quest_map_unlocks, unlocked_travel_map_ids,
@@ -649,6 +650,9 @@ class PlayerInitializationStateService:
         inventory, relocated_essences = repair_ammunition_slot_allocations(
             inventory
         )
+        inventory, relocated_consumables = repair_consumable_slot_allocations(
+            inventory
+        )
         repaired_two_hand_weapons = repair_r225_two_hand_weapon_allocations(
             inventory, self.static_database_path
         )
@@ -664,6 +668,13 @@ class PlayerInitializationStateService:
                 f"{len(relocated_essences)} essence equipment allocation(s) "
                 "to the active client's slot ids: "
                 f"{relocated_essences}"
+            )
+        if relocated_consumables:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] migrated "
+                f"{len(relocated_consumables)} potion equipment "
+                "allocation(s) to the active client's slot ids: "
+                f"{relocated_consumables}"
             )
         class_name = CLASS_NAMES[int(character.class_id)]
         loot_cache = prime_world_loot_cache(self.static_database_path)

@@ -233,6 +233,112 @@ class ConsumableService:
         timer.start()
 
     @staticmethod
+    def _apply_consumable_resource(
+            s: Session, program: str, values: tuple[float, ...], *,
+            label: str) -> float:
+        """Apply one authored CurrSkillResource instruction and publish it."""
+
+        with s.flow_lock:
+            combat = s.gameplay_combat_state
+            inventory = s.gameplay_inventory
+            character = s.gameplay_character
+            if combat is None or inventory is None or character is None:
+                return 0.0
+            actor_id = CharacterService._consumable_actor_id(s)
+        with combat.lock:
+            resource = combat.player_resource.get(int(actor_id))
+            if resource is None:
+                return 0.0
+            current, maximum = resource
+            delta = CharacterService._consumable_modifier_delta(
+                program,
+                'currskillresource',
+                values,
+                base=float(maximum),
+            )
+            if abs(delta) <= 1e-6:
+                return 0.0
+            current = min(float(maximum), max(0.0, float(current) + delta))
+            resource[0] = current
+            resource_now = time.perf_counter()
+            combat.last_player_resource_change_at[int(actor_id)] = resource_now
+            combat.last_player_resource_regeneration_at[
+                int(actor_id)
+            ] = resource_now
+            current_health = combat.player_health.get(
+                int(actor_id), [max(1, int(round(inventory.health_points)))]
+            )[0]
+        with s.flow_lock:
+            if s.gameplay_inventory is not inventory:
+                return 0.0
+            inventory.secondary_resource = float(current)
+        s.send_reliable_ordered(
+            encode_actor_stats_update_batch(
+                ActorStatsUpdate(current_health, current),
+                actor_id=(
+                    actor_id if is_release225() else LOCAL_PLAYER_ACTOR_ID
+                ),
+            ),
+            track=True,
+            label=label,
+        )
+        return float(current)
+
+    @staticmethod
+    def _tick_consumable_resource(
+            s: Session, generation: int, timer_key,
+            instance_id: int, definition: ConsumableDefinition,
+            remaining_ticks: int) -> None:
+        with s.flow_lock:
+            entry = CharacterService._active_consumable_entry(
+                s, instance_id
+            )
+            if (
+                not s.connected
+                or generation != s.gameplay_chase_generation
+                or entry is None
+            ):
+                s.gameplay_projectile_timers.pop(timer_key, None)
+                return
+        CharacterService._apply_consumable_resource(
+            s,
+            definition.tick_modifiers,
+            tuple(definition.values),
+            label="consumable-resource-tick",
+        )
+        remaining_ticks -= 1
+        if remaining_ticks <= 0:
+            with s.flow_lock:
+                s.gameplay_projectile_timers.pop(timer_key, None)
+            return
+
+        with s.flow_lock:
+            if (
+                not s.connected
+                or generation != s.gameplay_chase_generation
+                or CharacterService._active_consumable_entry(
+                    s, instance_id
+                ) is None
+            ):
+                s.gameplay_projectile_timers.pop(timer_key, None)
+                return
+            timer = s.gameplay_deadline_timer(
+                definition.tick_interval_seconds,
+                CharacterService._tick_consumable_resource,
+                args=(
+                    s,
+                    generation,
+                    timer_key,
+                    instance_id,
+                    definition,
+                    remaining_ticks,
+                ),
+            )
+            timer.daemon = True
+            s.gameplay_projectile_timers[timer_key] = timer
+        timer.start()
+
+    @staticmethod
     def _consumable_modifier_delta(
             program: str, kind: str, values: tuple[float, ...],
             *, base: float = 0.0) -> float:
@@ -442,6 +548,29 @@ class ConsumableService:
                 )
                 health_timer.daemon = True
                 s.gameplay_projectile_timers[health_key] = health_timer
+            resource_timer = None
+            if definition.periodic_resource:
+                interval = definition.tick_interval_seconds
+                count = max(1, int(math.floor(
+                    duration_seconds / interval + 1e-6
+                )))
+                resource_key = (
+                    'consumable-resource-tick', int(instance_id)
+                )
+                resource_timer = s.gameplay_deadline_timer(
+                    interval,
+                    CharacterService._tick_consumable_resource,
+                    args=(
+                        s,
+                        generation,
+                        resource_key,
+                        int(instance_id),
+                        definition,
+                        count,
+                    ),
+                )
+                resource_timer.daemon = True
+                s.gameplay_projectile_timers[resource_key] = resource_timer
             xp_timer = None
             if 'currxp' in definition.modifier_kinds:
                 interval = definition.tick_interval_seconds
@@ -477,6 +606,8 @@ class ConsumableService:
         expiry.start()
         if health_timer is not None:
             health_timer.start()
+        if resource_timer is not None:
+            resource_timer.start()
         if xp_timer is not None:
             xp_timer.start()
 
@@ -1011,6 +1142,7 @@ class ConsumableService:
                     'consumable-xp-tick',
                     "player-status-tick",
                     "consumable-health-tick",
+                    "consumable-resource-tick",
                     "consumable-expire",
                 ):
                     timer = s.gameplay_projectile_timers.pop(
@@ -1066,6 +1198,9 @@ class ConsumableService:
         # persistent entries survive map/relog initialization.
         apply_skill_cooldown_effect(s, entry, self.static_database_path, now=now)
         CharacterService._refresh_player_combat_vitals(s)
+        CharacterService._apply_player_status_resource(
+            s, (definition.runtime_definition(),)
+        )
         recovered = CharacterService._apply_consumable_health(
             s,
             definition.immediate_health,

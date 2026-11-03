@@ -85,6 +85,10 @@ class LinkedStatusEffectDefinition:
             self.done_modifiers,
         )
 
+    @property
+    def periodic_resource(self) -> bool:
+        return 'currskillresource' in _modifier_kinds(self.tick_modifiers)
+
     def runtime_definition(self) -> VictimStatusEffectDefinition:
         return VictimStatusEffectDefinition(
             resource_id=self.effect_resource_id,
@@ -140,6 +144,10 @@ class ConsumableDefinition:
             self.stop_modifiers,
             self.done_modifiers,
         )
+
+    @property
+    def periodic_resource(self) -> bool:
+        return 'currskillresource' in _modifier_kinds(self.tick_modifiers)
 
     def runtime_definition(self) -> VictimStatusEffectDefinition:
         return VictimStatusEffectDefinition(

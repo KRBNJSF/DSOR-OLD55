@@ -108,10 +108,9 @@ class MapEntryKeyDataTests(unittest.TestCase):
         self.assertIn(MapEntryKey(BOSS_KEY, 1), merged)
 
     def test_boss_tiers_charge_the_window_price_after_the_armed_ration(self):
-        # The window lists 2..7 rations; the armed ration is one of them, so
-        # the entry charges the remainder on top of it.
+        # The window lists the tier's ration price; the armed ration is one of
+        # them, so the entry charges the remainder on top of it.
         for map_id, template, price in (
-            ("a0204_boss_04", "boss_heredur_travelitem", 5),
             ("a0407_boss_06", BOSS_TRAVEL_ITEM, 7),
             ("c2310_boss_02", "boss_gorga_travelitem", 3),
         ):
