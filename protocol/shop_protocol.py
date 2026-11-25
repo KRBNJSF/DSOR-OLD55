@@ -1,10 +1,11 @@
 """Typed protocol and database loader for ordinary NPC shops.
 
 The ordinary NPC commerce flow is separate from the OCP commands used by the
-global store.  This module models the generated client serializers for
-``RequestOfferCommand`` (0x0059) and ``OfferCommand`` (0x005a).  Shop contents
-are resolved from ``_Template_Shop``/``_Template_Offer`` in ``static.db4``;
-no captured application payload is replayed.
+global store. This module models the generated client serializers for
+``RequestOfferCommand`` and ``OfferCommand``. Their IDs are resolved from the
+active client release table. Shop contents are resolved from
+``_Template_Shop``/``_Template_Offer`` in ``static.db4``; no captured
+application payload is replayed.
 """
 
 from __future__ import annotations
@@ -24,10 +25,9 @@ REQUEST_OFFER_COMMAND = command_id("Commands::RequestOfferCommand", 0x0059)
 OFFER_COMMAND = command_id("Commands::OfferCommand", 0x005A)
 TIMED_OFFERS_INFO_COMMAND = command_id("Commands::TimedOffersInfoCommand", 0x0082)
 # Values are IngamePaymentData::StringToOfferCategory results recovered from
-# this exact client executable.  Unknown strings fall back to Misc (46) in the
-# client; ``Key`` is present in static.db4 but not in the converter's named
-# cases, so it is recorded with that same value explicitly.
-OFFER_CATEGORY_IDS = {
+# dro_client64.exe. R225 omits SeasonPassItem so unknown strings (Misc, Key)
+# fall back to 45 (0x2d) and QA is 46 (0x2e); R261 shifts Misc/Key to 46 and QA to 47.
+_BASE_OFFER_CATEGORY_IDS = {
     "Potion": 0,
     "Elixir": 1,
     "Tonic": 2,
@@ -73,10 +73,45 @@ OFFER_CATEGORY_IDS = {
     "TravelItemEvent": 42,
     "TravelItemParallelWorld": 43,
     "SkinConsumable": 44,
-    "SeasonPassItem": 45,
-    "Misc": 46,
-    "Key": 46,
-    "QA": 47,
+}
+
+
+def offer_category_ids() -> dict[str, int]:
+    """Return the active OfferCategory enum mapping for the selected client build."""
+    if is_release225():
+        return {**_BASE_OFFER_CATEGORY_IDS, "Misc": 45, "Key": 45, "QA": 46}
+    return {
+        **_BASE_OFFER_CATEGORY_IDS,
+        "SeasonPassItem": 45,
+        "Misc": 46,
+        "Key": 46,
+        "QA": 47,
+    }
+
+
+def offer_category_id(name: str) -> int:
+    """Resolve an OfferCategory name to its wire uint16 enum value."""
+    return offer_category_ids()[str(name)]
+
+
+OFFER_CATEGORY_IDS = offer_category_ids()
+
+# MembershipType::StringToMembershipType values recovered from dro_client64.exe (0x1408d9fec).
+# Used on the wire by R225 ShopOffer::Decode field +0x1a8 (privilege_discounts).
+MEMBERSHIP_TYPE_IDS = {
+    "noprivilege": 0,
+    "nopremium": 0,
+    "nomembership": 0,
+    "premium": 1,
+    "fullpremium": 1,
+    "premiumgold": 1,
+    "premium_gold": 1,
+    "deluxe": 2,
+}
+MEMBERSHIP_TYPE_NAMES = {
+    0: "NoPrivilege",
+    1: "Premium",
+    2: "Deluxe",
 }
 
 # Game::ItemRarity::FromString values recovered from this client executable.
@@ -186,7 +221,8 @@ def decode_request_offer(
     command_id = int.from_bytes(reader.read_bytes(2), "little")
     if command_id != REQUEST_OFFER_COMMAND:
         raise ValueError(
-            f"expected RequestOffer 0x0059, got 0x{command_id:04x}"
+            "expected RequestOffer "
+            f"0x{REQUEST_OFFER_COMMAND:04x}, got 0x{command_id:04x}"
         )
     result = RequestOffer(
         reader.read_bool(), reader.read_uint32_le(), reader.read_string()
@@ -212,6 +248,30 @@ def _read_string_floats(reader: BitReader) -> tuple[OfferStringFloat, ...]:
         OfferStringFloat(reader.read_string(), reader.read_float())
         for _ in range(reader.read_uint32_le())
     )
+
+
+def _write_privilege_discounts(
+    writer: BitWriter, values: tuple[OfferStringFloat, ...]
+) -> None:
+    """Write R225 ShopOffer +0x1a8: array of (uint32 MembershipType <= 2, float)."""
+    writer.write_uint32_le(len(values))
+    for value in values:
+        key = value.resource_id.strip().casefold()
+        if key not in MEMBERSHIP_TYPE_IDS:
+            raise ValueError(f"unsupported R225 membership privilege type {value.resource_id!r}")
+        writer.write_uint32_le(MEMBERSHIP_TYPE_IDS[key])
+        writer.write_float(value.value)
+
+
+def _read_privilege_discounts(reader: BitReader) -> tuple[OfferStringFloat, ...]:
+    """Read R225 ShopOffer +0x1a8: array of (uint32 MembershipType <= 2, float)."""
+    entries = []
+    for _ in range(reader.read_uint32_le()):
+        membership_id = reader.read_uint32_le()
+        if membership_id not in MEMBERSHIP_TYPE_NAMES:
+            raise ValueError(f"invalid R225 membership privilege id {membership_id}")
+        entries.append(OfferStringFloat(MEMBERSHIP_TYPE_NAMES[membership_id], reader.read_float()))
+    return tuple(entries)
 
 
 def _write_strings(writer: BitWriter, values: tuple[str, ...]) -> None:
@@ -262,10 +322,12 @@ def _write_shop_offer(writer: BitWriter, value: ShopOffer | None) -> None:
         writer.write_string(value.icon_brush)
         writer.write_string(value.item_id)
         _write_string_floats(writer, value.discount_events)
-        _write_string_floats(writer, value.privilege_discounts)
+        # R225 ShopOffer::Decode reads +0x180 (ConversionStory string->float map)
+        # before +0xf8/+0x118 string arrays, and +0x1a8 (PrivilegeDiscount enum->float pairs) last.
+        _write_string_floats(writer, value.conversion_stories)
         _write_strings(writer, value.disabled_events)
         _write_strings(writer, value.completed_quest_requirements)
-        _write_string_floats(writer, value.conversion_stories)
+        _write_privilege_discounts(writer, value.privilege_discounts)
     else:
         for flag in (
             value.is_recommended,
@@ -307,10 +369,10 @@ def _read_shop_offer(reader: BitReader) -> ShopOffer | None:
         icon_brush = reader.read_string()
         item_id = reader.read_string()
         discount_events = _read_string_floats(reader)
-        privilege_discounts = _read_string_floats(reader)
+        conversion_stories = _read_string_floats(reader)
         disabled_events = _read_strings(reader)
         completed_quest_requirements = _read_strings(reader)
-        conversion_stories = _read_string_floats(reader)
+        privilege_discounts = _read_privilege_discounts(reader)
         return ShopOffer(
             resource_id,
             *numbers,
@@ -744,7 +806,7 @@ def load_shop_offers(
             if allowed_classes and class_name not in allowed_classes:
                 continue
             try:
-                category = OFFER_CATEGORY_IDS[str(row["OfferCategory"])]
+                category = offer_category_id(str(row["OfferCategory"]))
                 rarity = OFFER_RARITY_IDS[str(row["Rarity"])]
             except KeyError as exc:
                 raise ValueError(
@@ -854,7 +916,7 @@ def load_shop_offers(
             category_candidates = [
                 str(candidate["Id"])
                 for candidate in candidates
-                if OFFER_CATEGORY_IDS.get(str(candidate["OfferCategory"]), 46)
+                if offer_category_ids().get(str(candidate["OfferCategory"]), offer_category_id("Misc"))
                 == category_id
             ]
             other_candidates = [

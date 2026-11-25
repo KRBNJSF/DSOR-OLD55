@@ -126,6 +126,23 @@ their physical ordering can differ between builds. The cross-build GUID
 issue is also described in `services/content.py` and commit `d538b86`, which
 publishes map databases for the DSOR client.
 
+## Version-aware client cache selection
+
+The server must select that runtime map database from the cache belonging to
+the protocol target. On 2026-11-25, the R225_13 client was running from the
+repository's adjacent `DSO_CLIENT_2019` folder, while
+`%LOCALAPPDATA%\Temp\DSOClient` contained a separate `release261_222_64b`
+cache. Always using the per-user cache can therefore send R261 scene GUIDs to
+the R225 client; a prop can render in the map but fail the client's range or
+interaction lookup.
+
+`_active_client_map_database_path` now checks `DSO_CLIENT_CACHE_DIR`, adjacent
+`DSO_CLIENT_*` folders, and then the per-user cache. It reads the
+client log's `App Version` and only uses a cache matching the selected command
+table. If the intended cache is elsewhere, set `DSO_CLIENT_CACHE_DIR` to its
+`dlcache` directory (for example, `E:\path\to\DSO_CLIENT_2019\dlcache`).
+The active map `__toc` still has to select that map database.
+
 ## Verification status
 
 The initialization ordering described here has automated protocol coverage.  

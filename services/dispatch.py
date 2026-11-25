@@ -8,6 +8,8 @@ import sys
 import threading
 
 from dso_server.runtime.context import *
+from dso_server.protocol.reward_protocol import REDEEM_VOUCHER_COMMAND
+from dso_server.protocol.currency_protocol import CURRENCY_CONVERSION_COMMAND
 from dso_server.runtime import hotspot_sampler, latency_stats, progression_queue
 from dso_server.protocol.trade_protocol import TRADE_CLIENT_COMMANDS
 from dso_server.protocol.food_recycling_protocol import SALVAGE_COOK_ITEM_COMMAND
@@ -677,6 +679,10 @@ class DispatchService:
                 self._handle_tier_spender_shuffle(s, payload)
             elif command_id == CLIENT_NOTIFICATION_COMMAND:
                 self._handle_notification_action(s, payload)
+            elif command_id == REDEEM_VOUCHER_COMMAND:
+                self._handle_redeem_voucher(s, payload)
+            elif command_id == CURRENCY_CONVERSION_COMMAND:
+                self._handle_currency_conversion(s, payload)
             elif command_id == ACTIVITY_SIGNIN_PROTOCOL_COMMAND:
                 self._handle_activity_signin(s, payload)
             elif command_id == TRANSACTION_COMMAND:

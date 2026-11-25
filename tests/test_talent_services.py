@@ -248,8 +248,8 @@ class TalentServiceTests(unittest.TestCase):
             for entry in value.entries
         ))
 
-        # The last focus rank goes too; a talent not chosen is refused, and
-        # so is any talent outside the Honor tree.
+        # The last focus rank goes too; a talent not chosen is refused. Any
+        # selected talent can be deselected, including Skill talents.
         for _ in range(2):
             self.server._handle_deselect_talent(
                 s, encode_deselect_talent(DeselectTalent(FOCUS))[0]
@@ -264,7 +264,7 @@ class TalentServiceTests(unittest.TestCase):
             s, encode_deselect_talent(DeselectTalent(MASTERY))[0]
         )
         self.assertEqual(self.rank(s, 3, FOCUS), 0)
-        self.assertEqual(self.rank(s, 0, MASTERY), 1)
+        self.assertEqual(self.rank(s, 0, MASTERY), 0)
         self.assertEqual(before[3], s.gameplay_talent_categories[3])
 
     def test_knowledge_unlock_level_is_the_character_level(self):

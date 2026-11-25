@@ -20,6 +20,8 @@ Every future spell change must satisfy the separate [spell implementation contra
 
 ## Changes made during this audit
 
+- Player skill recovery tolerates packet jitter without accumulating late-arrival delay; PvP control effects are capped at 50 ticks (2 seconds), and PvP armor/resistance reductions are capped at 10%.
+
 - Ranger `thorntrail` (Thicket of Thorns) now materializes its database-authored bullet trail at the 0.267-second cadence, projects every segment to navigable terrain, publishes the persistent location effects to current and late-joining peers, and applies the aura's poison DoT, movement slow, and armor reduction when monsters enter a segment. Talent ranks modify those same parsed effects before creation.
 - Ranger `explosiveshot` now uses the resolved death/location aura radius for its same-impact splash instead of treating the projectile as a single-target hit. Marked-target and talent/item/set substitutions remain in the common modifier path.
 - Ranger `packofwolves` now creates three separate, terrain-projected wolf actors. All three use the shared autonomous summon combat and visibility lifecycle.

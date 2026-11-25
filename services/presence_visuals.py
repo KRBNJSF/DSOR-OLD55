@@ -258,6 +258,16 @@ class PresenceVisualService:
             persistent = copy.deepcopy(
                 session.gameplay_persistent_status_effects
             )
+            # Item-set and socket effects carry the visible auras/glows the
+            # local player shows for equipped gear. They are stored outside
+            # gameplay_persistent_status_effects, so remote viewers never saw
+            # them and the other character's item VFX were missing.
+            item_set_effects = copy.deepcopy(
+                getattr(session, "gameplay_item_set_effects", {}) or {}
+            )
+            socket_effects = copy.deepcopy(
+                getattr(session, "gameplay_socket_effects", {}) or {}
+            )
             visual_instance_ids = (
                 session.gameplay_active_costume_effect_instance_id,
                 session.gameplay_active_pet_effect_instance_id,
@@ -285,6 +295,8 @@ class PresenceVisualService:
                 and int(instance_id) in persistent
             )
         )
+        entries.extend(item_set_effects.values())
+        entries.extend(socket_effects.values())
         return CharacterService._remap_player_status_effect(
             StatusEffect(False, tuple(entries)), actor_id
         )
@@ -747,6 +759,55 @@ class PresenceVisualService:
                 # and cloak. Accessories do not create actor geometry.
                 visuals[slot] = RemoteEquipmentVisual(slot, (skin,), color)
         return tuple(visuals[slot] for slot in sorted(visuals))
+
+    def _remote_equipment_effect_sequences(
+            self, inventory, hidden_skins=None) -> tuple[str, ...]:
+        """Collect the weapon VFX sequences of one remote player's gear.
+
+        The local client renders an enchanted weapon's glow by binding the
+        authored ``equipment_effects/wfx_*`` sequence to the actor's hard
+        point, and the only wire path for that binding on another player is
+        the ``RemotePlayerInfo`` sequence vector. Nothing else in the remote
+        appearance stream carries it, which is why remote weapons previously
+        showed no effect while their owner's client drew it locally.
+        """
+
+        if inventory is None or self.static_database is None:
+            return ()
+        items_by_id = {
+            int(item.item_id): item for item in inventory.items
+        }
+        hidden_skins = hidden_skins or {}
+        sequences: list[str] = []
+        seen: set[str] = set()
+        for item_id, slots in sorted(inventory.equipment_slots.items()):
+            visible_slots = tuple(
+                int(slot) for slot in slots if 0 <= int(slot) <= 7
+            )
+            if not visible_slots:
+                continue
+            item = items_by_id.get(int(item_id))
+            if item is None:
+                continue
+            item_skin = str(item.field_f8 or item.field_80 or "")
+            if all(
+                (hidden_skin := str(
+                    hidden_skins.get(12 if slot == 7 else slot, "")
+                )) and (not item_skin or hidden_skin == item_skin)
+                for slot in visible_slots
+            ):
+                continue
+            try:
+                sequence = self.static_database.remote_equipment_effect_sequence(
+                    item.template_id,
+                    item.field_f8 or item.field_80,
+                )
+            except (OSError, ValueError, CharacterSelectionError):
+                continue
+            if sequence and sequence not in seen:
+                seen.add(sequence)
+                sequences.append(sequence)
+        return tuple(sequences)
 
     @staticmethod
     def _remote_emblem_id(inventory) -> str:

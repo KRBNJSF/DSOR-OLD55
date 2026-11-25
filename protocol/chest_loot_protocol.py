@@ -974,6 +974,49 @@ def _adventurer_chest_contents(
     )
 
 
+def _mystic_cube_contents(
+    static_database_path: str | Path,
+    box_template_id: str,
+    *,
+    player_level: int,
+    class_name: str,
+    rng: random.Random | None,
+) -> ChestContents | None:
+    """Roll one Mystic Cube from the CMS-configured content weights.
+
+    Cubes are not chests: their prizes come from ``data/mystic_cube.json``
+    (five content categories, one per open) instead of a server-side LOOTBOX
+    list, so the chest mapping cannot resolve them. Returns ``None`` for every
+    other container, letting the caller keep its normal path.
+    """
+
+    from dso_server.gameplay.mystic_cube_config import (
+        CUBE_TIER_IDS,
+        roll_cube_content_category,
+    )
+    from dso_server.gameplay.mystic_cube_rewards import roll_cube_reward
+
+    template_id = str(box_template_id)
+    if template_id not in CUBE_TIER_IDS:
+        return None
+    generator = rng if rng is not None else random.Random()
+    category = roll_cube_content_category(template_id, generator)
+    rolled = roll_cube_reward(
+        template_id,
+        category,
+        static_database_path=static_database_path,
+        class_name=str(class_name),
+        player_level=max(1, int(player_level)),
+        rng=generator,
+    )
+    return ChestContents(
+        box_template_id=template_id,
+        source=f"mystic_cube.json:{category}",
+        rewards=(rolled.reward,),
+        used_tooltip_mapping=False,
+    )
+
+
 def roll_chest_contents(
     static_database_path: str | Path,
     box_template_id: str,
@@ -992,6 +1035,17 @@ def roll_chest_contents(
             f"item {box_template_id!r} is category "
             f"{box_definition.item_category!r}, not an inventory container"
         )
+    # Mystic Cubes keep their prizes in data/mystic_cube.json, not in a
+    # LOOTBOX list, so they resolve before the chest mapping is consulted.
+    cube_contents = _mystic_cube_contents(
+        static_database_path,
+        box_template_id,
+        player_level=player_level,
+        class_name=class_name,
+        rng=rng,
+    )
+    if cube_contents is not None:
+        return cube_contents
     # A box whose loot list is server-side only and that chest_contents.json
     # lacks or cannot resolve: what its description lists, or the category
     # it names (tools/chest_contents_from_descriptions.py).

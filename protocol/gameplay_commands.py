@@ -250,12 +250,12 @@ def encode_new_player(
         writer.write_uint32_le(int(getattr(character, "level", 1)))  # +0xf8
     # R225 places this one-byte enum at +0xf8 and begins ActorPlacement at
     # +0xfc; R261 adds the 32-bit player level before it, shifting the enum to
-    # +0xfc. The client copies it to GamePlayer::armamentState (+0x3c0).
-    # Sending the class id here put Dwarfs in one-hand state 3 even when the
-    # InventoryInfo that followed contained a two-handed weapon.
-    valid_armament_states = (
-        {0, 4} if is_release225() else {0, 3, 4, 5}
-    )
+    # +0xfc. The client copies it to GamePlayer::armamentState (+0x3c0), which
+    # GetAnimSet uses to choose the one-hand, paired or two-hand animation set.
+    # Send the resulting state directly: the initial InventoryInfo is merged
+    # without running OnEquipedItem, so an initial 0 leaves a two-handed
+    # weapon posed as one-handed until the inventory is opened.
+    valid_armament_states = {0, 3, 4, 5}
     if int(armament_state) not in valid_armament_states:
         raise ValueError(f"invalid player armament state {armament_state}")
     writer.write_uint8(int(armament_state))  # R225 +0xf8; later +0xfc

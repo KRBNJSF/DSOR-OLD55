@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from contextlib import closing, contextmanager
+from collections.abc import Callable
 from functools import lru_cache
 from collections import deque
 from bisect import bisect_left
@@ -4811,6 +4812,7 @@ class LocalCombatState:
         now: float | None = None,
         incoming_damage_multiplier: (
             float | dict[str, float] | tuple[tuple[str, float], ...]
+            | Callable[[int | None, str], float]
         ) = 1.0,
     ) -> tuple[DamageResolution, ...]:
         """Damage one player standing in a monster skill's ground auras.
@@ -5203,7 +5205,12 @@ class LocalCombatState:
             (monster.minimum_damage + monster.maximum_damage) / 2
             * self._monster_skill_damage_multiplier(actor_id, now=now)
         )
-        if isinstance(incoming_damage_multiplier, (int, float)):
+        if callable(incoming_damage_multiplier):
+            defense = lambda damage_type: max(
+                0.0,
+                float(incoming_damage_multiplier(actor_id, damage_type)),
+            )
+        elif isinstance(incoming_damage_multiplier, (int, float)):
             defense = lambda _type: max(0.0, float(incoming_damage_multiplier))
         else:
             by_type = {
@@ -14212,8 +14219,9 @@ class LocalCombatState:
         player_actor_id: int | None = None,
         incoming_damage_multiplier: (
             float | dict[str, float] | tuple[tuple[str, float], ...]
+            | Callable[[int | None, str], float]
         ) = 1.0,
-        block_chance: float = 0.0,
+        block_chance: float | Callable[[int], float] = 0.0,
         block_damage_reduction: float = 0.0,
         finalize_area_attacks: bool = False,
         target_health: list[int] | None = None,
@@ -14415,7 +14423,33 @@ class LocalCombatState:
                 > MONSTER_MELEE_VERTICAL_REACH
             ):
                 continue
-            if isinstance(incoming_damage_multiplier, (int, float)):
+            weighted = (
+                tuple(
+                    (damage_type, coefficient)
+                    for _kind, coefficient, damage_type
+                    in aura_strike.damage_programs
+                )
+                if aura_strike is not None
+                else tuple(definition.damage_types)
+            )
+            total_weight = sum(
+                max(0.0, float(weight)) for _name, weight in weighted
+            )
+            if callable(incoming_damage_multiplier):
+                defense_multiplier = (
+                    sum(
+                        max(0.0, float(weight))
+                        * max(
+                            0.0,
+                            float(incoming_damage_multiplier(
+                                None if targets_monster else actor_id, name
+                            )),
+                        )
+                        for name, weight in weighted
+                    ) / total_weight
+                    if total_weight > 0.0 else 1.0
+                )
+            elif isinstance(incoming_damage_multiplier, (int, float)):
                 defense_multiplier = max(
                     0.0, float(incoming_damage_multiplier)
                 )
@@ -14426,18 +14460,6 @@ class LocalCombatState:
                         incoming_damage_multiplier
                     ).items()
                 }
-                weighted = (
-                    tuple(
-                        (damage_type, coefficient)
-                        for _kind, coefficient, damage_type
-                        in aura_strike.damage_programs
-                    )
-                    if aura_strike is not None
-                    else tuple(definition.damage_types)
-                )
-                total_weight = sum(
-                    max(0.0, float(weight)) for _name, weight in weighted
-                )
                 defense_multiplier = (
                     sum(
                         max(0.0, float(weight))
@@ -14582,10 +14604,20 @@ class LocalCombatState:
                 int(player_actor_id),
                 int(attack.skill_index),
             )
+            effective_block_chance = max(
+                0.0,
+                min(
+                    1.0,
+                    float(
+                        block_chance(actor_id)
+                        if callable(block_chance) else block_chance
+                    ),
+                ),
+            )
             blocked = (
-                float(block_chance) > 0.0
+                effective_block_chance > 0.0
                 and block_roll
-                < max(0.0, min(1.0, float(block_chance)))
+                < effective_block_chance
             )
             if blocked:
                 damage = max(

@@ -57,13 +57,14 @@ def test_live_currency_uses_current_balance_and_native_booking_notification(cms,
     assert cms.store.get(42).currency.andermant == 925
     assert cms.store.get(42).admin_booking_ids == (row["id"],)
     batch = commands(s)
-    assert batch[0].command_id == CURRENCY_CHANGED_COMMAND
     notice = next(c.value for c in batch if c.command_id == NOTIFICATION_COMMAND).entries[0]
     assert notice.instance_guid == BOOKING_GUID_PREFIX + row["id"].to_bytes(8, "big")
     assert json.loads(notice.payload)["addItems"] is True
     assert json.loads(notice.payload)["templates"] == "money_rc"
     assert booking(cms)["id"] == row["id"]
+    # Server state is applied at delivery; the client delta waits for Accept.
     assert s.gameplay_currency_state.andermant == 925
+    assert s.gameplay_pending_booking_grants.get(row["id"]) is not None
     assert s.send_reliable_ordered_split.call_count == 1
 
 
@@ -74,7 +75,8 @@ def test_all_wallet_types_deliver_live(cms, online, resource):
         "amount": 17, "reason": "Support ticket", "request_id": "live-currency-request"}, cms.admin, "")
     assert row["status"] == "delivered", row
     if resource in GAME_CURRENCY_BY_NAME:
-        assert commands(s)[0].command_id == GAME_CURRENCY_CHANGED_COMMAND
+        # The client delta is withheld until the notification is accepted.
+        assert s.gameplay_pending_booking_grants.get(row["id"]) is not None
     else:
         assert getattr(cms.store.get(42).currency, resource) == getattr(s.gameplay_currency_state, resource)
 
@@ -87,7 +89,10 @@ def test_equipment_configuration_is_applied_to_live_inventory(cms, online):
     item = s.gameplay_inventory.items[-1]
     assert item.item_level == 100 and item.field_08 == 4 and item.socket_count == 4
     assert len(item.enchantments) >= 4 and all(e.value == 1 for e in item.enchantments)
-    assert len(commands(s)) == 3
+    # Delivery sends only the notification; the inventory delta waits for Accept.
+    assert len(commands(s)) == 1
+    assert commands(s)[0].command_id == NOTIFICATION_COMMAND
+    assert s.gameplay_pending_booking_grants.get(row["id"]) is not None
 
 
 def test_stale_currency_preparation_retries_without_lost_gameplay_update(cms, online):

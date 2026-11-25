@@ -23,6 +23,7 @@ from dso_server.protocol.character_selection import BitReader, BitWriter
 
 
 GAME_CURRENCY_CHANGED_COMMAND = command_id("Commands::GameCurrencyChangedCommand", 0x0136)
+CURRENCY_CONVERSION_COMMAND = command_id("Commands::CurrencyConversionCommand", 0x0056)
 DEFAULT_BADGE_OF_HONOR_BALANCE = 8_883_102
 DEFAULT_DRAKEN_BALANCE = 30_424
 DEFAULT_GLYPH_OF_POWER_BALANCE = 710_712_427
@@ -187,3 +188,39 @@ def write_game_currency_changed_body(
         raise ValueError("game currency amount does not fit uint64")
     writer.write_string(resource_id)
     writer.write_uint64_le(amount)
+
+
+@dataclass(frozen=True)
+class CurrencyConversion:
+    """Client command ``0x0056``: glyphs of power to buy with Andermant."""
+
+    amount: int
+
+
+def decode_currency_conversion(
+    payload: bytes, bit_length: int | None = None
+) -> CurrencyConversion:
+    bit_length = len(payload) * 8 if bit_length is None else int(bit_length)
+    reader = BitReader(payload, bit_length)
+    if reader.read_uint8() != 0x8B:
+        raise ValueError("CurrencyConversion does not begin with client marker 0x8b")
+    command = int.from_bytes(reader.read_bytes(2), "little")
+    if command != CURRENCY_CONVERSION_COMMAND:
+        raise ValueError(
+            f"expected CurrencyConversion command "
+            f"0x{CURRENCY_CONVERSION_COMMAND:04x}, got 0x{command:04x}"
+        )
+    amount = reader.read_uint32_le()
+    if reader.remaining:
+        raise ValueError(
+            f"CurrencyConversion contains {reader.remaining} trailing bit(s)"
+        )
+    return CurrencyConversion(amount)
+
+
+def encode_currency_conversion(value: CurrencyConversion) -> tuple[bytes, int]:
+    writer = BitWriter()
+    writer.write_uint8(0x8B)
+    writer.write_bytes(CURRENCY_CONVERSION_COMMAND.to_bytes(2, "little"))
+    writer.write_uint32_le(int(value.amount))
+    return writer.finish()

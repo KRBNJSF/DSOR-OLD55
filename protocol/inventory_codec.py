@@ -526,16 +526,29 @@ def free_inventory_location(info: InventoryInfo) -> tuple[str, int] | None:
 
 
 def inventory_armament_state(
-    info: InventoryInfo, *, class_id: int | None = None
+    info: InventoryInfo, *, class_id: int | None = None,
+    derive_for_remote: bool = False,
 ) -> int:
     """Return the GamePlayer armament enum implied by hand allocations.
 
-    ``NewPlayerCommand +0xfc`` is copied directly to
-    ``GamePlayer::armamentState``. It is not the character class. R225's
-    ``GamePlayer::OnEquipedItem`` expects an initial state: a right-hand-only
-    or two-slot weapon starts at 0 and the client derives its resulting state
-    (3 or 5); an already paired right/off-hand loadout starts at 4. Newer
-    profiles keep the later-build 3/4/5 mapping.
+    ``NewPlayerCommand`` carries this byte and the client copies it straight
+    into ``GamePlayer::armamentState``.  ``GamePlayer::GetAnimSet`` then uses
+    that state to pick the class/gender animation set, so it decides whether
+    the character spawns holding a weapon one- or two-handed.  The client only
+    *re-derives* the state in ``OnEquipedItem`` when an item is equipped -- the
+    initial map ``InventoryInfo`` is merged without running that callback, so
+    a state of 0 at spawn leaves a two-handed weapon posed like a one-handed
+    one until the inventory is opened.  Send the resulting state directly:
+
+    * a two-slot weapon (allocated to both hands) -> 5 (two-handed),
+    * a right-hand-only weapon -> 3,
+    * separate right- and off-hand items -> 4,
+    * nothing equipped -> 0.
+
+    ``derive_for_remote`` is for the ``RemotePlayerInfo``/``NewRemotePlayer``
+    armament field. No ``OnEquipedItem`` callback ever runs for another
+    player's actor, so the wire value is the only source of its pose and the
+    Ranger special case below does not apply.
     """
 
     hand_allocations = tuple(
@@ -543,17 +556,10 @@ def inventory_armament_state(
         for slots in info.equipment_slots.values()
         if 5 in slots or 6 in slots
     )
-    if is_release225():
-        # Class 2 (Ranger) derives its initial state from the equipped
-        # weapon/quiver records in OnEquipedItem. Other classes need 4 only
-        # when separate right- and off-hand items are both equipped.
-        if class_id is not None and int(class_id) == 2:
-            return 0
-        if any(5 in slots and 6 in slots for slots in hand_allocations):
-            return 0
-        has_right_hand = any(5 in slots for slots in hand_allocations)
-        has_left_hand = any(6 in slots for slots in hand_allocations)
-        return 4 if has_right_hand and has_left_hand else 0
+    # Class 2 (Ranger) derives its state from the equipped weapon/quiver
+    # records in OnEquipedItem and rejects an explicit non-zero initial value.
+    if not derive_for_remote and class_id is not None and int(class_id) == 2:
+        return 0
     if any(5 in slots and 6 in slots for slots in hand_allocations):
         return 5
     has_right_hand = any(5 in slots for slots in hand_allocations)
@@ -1696,9 +1702,185 @@ def repair_bootstrap_class_equipment(
     return result
 
 
-def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) -> InventoryInfo:
-    """Use the gameplay Items list, not the character-editor preview gear."""
+def _starter_inventory_from_config(
+        actor_id: int, class_name: str, item_level: int,
+        config):
+    """Build a new character's starter inventory from ``starter_config.json``.
+
+    Returns ``None`` when the config cannot produce a client-valid loadout, so
+    the caller falls back to the known-good legacy starter inventory. Items
+    that this R225 client cannot render (R261-only mount/pet/pass templates) or
+    that are absent from static.db4 are skipped.
+    """
+
     from dso_server.paths import DEFAULT_STATIC_DB_PATH
+    from dso_server.persistence.readonly_db import connect
+    from dso_server.persistence.static_game_database import StaticGameDatabase
+
+    catalog = StaticGameDatabase(DEFAULT_STATIC_DB_PATH)
+    unsupported = (
+        {name.casefold() for name in R225_UNSUPPORTED_STARTER_TEMPLATES}
+        if is_release225() else set()
+    )
+    items: list[ItemInfo] = []
+    allocations: dict[int, tuple[int, ...]] = {}
+    storage: dict[int, int] = {}
+    next_id = 0x00F00100
+    storage_cursor = 0
+
+    def used_slots() -> set[int]:
+        return {slot for slots in allocations.values() for slot in slots}
+
+    with connect(DEFAULT_STATIC_DB_PATH) as database:
+        def template_ok(template: str) -> bool:
+            if template.casefold() in unsupported:
+                return False
+            return database.execute(
+                'SELECT 1 FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                (template,),
+            ).fetchone() is not None
+
+        def add_item(template, level, rarity) -> ItemInfo:
+            nonlocal next_id
+            item = ItemInfo(
+                item_id=next_id, template_id=str(template),
+                item_level=max(1, int(level or item_level)), field_30=1,
+                field_38=0, field_18=0, field_08=int(rarity or 0),
+            )
+            next_id += 1
+            items.append(item)
+            return item
+
+        class_equipment = (
+            (config.get("starter_items") or {}).get("class_equipment") or {}
+        ).get(class_name) or ()
+        for entry in class_equipment:
+            template = str(entry.get("template_id") or "").strip()
+            if not template or not template_ok(template):
+                continue
+            try:
+                slots = tuple(catalog.item_equipment_slots(template))
+            except Exception:
+                continue
+            if set(slots) & used_slots():
+                continue
+            item = add_item(template, entry.get("item_level"), entry.get("rarity"))
+            allocations[item.item_id] = slots
+
+        ring_slots = {"ring1": (8,), "ring2": (9,)}
+        for entry in ((config.get("starter_items") or {}).get("shared") or ()):
+            template = str(entry.get("template_id") or "").strip()
+            if not template or not template_ok(template):
+                continue
+            item = add_item(template, entry.get("item_level"), entry.get("rarity"))
+            item.amount = max(1, int(entry.get("amount") or 1))
+            slot = str(entry.get("slot") or "inventory")
+            if slot in ring_slots and not set(ring_slots[slot]) & used_slots():
+                allocations[item.item_id] = ring_slots[slot]
+                continue
+            try:
+                slots = tuple(catalog.item_equipment_slots(
+                    template, occupied_slots=tuple(used_slots()),
+                ))
+            except Exception:
+                slots = ()
+            if slots and not set(slots) & used_slots():
+                allocations[item.item_id] = slots
+            else:
+                storage[item.item_id] = storage_cursor
+                storage_cursor += 1
+
+    # A usable loadout needs a main-hand weapon; otherwise the CMS config is
+    # rejected and the caller builds the known-good legacy starter inventory.
+    if 5 not in used_slots():
+        return None
+    return InventoryInfo(
+        items=items,
+        equipment_slots=allocations,
+        storage_58=storage,
+        bank_storage_size=(
+            R225_MAX_BANK_STORAGE_SLOTS if is_release225() else 270
+        ),
+        actor_id=actor_id,
+    )
+
+
+def repair_unknown_inventory_items(inventory, static_database_path) -> tuple[int, ...]:
+    """Drop only bad CMS-starter templates that this database lacks.
+
+    The CMS starter defaults can carry the *other* client build's templates
+    (``_CLASS_CORE_EQUIPMENT`` / bootstrap potion), which the client cannot
+    resolve and which blocked map initialization. Only those known starter
+    templates are considered, so ordinary player items are never removed.
+    """
+
+    from dso_server.persistence.readonly_db import connect
+
+    candidates = {
+        template_id
+        for entries in _CLASS_CORE_EQUIPMENT.values()
+        for template_id, _slots in entries
+    }
+    candidates.update({
+        BOOTSTRAP_CONSUMABLE_TEMPLATE,
+        BOOTSTRAP_TRAVEL_ITEM_TEMPLATE,
+        "item_rune_extension_stone",
+    })
+    try:
+        with connect(static_database_path) as database:
+            invalid = {
+                template for template in candidates
+                if database.execute(
+                    'SELECT 1 FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                    (template,),
+                ).fetchone() is None
+            }
+    except (OSError, ValueError, TypeError):
+        return ()
+    if not invalid:
+        return ()
+    unknown_ids = {
+        int(item.item_id) for item in owned_inventory_items(inventory)
+        if str(getattr(item, "template_id", "") or "") in invalid
+    }
+    if not unknown_ids:
+        return ()
+    inventory.items[:] = [
+        item for item in inventory.items
+        if int(item.item_id) not in unknown_ids
+    ]
+    for name in ("premium_inventory_overflow", "premium_storage_overflow"):
+        if hasattr(inventory, name):
+            setattr(inventory, name, [
+                item for item in getattr(inventory, name)
+                if int(item.item_id) not in unknown_ids
+            ])
+    for allocations in (
+        inventory.equipment_slots, inventory.storage_58, inventory.storage_80,
+        inventory.storage_a8, inventory.storage_d0,
+    ):
+        for item_id in [key for key in allocations if int(key) in unknown_ids]:
+            allocations.pop(item_id, None)
+    return tuple(sorted(unknown_ids))
+
+
+def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) -> InventoryInfo:
+    from dso_server.paths import (
+        DEFAULT_STATIC_DB_PATH, DEFAULT_STARTER_CONFIG_PATH,
+    )
+    if DEFAULT_STARTER_CONFIG_PATH.is_file():
+        # New characters get their starter kit from the CMS-managed config when
+        # it yields a client-valid loadout; otherwise fall through to the
+        # known-good legacy build so login never breaks.
+        try:
+            from dso_server.gameplay.starter_config import load_starter_config
+            configured = _starter_inventory_from_config(
+                actor_id, class_name, item_level, load_starter_config(),
+            )
+            if configured is not None:
+                return configured
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
     from dso_server.persistence.readonly_db import connect
     from dso_server.persistence.static_game_database import StaticGameDatabase
     database = connect(DEFAULT_STATIC_DB_PATH)

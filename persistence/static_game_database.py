@@ -513,6 +513,71 @@ class StaticGameDatabase:
             )
         return str(row[0])
 
+    @_cached_content
+    def remote_equipment_effect_sequence(
+        self, template_id: str, appearance_id: str = ""
+    ) -> str:
+        """Return the authored weapon VFX sequence for an equipped item.
+
+        ``_Template_EquipmentSkin.EffectSequence`` holds the client's
+        ``equipment_effects/<id>`` sequence (for example
+        ``wfx_warrior_unique_2h_mace_pw_herald_set``). The client binds such a
+        sequence to the actor's hard point when it is listed in the
+        ``RemotePlayerInfo`` sequence vector, which is how the local client
+        draws an enchanted weapon's glow. It is empty for ordinary equipment
+        and always a single id, so only the runtime appearance override or the
+        item's default skin can supply it.
+        """
+
+        template_id = str(template_id)
+        appearance_id = str(appearance_id or "")
+        candidates = []
+        if appearance_id:
+            candidates.append(appearance_id)
+        with closing(self._connect()) as connection:
+            if not compat.table_exists(connection, "_Template_EquipmentSkin"):
+                return ""
+            row = connection.execute(
+                "SELECT " + compat.projection(
+                    connection, "_Template_Item", ("Skin", "EquipmentSkinId")
+                ) + ' FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                (template_id,),
+            ).fetchone()
+            if row is None:
+                raise CharacterSelectionError(
+                    f"unknown item template {template_id!r}"
+                )
+            skin, equipment_skin_id = row
+            if equipment_skin_id:
+                candidates.append(str(equipment_skin_id))
+            for skin_id in candidates:
+                sequence = connection.execute(
+                    'SELECT "EffectSequence" FROM "_Template_EquipmentSkin" '
+                    'WHERE "Id"=? LIMIT 1',
+                    (skin_id,),
+                ).fetchone()
+                if sequence is not None and sequence[0]:
+                    return str(sequence[0]).strip()
+            # An appearance override may name an ``_Template_ItemAppearance``
+            # row instead of the skin itself, exactly like the skin lookup.
+            if compat.table_exists(connection, "_Template_ItemAppearance"):
+                for skin_id in candidates:
+                    linked = connection.execute(
+                        'SELECT "EquipmentSkinId" '
+                        'FROM "_Template_ItemAppearance" WHERE "Id"=? LIMIT 1',
+                        (skin_id,),
+                    ).fetchone()
+                    if linked is None or not linked[0]:
+                        continue
+                    sequence = connection.execute(
+                        'SELECT "EffectSequence" FROM "_Template_EquipmentSkin" '
+                        'WHERE "Id"=? LIMIT 1',
+                        (str(linked[0]),),
+                    ).fetchone()
+                    if sequence is not None and sequence[0]:
+                        return str(sequence[0]).strip()
+        return ""
+
     def gameplay_map_ruleset(self, map_id: str) -> int:
         """Return the server's area category, before client-build translation.
 

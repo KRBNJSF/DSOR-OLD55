@@ -17,6 +17,11 @@ from dso_server.gameplay.local_monster_state import (
     _load_runtime_definition,
     _spawn_group,
 )
+from dso_server.gameplay.player_combat_stats import (
+    block_chance_for_opponent,
+    incoming_damage_multipliers_for_opponent,
+    prime_player_combat_database,
+)
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
 from dso_server.gameplay.pathengine_navigation import NavigationError
 from dso_server.services.monster_chase_loop import (
@@ -795,6 +800,23 @@ class MonsterCombatService(
             due_attack_actor_ids=due_attack_actor_ids,
             now=now,
         )
+        combat_database = (
+            prime_player_combat_database(
+                combat.encounter.static_database_path
+            )
+            if prepared_target_stats else None
+        )
+        target_difficulties = {}
+        for target_actor_id, _position, target_session in combat_targets:
+            with target_session.flow_lock:
+                difficulty = max(
+                    int(target_session.gameplay_map_difficulty or 0),
+                    int(target_session.gameplay_scaling_difficulty or 0),
+                )
+            target_difficulties[int(target_actor_id)] = max(
+                difficulty,
+                int(getattr(combat.encounter, "scaling_difficulty", 0) or 0),
+            )
 
         with combat.lock:
             if (
@@ -980,12 +1002,82 @@ class MonsterCombatService(
                     )
                     target_stats = target_stats_by_actor.get(int(actor_id))
                     if target_stats is not None:
-                        incoming_multipliers = (
-                            target_stats.incoming_damage_multipliers
+                        # The client tooltip recalculates mitigation for the
+                        # attacking monster's level and this map's tier. The
+                        # cached player snapshot is calculated at player
+                        # level, so resolve the threshold once per attacker.
+                        mitigation_by_attacker = {}
+                        block_chances_by_attacker = {}
+                        fallback_level = max(
+                            1,
+                            int(getattr(
+                                target_session.gameplay_character,
+                                "level", 1,
+                            ) or 1),
                         )
+                        difficulty = target_difficulties.get(
+                            int(actor_id), 0
+                        )
+
+                        def incoming_multipliers(
+                            attacker_actor_id, damage_type,
+                            *,
+                            _stats=target_stats,
+                            _fallback_level=fallback_level,
+                            _difficulty=difficulty,
+                            _mitigation_cache=mitigation_by_attacker,
+                        ):
+                            if attacker_actor_id is None:
+                                return _stats.incoming_damage_multiplier(
+                                    damage_type
+                                )
+                            attacker_id = int(attacker_actor_id)
+                            multipliers = _mitigation_cache.get(attacker_id)
+                            if multipliers is None:
+                                attacker = combat.monsters.get(attacker_id)
+                                attacker_level = max(
+                                    1,
+                                    int(getattr(
+                                        attacker, "level", _fallback_level
+                                    ) or _fallback_level),
+                                )
+                                multipliers = dict(
+                                    incoming_damage_multipliers_for_opponent(
+                                        combat_database,
+                                        _stats,
+                                        opponent_level=attacker_level,
+                                        difficulty=_difficulty,
+                                    )
+                                )
+                                _mitigation_cache[attacker_id] = multipliers
+                            normalized = str(damage_type or "Physical").casefold()
+                            if normalized == "andermagic":
+                                normalized = "darkmagic"
+                            return multipliers.get(normalized, 1.0)
+
+                        def block_chance_for_attacker(attacker_actor_id):
+                            attacker_id = int(attacker_actor_id)
+                            chance = block_chances_by_attacker.get(attacker_id)
+                            if chance is None:
+                                attacker = combat.monsters.get(attacker_id)
+                                attacker_level = max(
+                                    1,
+                                    int(getattr(
+                                        attacker, "level", fallback_level
+                                    ) or fallback_level),
+                                )
+                                chance = block_chance_for_opponent(
+                                    combat_database,
+                                    target_stats,
+                                    opponent_level=attacker_level,
+                                    difficulty=difficulty,
+                                )
+                                block_chances_by_attacker[attacker_id] = chance
+                            return chance
+
                         if id(target_session) in damage_locked_session_ids:
                             incoming_multipliers = 0.0
-                        block_chance = target_stats.block_chance
+                        block_chance = block_chance_for_attacker
                         block_damage_reduction = (
                             target_stats.block_damage_reduction
                         )

@@ -1705,23 +1705,43 @@ def _write_offer_string_floats(
 
 
 def _read_offer_details(reader: BitReader) -> OfferDetails:
+    resource_id = reader.read_string()
+    field_58 = reader.read_uint32_le()
+    field_5c = reader.read_uint32_le()
+    field_50 = reader.read_string()
+    field_74 = reader.read_uint32_le()
+    field_78 = reader.read_uint32_le()
+    field_94 = reader.read_uint32_le()
+    field_98 = int.from_bytes(reader.read_bytes(2), "little")
+    values_168 = _read_offer_string_floats(reader)
+    values_190 = _read_offer_string_floats(reader)
+    field_c0 = reader.read_string()
+    # R225's OfferDetails carries a single trailing icon string (field_c0).
+    # The extra icon-configuration string (field_c8) was added in later builds;
+    # reading it on R225 consumed the following uint32 as a length and made the
+    # whole SpecialOffer decode fail.
+    field_c8 = "" if is_release225() else reader.read_string()
+    field_80 = reader.read_uint32_le()
+    field_84 = reader.read_uint32_le()
+    field_88 = reader.read_bool()
+    field_8b = reader.read_bool()
     return OfferDetails(
-        reader.read_string(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_string(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        int.from_bytes(reader.read_bytes(2), "little"),
-        _read_offer_string_floats(reader),
-        _read_offer_string_floats(reader),
-        reader.read_string(),
-        reader.read_string(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_bool(),
-        reader.read_bool(),
+        resource_id,
+        field_58,
+        field_5c,
+        field_50,
+        field_74,
+        field_78,
+        field_94,
+        field_98,
+        values_168,
+        values_190,
+        field_c0,
+        field_c8,
+        field_80,
+        field_84,
+        field_88,
+        field_8b,
     )
 
 
@@ -1737,7 +1757,9 @@ def _write_offer_details(writer: BitWriter, value: OfferDetails) -> None:
     _write_offer_string_floats(writer, value.values_168)
     _write_offer_string_floats(writer, value.values_190)
     writer.write_string(value.field_c0)
-    writer.write_string(value.field_c8)
+    # See _read_offer_details: R225 has no field_c8 icon-configuration string.
+    if not is_release225():
+        writer.write_string(value.field_c8)
     writer.write_uint32_le(value.field_80)
     writer.write_uint32_le(value.field_84)
     writer.write_bool(value.field_88)
@@ -2542,13 +2564,14 @@ def build_local_player_init_commands(
     if new_player.actor_id != actor_id:
         raise ValueError("NewPlayer actor does not match initialization actor")
     if is_release225():
-        # R225 derives right-hand-only (3) and two-slot (5) resulting states
-        # in GamePlayer::OnEquipedItem. NewPlayer must carry the initial state
-        # 0 for those allocations, or 4 when a separate off-hand is equipped.
+        # The initial map InventoryInfo is merged without running the client's
+        # OnEquipedItem, so NewPlayer must carry the resulting armament state
+        # (two-hand 5, one-hand 3, paired 4) for GetAnimSet to select the
+        # correct weapon pose at spawn.
         armament_state = inventory_armament_state(
             inventory, class_id=int(new_player.appearance[0])
         )
-        if armament_state not in {0, 4}:
+        if armament_state not in {0, 3, 4, 5}:
             raise ValueError(
                 "release225 initialization produced an invalid initial "
                 f"weapon armament state {armament_state}"
@@ -3031,10 +3054,10 @@ def build_local_player_init_commands(
         - int(not include_skill_book_info)
         + len(ingredient_commands)
     )
-    # Empty StatusEffect snapshots are rejected by this client, and its
-    # SpecialOffer decoder does not accept the reconstructed R225 offer body.
-    # Omit those optional snapshots instead of putting malformed commands on
-    # the reliable initialization stream.
+    # Empty StatusEffect snapshots are rejected by this client. Omit them
+    # instead of putting malformed commands on the reliable initialization
+    # stream. The SpecialOffer preview is sent for R225 too: its OfferDetails
+    # omits the later-build field_c8 string (see _write_offer_details).
     filtered_commands = tuple(
         command
         for command in commands
@@ -3042,10 +3065,6 @@ def build_local_player_init_commands(
             command.command_id == STATUS_EFFECT_COMMAND
             and isinstance(command.value, StatusEffect)
             and not command.value.entries
-        )
-        and not (
-            is_release225()
-            and command.command_id == SPECIAL_OFFER_COMMAND
         )
     )
     expected_command_count -= len(commands) - len(filtered_commands)

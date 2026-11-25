@@ -18,6 +18,7 @@ from dso_server.runtime import resident_content
 from dso_server.protocol.command_ids import command_id, is_release225
 from collections.abc import Callable, Mapping
 import copy
+import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -115,6 +116,64 @@ EQUIPMENT_ITEM_CATEGORIES = frozenset((
     'Wrench',
 ))
 BASE_WISDOM_DROP_CHANCE = 0.12
+# CMS-editable Possible Rewards drop rates. ``possible_reward_rates`` returns
+# probabilities (0..1) and is consumed by the loot generator; until a config is
+# saved the defaults below are used. 100 == "use the authored chance as-is".
+POSSIBLE_REWARD_RATE_KEYS = (
+    "map_reward",
+    "unique_set",
+    "gem",
+    "rune",
+    "ingredient",
+    "elite_ingredient",
+    "jewel",
+)
+DEFAULT_POSSIBLE_REWARD_RATES = {
+    key: 100.0 for key in POSSIBLE_REWARD_RATE_KEYS
+}
+
+
+@lru_cache(maxsize=8)
+def _read_possible_reward_config(
+    config_path: str, modified_ns: int, file_size: int
+) -> dict[str, object]:
+    try:
+        document = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def possible_reward_rates(map_access_id: str = "") -> dict[str, float]:
+    """Return CMS rates as probabilities, with per-access overrides applied."""
+
+    from dso_server.paths import DEFAULT_LOOT_RATES_CONFIG_PATH
+
+    rates = dict(DEFAULT_POSSIBLE_REWARD_RATES)
+    path = Path(DEFAULT_LOOT_RATES_CONFIG_PATH)
+    try:
+        stat = path.stat()
+        document = _read_possible_reward_config(
+            str(path.resolve()), int(stat.st_mtime_ns), int(stat.st_size)
+        )
+    except OSError:
+        document = {}
+    defaults = document.get("defaults", {})
+    overrides = document.get("overrides", {})
+    selected = (
+        overrides.get(str(map_access_id), {})
+        if isinstance(overrides, dict) else {}
+    )
+    for source in (defaults, selected):
+        if not isinstance(source, dict):
+            continue
+        for key in POSSIBLE_REWARD_RATE_KEYS:
+            value = source.get(key)
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                rates[key] = max(0.0, min(100.0, float(value)))
+    return {key: value / 100.0 for key, value in rates.items()}
+
+
 # Event progress dropped by an event map's final boss, in base drops.
 EVENT_FINAL_BOSS_PROGRESS_MULTIPLIER = 25
 EQUIPMENT_RARITIES = (
@@ -1914,6 +1973,8 @@ def generate_monster_loot(
     """
 
     generator = rng if rng is not None else random.Random()
+    # CMS "Possible Rewards" global multipliers (1.0 each by default).
+    reward_rates = possible_reward_rates()
     database = prime_world_loot_cache(static_database_path)
     try:
         profile = database.monster_profiles[str(template_id)]
@@ -1981,7 +2042,7 @@ def generate_monster_loot(
         item_find_multiplier = 1.0 + max(0.0, float(item_find_bonus_percent)) / 100.0
         if force_drops or (
             main_enabled
-            and generator.random() <= min(1.0, profile.drop_chance * item_find_multiplier)
+            and generator.random() <= min(1.0, profile.drop_chance * item_find_multiplier * reward_rates["map_reward"])
         ):
             gold_amount = max(
                 1,
@@ -2146,7 +2207,7 @@ def generate_monster_loot(
             if is_elite_or_boss:
                 gem_count = generator.randint(max(1, int(elite_min_gems)), max(1, int(elite_max_gems)))
             else:
-                normal_chance = float(0.01 if gem_drop_chance is None else gem_drop_chance)
+                normal_chance = float(0.01 if gem_drop_chance is None else gem_drop_chance) * reward_rates["gem"]
                 if generator.random() < normal_chance:
                     gem_count = 1
 
@@ -2284,7 +2345,7 @@ def generate_monster_loot(
                         continue
 
                     diff_bonus = 1.0 + (max(0, int(map_difficulty)) * 0.10)
-                    effective_chance = min(1.0, max(0.0, float(chance)) * item_find_multiplier * diff_bonus)
+                    effective_chance = min(1.0, max(0.0, float(chance)) * item_find_multiplier * diff_bonus * reward_rates["unique_set"])
                     if generator.random() <= effective_chance:
                         selected_boss_templates.append(template_id_drop)
                         if len(selected_boss_templates) >= max_uniques:

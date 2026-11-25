@@ -24,7 +24,7 @@ follows assesses the *engineering* gap.
 | Map enter/exit | **Exists** | `map_transition.py` — `_begin_map_transfer`, `_handle_map_travel` |
 | NPC interaction | **Exists** | `NPCRequestCommand` `0x0029`, `EncounterCommand` `0x0066` |
 | Prop interaction | **Exists** | `PropRequestCommand` `0x0038`, `PropInfoCommand` `0x0036` |
-| Barter / shops | **Exists** | `commerce.py`, `RequestOfferCommand` `0x0059` |
+| Barter / shops | **Exists** | `commerce.py`; opcode is release-specific (`0x58` in R225, `0x59` in R261) |
 | Inventory / item grant | **Exists** | `inventory_map.py`, `inventory_codec.py` |
 | Currency / XP grant | **Exists** | `currency_protocol.py`, XP state in `player_persistence.py` |
 | Persistence | **Exists** | `account_state.py`, `player_persistence.py` |

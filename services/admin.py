@@ -19,12 +19,13 @@ from dso_server.protocol.command_ids import is_release225, active_table_path
 from dso_server.persistence.account_registry import AccountRegistry, AccountRegistryError
 from dso_server.persistence.account_state import _state_to_document
 from dso_server.gameplay.quest_content import (
-    QUEST_STATE_ACCEPTED, QUEST_STATE_CLOSED, QUEST_STATE_FINISHED,
-    QuestProgress, load_quest_catalog,
+    NO_TIMESTAMP, QUEST_STATE_ACCEPTED, QUEST_STATE_CANCELLED,
+    QUEST_STATE_CLOSED, QUEST_STATE_FINISHED, QuestProgress, load_quest_catalog,
 )
 from dso_server.gameplay.achievement_content import (
     AchievementProgress, complete_achievement, load_achievement_catalog,
 )
+from dso_server.gameplay.stickerbook_state import missing_sticker_entries
 from dso_server.gameplay.monster_loot_settings import (
     DEFAULT_MONSTER_LOOT_CONFIG_PATH,
     _parse_boss_drops,
@@ -53,10 +54,23 @@ from dso_server.services.admin_items import (
 from dso_server.services.admin_live import (
     LiveAdministration, map_catalog, ready, state_token,
 )
+from dso_server.services.admin_bonus_codes import BonusCodeAdministration
+from dso_server.services.admin_item_editor import ItemEditor
+from dso_server.services.admin_loot import LootRateAdministration, LootRateConflict
+from dso_server.services.admin_elites import (
+    DungeonEliteAdministration, EliteConfigConflict,
+)
+from dso_server.services.admin_mystic_cube import (
+    MysticCubeAdministration, MysticCubeConfigConflict,
+)
+from dso_server.services.admin_starter_grants import (
+    StarterGrantsAdministration, StarterConfigConflict,
+)
 from dso_server.services.admin_events import EventAdministration, EventScheduleConflict
 from dso_server.services.admin_season_pass import SeasonPassAdministration, SeasonPassConflict
 from dso_server.services.player_persistence import PlayerPersistenceService
 from dso_server.services.player_progression import player_level_range, player_level_xp
+from dso_server.services.base import CharacterService
 
 
 DEFAULT_ADMIN_PORT = 8081
@@ -66,6 +80,22 @@ IDENTITY_FIELDS = frozenset({"name", "level"})
 # CharacterGeneration rejects exactly these names, so a CMS rename must not
 # produce one the client would refuse the next time the character is created.
 CHARACTER_NAME_MAX_BYTES = 32
+
+
+def _is_campaign_act_id(value):
+    prefix, separator, number = str(value or "").casefold().partition("_")
+    return prefix == "act" and bool(separator) and number.isdecimal() and int(number) < 90
+
+
+def _is_land_of_immortals_quest(quest):
+    return any(str(map_id).casefold().startswith("k0005_") for map_id in quest.maps)
+
+
+def _is_later_release_quest(quest):
+    quest_id = str(quest.quest_id or "").casefold()
+    return (quest_id.startswith(("ce2026-", "ce2026_"))
+            or str(quest.chapter_id or "").casefold().startswith("act_90_")
+            or any(str(map_id).casefold().startswith("ce2026_") for map_id in quest.maps))
 
 
 def character_name(value):
@@ -120,6 +150,11 @@ class AdminService:
         self.live = LiveAdministration(self)
         self.events = EventAdministration(self)
         self.season_pass = SeasonPassAdministration(self)
+        self.loot_rates = LootRateAdministration(self)
+        self.dungeon_elites = DungeonEliteAdministration(self)
+        self.mystic_cube = MysticCubeAdministration(self)
+        self.starter_grants = StarterGrantsAdministration(self)
+        self.bonus_codes = BonusCodeAdministration(self)
         self.delivery.live_receipt = self.live.has_receipt
         self.secure_cookie = secure_cookie
         self.started_at = time.time()
@@ -707,21 +742,41 @@ class AdminService:
                 "source_name": source_profile.name,
                 "target_name": target_profile.name}
 
-    def complete_character_main_quests(self, cid, actor, reason):
+    def complete_character_main_quests(self, cid, actor, reason, *, act_only=False):
         profile = self.store.get_profile(cid)
         owner = self.registry.character_owner(cid)
         if profile is None or owner is None:
             raise ValueError("character must exist and belong to an account")
         catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
         class_name = CLASS_NAMES.get(int(profile.class_id), "")
-        quests = list(
+        world_quests = [
             quest for quest in catalog.quests.values()
             if quest.quest_type.casefold() == "world" and quest.accepts_class(class_name)
-        )
+        ]
+        if act_only:
+            with closing(sqlite3.connect(
+                f"file:{self.static_database_path.as_posix()}?mode=ro", uri=True,
+            )) as database:
+                chapter_acts = {
+                    str(chapter_id).casefold(): str(act_id or "").casefold()
+                    for chapter_id, act_id in database.execute(
+                        "SELECT Id, ActId FROM _Template_Chapter"
+                    )
+                }
+            quests = [
+                quest for quest in world_quests
+                if ( _is_campaign_act_id(chapter_acts.get(quest.chapter_id.casefold()))
+                     or _is_land_of_immortals_quest(quest) )
+                and not quest.event_id.strip() and not _is_later_release_quest(quest)
+            ]
+        else:
+            # A later client may ship future event quests in the same catalog.
+            quests = [quest for quest in world_quests if not _is_later_release_quest(quest)]
         # Ammon's first Parallel Worlds access quest is a chapter prerequisite
         # authored as Heroic, so it is not part of the World quest type above.
         parallel_world_intro = catalog.quest("pw000-introduction-01-n")
-        if parallel_world_intro is not None and parallel_world_intro not in quests:
+        if (not act_only and parallel_world_intro is not None
+                and parallel_world_intro not in quests):
             quests.append(parallel_world_intro)
         quests = tuple(quests)
         if not quests:
@@ -747,13 +802,20 @@ class AdminService:
                     quest.quest_id, state=QUEST_STATE_CLOSED,
                     finished_mask=finished_mask, completed_at=stamp,
                 ).to_document()
-            from dataclasses import replace as replace_state
-            self.store.put(replace_state(state, quest_log=quest_log), flush=True)
+            from dso_server.gameplay.map_unlocks import quest_map_unlocks
+            unlocked_maps = quest_map_unlocks(
+                str(self.static_database_path), (quest.quest_id for quest in quests),
+            )
+            self.store.put(replace(
+                state, quest_log=quest_log,
+                unlocked_maps=tuple(sorted({*state.unlocked_maps, *unlocked_maps})),
+            ), flush=True)
         else:
             server, session = target
             from dso_server.services.quests import _quest_log
             def commit():
                 nonlocal completed
+                newly_closed = []
                 if not server.is_session_current(session):
                     raise ValueError("character session changed; refresh and retry")
                 with session.flow_lock:
@@ -765,6 +827,7 @@ class AdminService:
                         progress = log.get(quest.quest_id)
                         if progress is None or progress.state != QUEST_STATE_CLOSED:
                             completed += 1
+                            newly_closed.append(quest)
                         finished_mask = sum(1 << task.index for task in quest.tasks)
                         if progress is None:
                             progress = QuestProgress(quest.quest_id)
@@ -783,21 +846,125 @@ class AdminService:
                         CHAPTER_PROGRESS_COMMAND,
                         server._quest_chapter_progress(session), 1,
                     ))
+                for quest in quests:
+                    server._quest_unlock_maps(session, quest.quest_id)
                 PlayerPersistenceService._persist_gameplay_session(
-                    server, session, reason="CMS main quests completed", flush=True
+                    server, session,
+                    reason=("CMS Act main quests completed" if act_only
+                            else "CMS main quests completed"), flush=True
                 )
                 server._send_quest_commands(
-                    session, commands, label="admin-main-quests-completed"
+                    session, commands,
+                    label=("admin-act-main-quests-completed" if act_only
+                           else "admin-main-quests-completed"),
                 )
+                for quest in newly_closed:
+                    server._quest_fire_signal(
+                        session, "PlayerClosedQuest", (quest.quest_id,),
+                    )
+                server._quest_spawn_revealed_npcs(session)
+                server._quest_refresh_map_phases(session)
+                server._quest_sync_props(session)
                 return True
             if not call_admin_command(server.admin_commands, commit, session=session):
                 raise ValueError("character session changed; refresh and retry")
-        self.repository.audit(actor.username, "character.quests.complete_main", cid, {
+        action = ("character.quests.complete_act_main" if act_only
+                  else "character.quests.complete_main")
+        self.repository.audit(actor.username, action, cid, {
             "quest_count": len(quests), "newly_completed": completed,
             "online": target is not None, "reason": reason,
+            "scope": "act_main" if act_only else "all_main_except_later_release",
         })
         return {"ok": True, "quest_count": len(quests),
                 "newly_completed": completed, "online": target is not None}
+
+    def undo_character_main_quests(self, cid, actor, reason):
+        """Remove closed World quest records so the story can be replayed."""
+        profile = self.store.get_profile(cid)
+        if profile is None or self.registry.character_owner(cid) is None:
+            raise ValueError("character must exist and belong to an account")
+        catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
+        class_name = CLASS_NAMES.get(int(profile.class_id), "")
+        quests = {
+            quest.key: quest for quest in catalog.quests.values()
+            if quest.quest_type.casefold() == "world"
+            and quest.accepts_class(class_name)
+            and not _is_later_release_quest(quest)
+        }
+        parallel_world_intro = catalog.quest("pw000-introduction-01-n")
+        if parallel_world_intro is not None:
+            quests[parallel_world_intro.key] = parallel_world_intro
+        online = cid in self.online_characters()
+        target = self.live.find(cid) if online else None
+        if online and target is None:
+            raise ValueError("character is changing maps or initializing; try again shortly")
+        undone = []
+        if target is None:
+            state = self.store.get(cid)
+            if state is None:
+                raise ValueError("character must enter the game once before quests can be changed")
+            quest_log = dict(state.quest_log or {})
+            for quest_id, progress in tuple(quest_log.items()):
+                quest = quests.get(str(quest_id).casefold())
+                if quest is None or not isinstance(progress, dict):
+                    continue
+                if int(progress.get("state", -1)) != QUEST_STATE_CLOSED:
+                    continue
+                del quest_log[quest_id]
+                undone.append(quest.quest_id)
+            if not undone:
+                raise ValueError("character has no completed main quests to undo")
+            self.store.put(replace(state, quest_log=quest_log), flush=True)
+        else:
+            server, session = target
+            from dso_server.services.quests import _quest_log
+
+            def commit():
+                if not server.is_session_current(session):
+                    raise ValueError("character session changed; refresh and retry")
+                with session.flow_lock:
+                    if not ready(session, cid):
+                        raise ValueError("character must remain fully loaded in a map")
+                    log = _quest_log(session)
+                    for quest_id, progress in tuple(log.items()):
+                        quest = quests.get(str(quest_id).casefold())
+                        if quest is None or progress.state != QUEST_STATE_CLOSED:
+                            continue
+                        del log[quest_id]
+                        undone.append(quest.quest_id)
+                    if not undone:
+                        raise ValueError("character has no completed main quests to undo")
+                    tracking = getattr(session, "gameplay_quest_tracking", None)
+                    if tracking and str(tracking[0]).casefold() in {
+                        quest_id.casefold() for quest_id in undone
+                    }:
+                        session.gameplay_quest_tracking = None
+                    commands = [ServerCommand(
+                        QUEST_UPDATE_COMMAND,
+                        QuestUpdate.quest_state(quest_id, QUEST_STATE_CANCELLED, NO_TIMESTAMP),
+                        1,
+                    ) for quest_id in undone]
+                    commands.extend(server._quest_npc_info_commands(session))
+                    commands.append(ServerCommand(
+                        CHAPTER_PROGRESS_COMMAND,
+                        server._quest_chapter_progress(session), 1,
+                    ))
+                PlayerPersistenceService._persist_gameplay_session(
+                    server, session, reason="CMS main quests undone", flush=True,
+                )
+                server._send_quest_commands(session, commands,
+                                            label="admin-main-quests-undone")
+                server._quest_spawn_revealed_npcs(session)
+                server._quest_refresh_map_phases(session)
+                server._quest_sync_props(session)
+                return True
+
+            if not call_admin_command(server.admin_commands, commit, session=session):
+                raise ValueError("character session changed; refresh and retry")
+        self.repository.audit(actor.username, "character.quests.undo_main", cid, {
+            "undone": undone, "online": target is not None, "reason": reason,
+        })
+        return {"ok": True, "undone": len(undone), "online": target is not None}
 
     def unlock_character_all_recipes(self, cid, actor, reason):
         if self.registry.character_owner(cid) is None or self.store.get_profile(cid) is None:
@@ -1150,6 +1317,146 @@ class AdminService:
         return {"ok": True, "item_id": item_id, "template_id": item.template_id,
                 "amount": item.amount, "online": target is not None}
 
+    def unlock_character_all_stickers(self, cid, account, reason):
+        if (self.registry.character_owner(cid) is None
+                or self.store.get_profile(cid) is None):
+            raise ValueError("owned character not found")
+        state = self.store.get(cid)
+        if state is None:
+            raise ValueError("character must enter the game once before the sticker book can be changed")
+        if cid in self.online_characters():
+            raise ValueError("character must be offline; stickers will appear at next login")
+        added = missing_sticker_entries(
+            self.static_database_path,
+            {entry.resource_id for entry in state.stickerbook_entries},
+        )
+        entries = tuple(sorted(
+            (*state.stickerbook_entries, *added),
+            key=lambda entry: entry.resource_id,
+        ))
+        self.store.put(replace(state, stickerbook_entries=entries), flush=True)
+        self.repository.audit(account.username, "character.stickerbook.unlock_all", cid, {
+            "newly_unlocked": len(added),
+            "total_unlocked": len(entries),
+            "reason": reason,
+        })
+        return {"ok": True, "newly_unlocked": len(added), "total_unlocked": len(entries)}
+
+    def clear_character_stickerbook(self, cid, account, reason):
+        if (self.registry.character_owner(cid) is None
+                or self.store.get_profile(cid) is None):
+            raise ValueError("owned character not found")
+        state = self.store.get(cid)
+        if state is None:
+            raise ValueError("character must enter the game once before the sticker book can be changed")
+        if cid in self.online_characters():
+            raise ValueError("character must be offline; sticker changes appear at next login")
+        removed = len(state.stickerbook_entries)
+        self.store.put(
+            replace(state, stickerbook_entries=()), flush=True,
+        )
+        self.repository.audit(account.username, "character.stickerbook.clear_all", cid, {
+            "removed": removed,
+            "reason": reason,
+        })
+        return {"ok": True, "removed": removed, "total_unlocked": 0}
+
+    def _item_for_edit(self, cid, item_id):
+        """The item and its inventory, from the live session when online."""
+        if type(item_id) is not int or item_id <= 0:
+            raise ValueError("item ID must be a positive integer")
+        profile = self.store.get_profile(cid)
+        if profile is None or self.registry.character_owner(cid) is None:
+            raise ValueError("character must exist and belong to an account")
+        online = cid in self.online_characters()
+        target = self.live.find(cid) if online else None
+        if online and target is None:
+            raise ValueError("character is changing maps or initializing; try again shortly")
+        state = token = None
+        if target is None:
+            state = self.store.get(cid)
+            if state is None:
+                raise ValueError("character must enter the game once before inventory can be changed")
+            inventory = state.inventory
+        else:
+            server, session = target
+            with session.flow_lock:
+                if not ready(session, cid):
+                    raise ValueError("character must be fully loaded into a map")
+                inventory = session.gameplay_inventory
+            token = id(inventory)
+        item = next((entry for entry in owned_inventory_items(inventory)
+                     if int(entry.item_id) == item_id), None)
+        if item is None:
+            raise ValueError("selected item is no longer in this character's inventory")
+        editor = ItemEditor(self.static_database_path, item, CLASS_NAMES.get(profile.class_id, "mage"))
+        return editor, target, state, inventory, token
+
+    def item_editor(self, cid, item_id, draft=None):
+        editor, target, _, inventory, _ = self._item_for_edit(cid, item_id)
+        item = editor.item if draft is None else editor.apply(draft)
+        return {**editor.document(item), "online": target is not None,
+                "equipped": item_id in inventory.equipment_slots}
+
+    def edit_character_item(self, cid, item_id, changes, actor, reason):
+        """Save enchantment, enchantment-tier and base-roll changes on one item."""
+        editor, target, state, inventory, token = self._item_for_edit(cid, item_id)
+        before = editor.item
+        if isinstance(changes, dict) and changes.get("base_target") is not None:
+            raise ValueError("preview a base roll target first, then save the seed it picked")
+        item = editor.finish(editor.apply(changes))
+        summary = lambda value: {
+            "base_enchantment_tier": value.base_enchantment_tier, "base_seed": value.field_18,
+            "enchantments": [{"template_id": e.template_id, "value": e.value, "tier": e.tier,
+                              "kind": e.kind} for e in value.enchantments]}
+        if summary(item) == summary(before):
+            raise ValueError("no changes to save")
+        inventory = clone_inventory_info(inventory)
+        for name in ("items", "premium_inventory_overflow", "premium_storage_overflow"):
+            setattr(inventory, name, [clone_item_info(item) if int(entry.item_id) == item_id else entry
+                                      for entry in getattr(inventory, name)])
+        inventory.changed_item_ids = []
+        inventory.field_158 = {}
+        inventory.field_1e0 = False
+        equipped = item_id in inventory.equipment_slots
+        if target is None:
+            from dataclasses import replace as replace_state
+            self.store.put(replace_state(state, inventory=inventory), flush=True)
+        else:
+            server, session = target
+            packet, packet_bits = encode_server_command_batch((
+                ServerCommand(INVENTORY_INFO_COMMAND, clone_inventory_info(inventory), inventory.actor_id),
+            ), include_terminator=True)
+
+            def commit():
+                if not server.is_session_current(session):
+                    raise ValueError("character session changed; refresh and retry")
+                with session.flow_lock:
+                    if not ready(session, cid):
+                        raise ValueError("character must remain fully loaded in a map")
+                    if getattr(session, "gameplay_inventory_rewards_in_progress", 0):
+                        raise ValueError("character inventory is being updated; try again shortly")
+                    if id(session.gameplay_inventory) != token:
+                        return False
+                    session.gameplay_inventory = inventory
+                if equipped:
+                    CharacterService._refresh_player_combat_vitals(session)
+                PlayerPersistenceService._persist_gameplay_session(
+                    server, session, reason="CMS inventory item edited", flush=True
+                )
+                session.send_reliable_ordered_split(
+                    packet, total_bit_length=packet_bits, label_prefix="admin-inventory-item-edit",
+                )
+                return True
+            if not call_admin_command(server.admin_commands, commit, session=session):
+                raise ValueError("character inventory changed; refresh and try again")
+        self.repository.audit(actor.username, "character.inventory.item.edit", cid, {
+            "item_id": item_id, "template_id": item.template_id, "before": summary(before),
+            "after": summary(item), "online": target is not None, "reason": reason,
+        })
+        return {"ok": True, "item_id": item_id, "template_id": item.template_id,
+                "online": target is not None, "equipped": equipped}
+
     def get(self, path, query, account, session):
         search = str(query.get("q", ""))[:100].casefold()
         if path == "/api/me":
@@ -1160,6 +1467,39 @@ class AdminService:
             }
         if path == "/api/status":
             return self.status()
+        if path == "/api/loot-rates":
+            return self.loot_rates.overview(
+                query=query.get("q", ""), access_id=query.get("access_id", ""),
+            )
+        if path == "/api/dungeon-elites":
+            return self.dungeon_elites.overview(
+                query=query.get("q", ""), map_id=query.get("map_id", ""),
+            )
+        if path == "/api/mystic-cube":
+            return self.mystic_cube.overview()
+        if path == "/api/starter-grants":
+            return self.starter_grants.overview()
+        if path == "/api/bonus-codes":
+            offset, limit = paging(query)
+            return self.bonus_codes.listing(offset=offset, limit=limit, query=search)
+        if path.startswith("/api/bonus-codes/"):
+            offset, limit = paging(query)
+            return self.bonus_codes.detail(
+                int(path.rsplit("/", 1)[1]), offset=offset, limit=limit
+            )
+        if path.startswith("/api/characters/") and path.endswith("/editor"):
+            parts = path.strip("/").split("/")
+            if len(parts) != 6 or parts[3] != "inventory":
+                raise AdminError(404, "item editor not found")
+            cid, item_id = int(parts[2]), int(parts[4])
+            if self.store.get_profile(cid) is None:
+                raise AdminError(404, "character not found")
+            draft = query.get("draft")
+            if draft is not None:
+                if len(draft) > 8000:
+                    raise ValueError("item draft is too large")
+                draft = json.loads(draft)
+            return self.item_editor(cid, item_id, draft)
         if path == "/api/accounts":
             return page([self.account_document(a) for a in self.registry.accounts()
                          if search in a.username.casefold() or search in str(a.account_id)], query)
@@ -1393,6 +1733,49 @@ class AdminService:
             })
             return {"ok": True, "config": saved, "changed": changed}
         reason = reason_from(payload)
+        if path == "/api/loot-rates":
+            try:
+                return self.loot_rates.update(account.username, reason, payload)
+            except LootRateConflict as exc:
+                raise AdminError(409, str(exc)) from exc
+        if path == "/api/dungeon-elites":
+            try:
+                return self.dungeon_elites.update(account.username, reason, payload)
+            except EliteConfigConflict as exc:
+                raise AdminError(409, str(exc)) from exc
+        if path == "/api/mystic-cube":
+            try:
+                return self.mystic_cube.update(account.username, reason, payload)
+            except MysticCubeConfigConflict as exc:
+                raise AdminError(409, str(exc)) from exc
+        if path == "/api/starter-grants":
+            try:
+                return self.starter_grants.update(account.username, reason, payload)
+            except StarterConfigConflict as exc:
+                raise AdminError(409, str(exc)) from exc
+        if path == "/api/starter-grants/reset":
+            try:
+                return self.starter_grants.reset(
+                    account.username, reason, str(payload.get("revision", ""))
+                )
+            except StarterConfigConflict as exc:
+                raise AdminError(409, str(exc)) from exc
+        if path == "/api/bonus-codes":
+            return self.bonus_codes.create(payload, account, reason)
+        if path.startswith("/api/bonus-codes/"):
+            return self.bonus_codes.update(
+                int(path.rsplit("/", 1)[1]), payload.get("changes"), account, reason
+            )
+        if path.startswith("/api/characters/") and path.endswith("/edit"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 6 and parts[3] == "inventory" and parts[5] == "edit":
+                cid, item_id = int(parts[2]), int(parts[4])
+                if (self.store.get_profile(cid) is None
+                        or self.registry.character_owner(cid) is None):
+                    raise AdminError(404, "owned character not found")
+                return self.edit_character_item(
+                    cid, item_id, payload.get("changes"), account, reason
+                )
         if path.startswith("/api/npc-shops/"):
             parts = path.strip("/").split("/")
             if len(parts) < 3 or parts[0:2] != ["api", "npc-shops"]:
@@ -1520,12 +1903,22 @@ class AdminService:
                 )
             if parts[3] == "complete-main-quests":
                 return self.complete_character_main_quests(cid, account, reason)
+            if parts[3] == "complete-act-main-quests":
+                return self.complete_character_main_quests(
+                    cid, account, reason, act_only=True,
+                )
+            if parts[3] == "undo-main-quests":
+                return self.undo_character_main_quests(cid, account, reason)
             if parts[3] == "complete-ammon-pw-quests":
                 return self.complete_character_ammon_parallel_world_quests(cid, account, reason)
             if parts[3] == "complete-active-quests":
                 return self.complete_character_active_quests(cid, account, reason)
             if parts[3] == "unlock-all-recipes":
                 return self.unlock_character_all_recipes(cid, account, reason)
+            if parts[3] == "unlock-all-stickers":
+                return self.unlock_character_all_stickers(cid, account, reason)
+            if parts[3] == "clear-stickerbook":
+                return self.clear_character_stickerbook(cid, account, reason)
             return self.live.action(cid, parts[3], payload, account.username, reason)
         if path == "/api/bookings":
             cid = payload.get("character_id")
@@ -1598,6 +1991,7 @@ class AdminService:
                                         kwargs={"poll_interval": 0.2}, name="admin-cms", daemon=True)
         self.live.start()
         self.events.start()
+        self.bonus_codes.start()
         self._thread.start()
 
     def stop(self):
@@ -1608,6 +2002,7 @@ class AdminService:
         if self._thread is not None:
             self._thread.join(timeout=2)
             self._thread = None
+        self.bonus_codes.stop()
         self.events.stop()
         self.live.stop()
         with self._lock:

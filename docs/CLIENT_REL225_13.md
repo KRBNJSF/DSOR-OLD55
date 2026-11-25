@@ -274,28 +274,32 @@ It reads class id from `GamePlayer +0x3c4` and current
 armament state from `GamePlayer +0x3c0`. For classes 0, 1 and 3, a Weapon with
 one slot sets state 3 only when the initial state is 0; a Weapon using two
 slots sets state 5 only from initial state 0; state 4 is accepted for an
-already paired loadout. Passing 3 or 5 in NewPlayer causes the reported
-unexpected-state warning. Ranger class 2 derives its initial state from the
-weapon/quiver records. R225 now sends 0 for right-hand-only and two-slot
-allocations, and for Ranger; separate right/off-hand items send 4. A two-slot
-weapon is represented by one right-hand allocation so the client derives the
-paired hand state from its static SlotType without processing the same weapon
-twice. Newer profiles retain their 3/4/5 mapping.
-The latest client log showed an unexpected armament state while loading a
-two-handed weapon. R225 login now keeps that allocation at slot 5; if a stale
-off-hand allocation overlaps, the conflicting item is moved into the first
-free normal inventory slot before deriving `NewPlayerCommand` state. The
-client warning indicated that `(5, 6)` ran the same weapon callback after the
-client had already advanced to state 5.
-If the inventory has no free slot, the server leaves the saved loadout intact.
+already paired loadout. Passing 3 or 5 in NewPlayer logs the same
+unexpected-state warning when a later equip callback runs, but leaves the
+already-correct state unchanged. R225 therefore sends the resulting state
+directly in NewPlayer: 5 for a two-slot weapon (allocated to both hands), 3
+for a right-hand-only weapon, 4 for separate right/off-hand items, and 0 when
+nothing is equipped. Ranger class 2 keeps 0 and derives its state from the
+weapon/quiver records in OnEquipedItem. The initial map InventoryInfo is
+merged without running OnEquipedItem, so a NewPlayer state of 0 left a
+two-handed weapon posed as one-handed until the inventory was opened; the
+NewPlayer state now supplies the correct GetAnimSet pose at spawn.
+
+A two-slot weapon stays allocated to both hands `(5, 6)` on the wire:
+OnEquipedItem reads the item's slot count from that allocation, and a
+normalized single `(5,)` allocation made the client treat it as a one-hand
+weapon and hide its render on an in-session equip. If a stale off-hand
+allocation overlaps the two-handed weapon, the conflicting item is moved into
+the first free normal inventory slot; if there is no free slot the saved
+loadout is left intact.
 
 R225's first initialization batch includes the complete equipment allocation
 map: the client calls `ClientInventoryManager::LocateItem` for every supplied
 item and asserts if an equipped item has no primary allocation. Only the mount
 shortcut at entry 10 is deferred until PlayerReady so its BottomBar widget
 exists. Equipment allocations are not replayed after readiness because doing
-so can invoke `OnEquipedItem` twice; the one-time initial equip uses armament
-state 0/4 and normalized two-hand allocations.
+so can invoke `OnEquipedItem` twice; the spawn pose comes from the NewPlayer
+armament state instead.
 
 Raw PE disassembly of `QuickSlotsInfoCommand::Decode` (`0x140858dd8`) shows it
 delegating to a counted outer array (`0x14083f73c`), whose entries are counted
@@ -375,17 +379,39 @@ still require native-client verification. The broader map-unlock suite has
 11 failures against legacy content/modern fixtures (17 passes in that run);  
 this is not a green full-suite result.
 
-The client reported five ItemManager::Load errors: ItemFireResistance,  
-ItemIceResistance, ItemLightningResistance, ItemDarkMagicResistance and  
-ItemPoisonResistance. The running executable has none of these registered  
-names; its DB had all five. Its DB also differed from the server DB across many  
-content tables. The client DB was backed up as  
-`static.db4.before-rel225-sync-20261030-000929-305926` beside the original,  
-then atomically replaced with the server DB. Both SHA-256 hashes are now  
-`e8c86bb3e2828efa89e02d82f450786ef371a9bd088d6588c8a72c1ee905bcb7`.  
-The client must be restarted to observe this change. The tool  
-`tools/sync_legacy_client_database.py` performs this operation with a backup,  
-source integrity/attribute checks and hash verification.
+The client reports five `ItemManager::Load` errors: `ItemFireResistance`,
+`ItemIceResistance`, `ItemLightningResistance`, `ItemDarkMagicResistance` and
+`ItemPoisonResistance`. The release225_13 executable has no registered names
+for them, while both the server database and the client's active
+`dlcache/export_win32/db/static.db4` contain these rows in
+`_Template_ItemAttributes`. A current read-only comparison found matching
+SHA-256 hashes (`5ea91d7d0fc6fe32491530d82077037079e1bf4e634c2ad2f1f367d8dfc2d056`).
+The current `_Template_Item` modifier columns and `_Template_Enchantment.Modifiers`
+use the generic `ItemResistance` modifier; they do not reference these five
+specialized names.
+
+These messages are raised while the client loads its local database, before a
+server connection can affect the result. Server-side changes cannot suppress
+them. Hiding them requires changing the client or its `static.db4`. Do not run
+`tools/sync_legacy_client_database.py` for this case: its R225 compatibility
+guard intentionally rejects a source database containing these five names.
+
+## Incoming resistance calculation
+
+Player resistance against a monster uses the attacking monster's level and
+the active map tier's `_Template_DifficultyFactors.DefenseMultiplier`. R225
+stores the level threshold in `_Template_StatusEffectLevelModifier`; at level
+2 it is `104.8`. A displayed resistance rating of `11` is internally `11.31`,
+which gives `9.74%` damage reduction at normal difficulty. Difficulty rows 4,
+5 and 6 multiply that threshold by `1.2`, `1.4` and `1.6`, matching the
+client tooltip's Infernal values `8.25%`, `7.16%` and `6.32%`. The server now
+uses the attacker's level and the selected R225 difficulty factor when
+resolving monster hits and monster-owned location auras. Block chance uses
+the opponent-level `BlockChanceFactor` curve and is divided by the tier's
+`DefenseMultiplier`; the displayed rating 41 (rounded) matches the tooltip's
+level 2 value of `8.39%` and Infernal values `6.99%`, `5.99%` and `5.25%`.
+The shown critical rating is zero, so its zero chance is consistent; critical
+damage `x2.00` also matches the server's `+100%` base multiplier.
 
 ## MountSlot action-slot identity
 

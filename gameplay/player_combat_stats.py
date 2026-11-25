@@ -165,6 +165,7 @@ class StaticPlayerCombatDatabase:
     ]
     actor_variables: dict[str, float]
     progression_factors: dict[int, dict[str, float]]
+    difficulty_defense_factors: dict[int, float]
     status_effect_programs: dict[int, tuple[CombatModifier, ...]]
     status_effect_ids: dict[str, int]
     status_effect_max_stack_sizes: dict[int, int]
@@ -203,6 +204,14 @@ class StaticPlayerCombatDatabase:
         return max(
             0.0,
             float(factors.get(str(factor_name).casefold(), 1.0)),
+        )
+
+    def difficulty_defense_factor(self, difficulty: int) -> float:
+        """Resolve ``_Template_DifficultyFactors.DefenseMultiplier``."""
+
+        return max(
+            0.0,
+            float(self.difficulty_defense_factors.get(int(difficulty), 1.0)),
         )
 
     def class_health_factor(self, class_name: str) -> float:
@@ -567,6 +576,27 @@ def _load_static_database(
                 }
         else:
             progression_factors = {}
+        difficulty_defense_factors = {0: 1.0}
+        if "_Template_DifficultyFactors" in tables:
+            difficulty_columns = {
+                row[1]
+                for row in database.execute(
+                    "PRAGMA table_info(_Template_DifficultyFactors)"
+                )
+            }
+            if "DefenseMultiplier" in difficulty_columns:
+                for row in database.execute(
+                    "SELECT Id, DefenseMultiplier "
+                    "FROM _Template_DifficultyFactors"
+                ):
+                    try:
+                        difficulty_id = int(row["Id"])
+                        difficulty_defense_factors[difficulty_id] = (
+                            1.0 if row["DefenseMultiplier"] is None
+                            else max(0.0, float(row["DefenseMultiplier"]))
+                        )
+                    except (TypeError, ValueError):
+                        continue
         if "_Template_DmgLvlCurves" in tables:
             for row in database.execute("SELECT * FROM _Template_DmgLvlCurves"):
                 try:
@@ -716,6 +746,7 @@ def _load_static_database(
         player_template_defenses=player_defenses,
         actor_variables=actor_variables,
         progression_factors=progression_factors,
+        difficulty_defense_factors=difficulty_defense_factors,
         status_effect_programs=status_programs,
         status_effect_ids=status_effect_ids,
         status_effect_max_stack_sizes=status_effect_max_stack_sizes,
@@ -790,6 +821,81 @@ def prime_player_combat_database(
             daemon=True,
         ).start()
     return _load_static_database(key, *revision)
+
+
+def incoming_damage_multipliers_for_opponent(
+    database: StaticPlayerCombatDatabase,
+    stats: PlayerCombatStats,
+    *,
+    opponent_level: int,
+    difficulty: int = 0,
+) -> tuple[tuple[str, float], ...]:
+    """Resolve player mitigation against one level/difficulty attacker.
+
+    The R225 client tooltip matches defense calculated from the opponent's
+    level, then scaled by the selected map tier's ``DefenseMultiplier``. With
+    a 11.31 rating it reads 9.74% at level 2 and 8.25/7.16/6.32% on Infernal
+    I/II/III.
+    """
+
+    level = max(1, int(opponent_level))
+    difficulty_factor = database.difficulty_defense_factor(difficulty)
+    armor_threshold = max(
+        1.0,
+        database.progression_factor(level, "ArmorDamageReductionValue"),
+    ) * difficulty_factor
+    resistance_threshold = max(
+        1.0,
+        database.progression_factor(
+            level, "ResistanceDamageReductionValue"
+        ),
+    ) * difficulty_factor
+    resistance_ratings = dict(stats.resistance_ratings)
+    ratings = {
+        "physical": max(0.0, float(stats.armor_rating)),
+        **{
+            name: max(0.0, float(resistance_ratings.get(name, 0.0)))
+            for name in _ELEMENTAL_RESISTANCES
+        },
+    }
+    return (
+        (
+            "physical",
+            armor_threshold / (armor_threshold + ratings["physical"])
+            if armor_threshold + ratings["physical"] > 0.0 else 1.0,
+        ),
+    ) + tuple(
+        (
+            name,
+            resistance_threshold
+            / (resistance_threshold + ratings[name])
+            if resistance_threshold + ratings[name] > 0.0 else 1.0,
+        )
+        for name in _ELEMENTAL_RESISTANCES
+    )
+
+
+def block_chance_for_opponent(
+    database: StaticPlayerCombatDatabase,
+    stats: PlayerCombatStats,
+    *,
+    opponent_level: int,
+    difficulty: int = 0,
+) -> float:
+    """Resolve block chance against one level/difficulty attacker.
+
+    The client tooltip matches the opponent-level ``BlockChanceFactor``
+    divided by the selected tier's ``DefenseMultiplier``.
+    """
+
+    level = max(1, int(opponent_level))
+    difficulty_factor = database.difficulty_defense_factor(difficulty)
+    chance = (
+        max(0.0, float(stats.block_rating))
+        * database.progression_factor(level, "BlockChanceFactor")
+        / max(1e-9, difficulty_factor)
+    )
+    return min(database.maximum_block_chance, max(0.0, chance))
 
 
 def _combat_database_revision(path: Path) -> tuple[int, int]:
@@ -3038,8 +3144,10 @@ __all__ = [
     "CombatModifier",
     "PlayerCombatStats",
     "StaticPlayerCombatDatabase",
+    "block_chance_for_opponent",
     "calculate_player_combat_stats",
     "invalidate_player_combat_stats",
+    "incoming_damage_multipliers_for_opponent",
     "player_combat_stats_cache_metrics",
     "prime_player_combat_database",
 ]

@@ -104,7 +104,7 @@ def test_live_item_and_same_stack_batch_target_actual_actor_and_ack_once(cms, on
     assert all(c.value.arguments[2].uint32_value == potion.item_id for c in messages)
     assert all(c.actor_id == 0x203c2 for c in batch if c.command_id != NOTIFICATION_COMMAND)
     notices = batch[-1].value.entries
-    assert len(notices) == 3 and all(n.kind == 1 for n in notices)
+    assert len(notices) == 3 and all(n.kind == 16 for n in notices)
     balance = s.gameplay_currency_state.andermant
     for notice in notices:
         server._handle_notification_action(s, acknowledgement(notice))
@@ -142,7 +142,7 @@ def test_ocp_booking_and_native_confirmation_do_not_crash_or_credit_twice(cms, o
     before = s.gameplay_currency_state.andermant
     server._handle_ocp_booking(s, writer.finish()[0])
     notice = commands(s)[0].value.entries[0]
-    assert notice.kind == 1
+    assert notice.kind == 16
     assert cms.store.get(42).timed_offer_purchases
     server._handle_notification_action(s, acknowledgement(notice))
     after = s.gameplay_currency_state.andermant

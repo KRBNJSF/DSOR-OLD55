@@ -34,6 +34,7 @@ from dso_server.protocol.inventory_codec import (
     free_inventory_location,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
+    repair_unknown_inventory_items,
     repair_r225_two_hand_weapon_allocations,
     repair_consumable_slot_allocations,
 )
@@ -589,6 +590,19 @@ class PlayerInitializationStateService:
         elif persisted_state is not None:
             inventory = copy.deepcopy(persisted_state.inventory)
             inventory.actor_id = actor_id
+        # Recover saves that picked up templates from another client build (a
+        # CMS starter grant mismatch): drop items the client cannot resolve so
+        # map initialization never fails.
+        repaired_unknown_items = repair_unknown_inventory_items(
+            inventory, self.static_database_path
+        )
+        if repaired_unknown_items:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] removed "
+                f"{len(repaired_unknown_items)} inventory item(s) with "
+                f"unknown templates on character {character.character_id}: "
+                f"{repaired_unknown_items}"
+            )
         if is_release225():
             from dso_server.protocol.item_upgrade_protocol import (
                 normalize_server_upgraded_item_levels,
@@ -821,6 +835,24 @@ class PlayerInitializationStateService:
                    else getattr(character, "premium_currency", 100_000_000))
         store = getattr(self, "account_store", None)
         starter_gold = STARTER_GOLD_UNITS
+        # New characters can take their starter currencies from the CMS-managed
+        # data/starter_config.json. Missing file keeps the previous defaults.
+        if persisted_state is None:
+            try:
+                from dso_server.paths import DEFAULT_STARTER_CONFIG_PATH
+                if DEFAULT_STARTER_CONFIG_PATH.is_file():
+                    from dso_server.gameplay.starter_config import (
+                        calculate_starter_gold_units, load_starter_config,
+                    )
+                    _starter = load_starter_config()
+                    starter_gold = calculate_starter_gold_units(_starter)
+                    premium = int(
+                        (_starter.get("currencies") or {}).get(
+                            "andermant", premium
+                        )
+                    )
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         if persisted_state is None and store is not None:
             profile = store.get_profile(character.character_id)
             if profile is not None and int(profile.gold) > 0:
@@ -1085,19 +1117,42 @@ class PlayerInitializationStateService:
                 True,
             )
         )
+        starter_membership_type = DELUXE_MEMBERSHIP
+        starter_membership_expiry = default_deluxe_expiry()
+        starter_membership_active = True
+        if persisted_state is None:
+            try:
+                from dso_server.paths import DEFAULT_STARTER_CONFIG_PATH
+                if DEFAULT_STARTER_CONFIG_PATH.is_file():
+                    from dso_server.gameplay.starter_config import (
+                        calculate_membership_expiry_iso, load_starter_config,
+                    )
+                    _starter = load_starter_config()
+                    _member = _starter.get("membership") or {}
+                    starter_membership_type = int(
+                        _member.get("type", DELUXE_MEMBERSHIP)
+                    )
+                    starter_membership_active = bool(
+                        _member.get("active", True)
+                    )
+                    starter_membership_expiry = (
+                        calculate_membership_expiry_iso(_starter)
+                    )
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         membership_type = (
             int(persisted_state.membership_type)
             if persisted_state is not None
-            else DELUXE_MEMBERSHIP
+            else starter_membership_type
         )
         membership_expires_at = (
             str(persisted_state.membership_expires_at)
             if persisted_state is not None
-            else default_deluxe_expiry()
+            else starter_membership_expiry
         )
         membership_active = (
             bool(persisted_state.membership_active)
-            if persisted_state is not None else True
+            if persisted_state is not None else starter_membership_active
         )
         membership_active = membership_is_active(
             membership_type, membership_active, membership_expires_at,

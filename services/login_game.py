@@ -4,6 +4,7 @@ from __future__ import annotations
 from dso_server.protocol.map_packets import client_area_ruleset
 
 from dso_server.runtime.context import *
+from dso_server.protocol.reward_protocol import REDEEM_VOUCHER_COMMAND
 from dso_server.protocol.prop_protocol import (
     PROP_INTERACTION_COMMAND,
     QUEST_TRIGGER_SIGNAL_COMMAND,
@@ -406,6 +407,8 @@ class LoginGameServer(DispatchService, LoginServer):
             CharacterServer._handle_tier_spender_shuffle(self, s, payload)
         elif command_id == CLIENT_NOTIFICATION_COMMAND:
             CharacterServer._handle_notification_action(self, s, payload)
+        elif command_id == REDEEM_VOUCHER_COMMAND:
+            CharacterServer._handle_redeem_voucher(self, s, payload)
         elif command_id == ACTIVITY_SIGNIN_PROTOCOL_COMMAND:
             CharacterServer._handle_activity_signin(self, s, payload)
         elif command_id in {

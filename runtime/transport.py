@@ -1068,6 +1068,11 @@ class Session:
         self.gameplay_inventory = None
         self.gameplay_currency_state = None
         self.gameplay_admin_booking_ids: tuple[int, ...] = ()
+        # CMS bookings are applied server-side at delivery but only materialize
+        # on the client after the player confirms the "Message from Bigpoint"
+        # notification. The encoded grant packet is stashed here until the
+        # matching ClientNotificationCommand acknowledgement arrives.
+        self.gameplay_pending_booking_grants: dict[int, tuple[bytes, int]] = {}
         self.gameplay_game_currencies = {}
         self.gameplay_currency_ic = 0
         self.gameplay_next_item_id = RUNTIME_ITEM_ID_BASE

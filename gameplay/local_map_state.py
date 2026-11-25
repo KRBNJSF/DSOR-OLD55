@@ -8,12 +8,14 @@ from functools import lru_cache, wraps
 import hashlib
 import math
 import os
+import re
 import sqlite3
 from dso_server.persistence.static_schema_compat import prepare_legacy_map_views
 import struct
 from pathlib import Path
 
 from dso_server.runtime import resident_content
+from dso_server.protocol.command_ids import active_table_path
 from dso_server.protocol.gameplay_protocol import (
     ActorPlacement,
     NewNPC,
@@ -308,35 +310,100 @@ def _memoized_map_loader(function):
 
 @lru_cache(maxsize=None)
 def _active_client_map_database_path(map_id: str) -> Path | None:
-    """Return a map DB only when the running client's TOC selects that file.
+    """Find the TOC-selected map DB from the client build this server targets.
 
-    Answered once per map: map entries looked it up thousands of times, and
-    each lookup probed the client's download cache on disk.
+    ``DSO_CLIENT_CACHE_DIR`` can name an explicit ``dlcache`` or client root.
+    Otherwise, prefer the repository's adjacent versioned client folders, then
+    the standard per-user cache. The client's log build is used to avoid
+    reading R261 GUIDs while serving an R225_13 client (or vice versa).
     """
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if not local_app_data:
-        return None
     map_name = str(map_id)
     if Path(map_name).name != map_name or "/" in map_name or "\\" in map_name:
         return None
-    maps_dir = (
-        Path(local_app_data)
-        / "Temp" / "DSOClient" / "dlcache" / "export_win32" / "maps"
+
+    project_root = Path(__file__).resolve().parents[1]
+    candidates: list[Path] = []
+    configured_cache = os.environ.get("DSO_CLIENT_CACHE_DIR", "").strip()
+    if configured_cache:
+        configured_path = Path(os.path.expandvars(configured_cache)).expanduser()
+        candidates.append(
+            configured_path / "dlcache"
+            if (configured_path / "dlcache").is_dir()
+            else configured_path
+        )
+    candidates.extend(sorted(
+        project_root.parent.glob("DSO_CLIENT_*/dlcache"), key=str,
+    ))
+    candidates.extend((
+        project_root / "DSOClient" / "dlcache",
+        project_root / "Client" / "dlcache",
+    ))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Temp" / "DSOClient" / "dlcache")
+
+    # The command table names the protocol target. R225_13 has its own 2019
+    # client build; R261 command-table variants share the release261 prefix.
+    table_path = active_table_path()
+    table_match = (
+        re.search(r"rel(\d+)(?:_(\d+))?", table_path.stem)
+        if table_path else None
     )
-    toc = maps_dir / "__toc"
-    database = maps_dir / f"{map_name}.db4"
-    if not toc.is_file() or not database.is_file():
+    expected_build = "release261" if table_path is None else None
+    if table_match:
+        expected_build = f"release{table_match.group(1)}"
+        if table_match.group(1) == "225" and table_match.group(2):
+            expected_build += f"_{table_match.group(2)}"
+
+    def selected_database(cache: Path) -> Path | None:
+        maps_dir = cache / "export_win32" / "maps"
+        toc = maps_dir / "__toc"
+        database = maps_dir / f"{map_name}.db4"
+        if not toc.is_file() or not database.is_file():
+            return None
+        expected_entry = f"export_win32/maps/{map_name}.db4|f|"
+        try:
+            if any(line.startswith(expected_entry) for line in toc.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()):
+                return database
+        except OSError:
+            pass
         return None
-    expected = f"export_win32/maps/{map_name}.db4|f|"
-    try:
-        if any(line.startswith(expected) for line in toc.read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines()):
-            return database
-    except OSError:
+
+    def client_build(cache: Path) -> str | None:
+        log = cache / "logfiles" / "DSOClient.log"
+        try:
+            with log.open("r", encoding="utf-8", errors="replace") as stream:
+                header = "".join(stream.readline() for _ in range(16))
+        except OSError:
+            return None
+        match = re.search(r"(?im)^\s*App Version:\s*(release\d+(?:_\d+)?)", header)
+        return match.group(1) if match else None
+
+    unique_candidates = tuple(dict.fromkeys(path.resolve() for path in candidates))
+    available = tuple(
+        (cache, database, client_build(cache))
+        for cache in unique_candidates
+        if (database := selected_database(cache)) is not None
+    )
+    if expected_build:
+        for cache, database, build in available:
+            if build == expected_build or (
+                expected_build == "release261"
+                and build
+                and build.startswith("release261_")
+            ):
+                return database
+        # Do not borrow a different major release's map GUIDs when a matching
+        # client's TOC is not present. Keep an explicit, unversioned cache
+        # usable for older clients whose log does not record a build string.
+        for cache, database, build in available:
+            if build is None and cache == unique_candidates[0]:
+                return database
         return None
-    return None
+    return available[0][1] if available else None
 
 
 @lru_cache(maxsize=128)

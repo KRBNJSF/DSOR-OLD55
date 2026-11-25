@@ -681,6 +681,38 @@ def release225_quickbar_slot_allowed(
     return kind != 2
 
 
+def missing_sticker_entries(
+    static_database_path: str | Path,
+    owned_resource_ids,
+):
+    """A new entry for every live book row the collection does not cover."""
+
+    from dso_server.protocol.player_init_protocol import StickerbookEntry
+
+    path = Path(static_database_path)
+    owned = set(owned_resource_ids)
+    with _open_read_only(path) as database:
+        live = (
+            "s.IsLive<>0"
+            if "IsLive" in columns(database, "_Template_StickerbookItem")
+            else "1"
+        )
+        rows = database.execute(
+            "SELECT s.Id AS Id, s.Items AS Items "
+            f"FROM _Template_StickerbookItem AS s WHERE {live}"
+        ).fetchall()
+    entries = []
+    for row in rows:
+        base = _split(row["Items"])
+        definition = load_sticker_definition(path, base[0]) if base else None
+        if definition is None or owned.intersection(
+            (str(row["Id"]), *definition.source_item_ids)
+        ):
+            continue
+        entries.append(StickerbookEntry(2, 0, definition.resource_id))
+    return tuple(entries)
+
+
 def owned_source_item_ids(
     static_database_path: str | Path,
     owned_resource_ids: tuple[str, ...] | set[str],

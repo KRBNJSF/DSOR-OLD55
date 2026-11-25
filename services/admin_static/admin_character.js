@@ -1,10 +1,14 @@
+import { isLegacyInterface } from "./admin_ui.js";
 import { livePage } from "./admin_live.js";
-import { $, esc, human, date, classes, rarities, api, link, navigate, status, table, facts,
-  section, tabs, toolbar, bindSearch, pager, tree, bookingTable, formError, notice, confirmAction } from "./admin_ui.js";
+import { $, esc, human, date, classes, rarities, api, link, navigate, status, table, filteredTable, facts,
+  section, tabs, toolbar, bindSearch, pager, tree, valueView, valueList, bookingTable, collectionPanel, collectionWorkspace, formError, notice,
+  announce, rememberParams, routeInfo, confirmAction, collectionRecords, bookingHeaders, bookingRows } from "./admin_ui.js";
 
-const containers = {equipment_slots: "Equipment", storage_58: "Inventory", storage_80: "Extra inventory", storage_a8: "Bank", storage_d0: "Extra bank"};
+const containers = {equipment_slots: "Equipment", storage_slots: "Inventory", extra_storage_slots: "Extra inventory", bank_storage_slots: "Bank", extra_bank_storage_slots: "Extra bank"};
 const slots = {0: "Helmet", 1: "Shoulders", 2: "Torso", 3: "Gloves", 4: "Boots", 5: "Main hand", 6: "Off hand", 7: "Back"};
 const privileges = [["admin_privileges", "Game administrator"], ["admin_name_color", "Administrator name colour"]];
+const questStates = {0: "Accepted", 1: "Finished", 2: "Closed", 3: "Cancelled", 4: "Failed"};
+const RAW_MATCH_LIMIT = 200;
 
 function privilegeSection(p) {
   return section("Game administrator privileges", `<form id="privilege-form" class="form-page">
@@ -40,21 +44,25 @@ function bindPrivileges(p, id) {
   });
 }
 
-function identitySection(p, range) {
+function identitySection(p, range, online) {
   const level = range ? `<label>Level<input name="level" type="number" min="${range[0]}" max="${range[1]}" step="1" value="${p.level}"><small>This class can be between level ${range[0]} and ${range[1]}. Experience is set to the start of the new level.</small></label>`
     : `<label>Level<input name="level" type="number" value="${p.level}" disabled><small>This class has no authored levels to choose from.</small></label>`;
-  return section("Name and level", `<form id="identity-form" class="form-page">
+  const characterClass = `<label>Class<select name="class_id" ${online ? "disabled" : ""}>${classes.map((name, id) =>
+    `<option value="${id}" ${p.class_id === id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select><small>${online ? "Class can only be changed while the character is offline." : "Other class-specific item variants are converted when an equivalent exists."}</small></label>`;
+  return section("Character identity", `<form id="identity-form" class="form-page">
     <fieldset class="form-section"><legend>Identity</legend><div class="form-grid">
       <label>Name<input name="name" type="text" maxlength="32" value="${esc(p.name)}" autocomplete="off" spellcheck="false" dir="auto"><small>Up to 32 characters, no leading or trailing spaces. No other character may already use it.</small></label>
       ${level}
+      <label>Gender<select name="gender"><option value="0" ${p.gender === 0 ? "selected" : ""}>Male</option><option value="1" ${p.gender === 1 ? "selected" : ""}>Female</option></select></label>
+      ${characterClass}
     </div>
-      <p class="help">Works while the character is offline. Change only what you want to edit; the other field is left alone. Renaming updates the roster, the saved profile and chat, but other players see the new name when that character next enters a map. Moving to a different level resets its experience to that level's authored starting value and does not grant talents or recompute gear.</p>
+      <p class="help">Name, level, and gender can be changed independently. Renaming updates the roster and chat. A gender change updates the character appearance when they next enter a map. Moving to a different level resets experience to that level's authored starting value and does not grant talents or recompute gear.</p>
     </fieldset>
     <p id="identity-error" class="error-text" role="alert"></p>
-    <div class="form-actions"><button type="submit">Save name and level</button></div></form>`);
+    <div class="form-actions"><button type="submit">Save character identity</button></div></form>`);
 }
 
-function bindIdentity(p, id, range) {
+function bindIdentity(p, id, range, online) {
   $("#identity-form").addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.target, button = form.querySelector("button[type=submit]");
@@ -63,6 +71,14 @@ function bindIdentity(p, id, range) {
     try {
       const name = String(values.get("name"));
       if (name !== p.name) changes.name = name;
+      const gender = Number(values.get("gender"));
+      if (gender !== p.gender) changes.gender = gender;
+      if (!online) {
+        const classId = Number(values.get("class_id"));
+        if (!Number.isInteger(classId) || (classId !== p.class_id && (classId < 0 || classId > 4)))
+          throw new Error("Choose a playable character class.");
+        if (classId !== p.class_id) changes.class_id = classId;
+      }
       if (range) {
         const level = Number(values.get("level"));
         if (!Number.isInteger(level) || level < range[0] || level > range[1])
@@ -71,11 +87,18 @@ function bindIdentity(p, id, range) {
       }
       if (!Object.keys(changes).length) throw new Error("No changes to save.");
       const summary = ["name" in changes ? `renamed to ${changes.name}` : "",
-        "level" in changes ? `now level ${changes.level}` : ""].filter(Boolean).join(", ");
-      const reason = await confirmAction("Save name and level?", `${p.name}: ${summary}.`, "Save name and level");
+        "gender" in changes ? `gender changed to ${changes.gender === 1 ? "female" : "male"}` : "",
+        "level" in changes ? `now level ${changes.level}` : "",
+        "class_id" in changes ? `class changed to ${classes[changes.class_id]}` : ""].filter(Boolean).join(", ");
+      const reason = await confirmAction("Save character identity?", `${p.name}: ${summary}.`, "Save identity");
       if (reason === null) return;
-      await api(`/api/characters/${id}/identity`, {changes, reason});
-      notice(`Saved: ${summary}.`);
+      const result = await api(`/api/characters/${id}/identity`, {changes, reason});
+      const itemSummary = "class_id" in changes
+        ? ` ${result.items_converted || 0} class-specific item${result.items_converted === 1 ? "" : "s"} converted.` +
+          (result.item_templates_without_class_variant?.length
+            ? ` ${result.item_templates_without_class_variant.length} template${result.item_templates_without_class_variant.length === 1 ? "" : "s"} had no safe variant; any equipped copies were moved to storage or overflow.` : "")
+        : "";
+      notice(`Saved: ${summary}.${itemSummary}`);
       window.dispatchEvent(new Event("reload-page"));
     } catch (error) {
       const target = $("#identity-error");
@@ -210,30 +233,61 @@ function bindInventoryCopy(id) {
 function mainQuestSection() {
   return section("Main quests", `<form id="main-quests-form" class="form-page">
     <fieldset class="form-section"><legend>Quest progress</legend>
-      <p class="help">Marks every World type main story quest and the Parallel Worlds introduction prerequisite as completed. No quest rewards are granted.</p>
+      <p class="help">The all-main option completes every World type quest and the Parallel Worlds introduction, including Land of Immortals, Divine Exploration in Ashraya, and Ancient Legends in Kingshill. It also completes linked one-time Local, Heroic and Event branch quests. CE 2026 story quests are left open. No quest rewards are granted. Map unlocks are saved and quest-gated doors are refreshed.</p>
+      <p class="help">The Act-only option completes campaign quests assigned to Acts 0–8 plus the Land of Immortals storyline and their linked one-time branches. CE 2026 and unrelated chapterless quests are excluded. Map unlocks are saved and quest-gated doors are refreshed.</p>
+      <p class="help">Undo removes completed main and linked branch quest records so they can be replayed. It does not roll back rewards, levels, or map unlocks earned separately.</p>
     </fieldset>
     <p id="main-quests-error" class="error-text" role="alert"></p>
-    <div class="form-actions"><button type="submit">Complete all main quests</button></div></form>`);
+    <div class="form-actions"><button type="submit">Complete all main quests except CE 2026</button>
+      <button id="complete-act-main-quests" type="button" class="secondary">Complete Act main quests only</button>
+      <button id="undo-main-quests" type="button" class="secondary danger">Undo completed main quests</button></div></form>`);
 }
 
 function bindMainQuests(id) {
-  $("#main-quests-form").addEventListener("submit", async event => {
-    event.preventDefault();
-    const form = event.target, button = form.querySelector("button[type=submit]"), values = new FormData(form);
-    button.disabled = true;
+  const buttons = [...$("#main-quests-form").querySelectorAll("button")];
+  const setBusy = busy => buttons.forEach(button => { button.disabled = busy; });
+  const completeQuests = async actOnly => {
+    setBusy(true);
     try {
-      const reason = await confirmAction("Complete all main quests?",
-        "This will mark all main story quests and the Parallel Worlds introduction prerequisite as completed. Quest rewards will not be granted.",
-        "Complete quests");
+      const reason = await confirmAction(
+        actOnly ? "Complete Act main quests?" : "Complete all main quests except CE 2026?",
+        actOnly
+          ? "This marks campaign quests from Acts 0–8 and the Land of Immortals storyline, plus their linked one-time branches, as completed. CE 2026 and unrelated chapterless quests are excluded. Quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed."
+          : "This marks every World type quest except CE 2026, plus the Parallel Worlds introduction and all linked one-time Local, Heroic and Event branches, as completed. It includes Land of Immortals, Divine Exploration in Ashraya, and Ancient Legends in Kingshill. CE 2026 quests stay open; quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed.",
+        actOnly ? "Complete Act quests" : "Complete main quests");
       if (reason === null) return;
-      const result = await api(`/api/characters/${id}/complete-main-quests`, {reason});
-      notice(`Marked ${result.newly_completed} main quests as completed.`);
+      const endpoint = actOnly ? "complete-act-main-quests" : "complete-main-quests";
+      const result = await api(`/api/characters/${id}/${endpoint}`, {reason});
+      notice(`Marked ${result.newly_completed} ${actOnly ? "Act main" : "main"} quests as completed; included ${result.branch_count} linked branches. CE 2026 quests left open: ${result.ce2026_left_open}.`);
       window.dispatchEvent(new Event("reload-page"));
     } catch (error) {
       const target = $("#main-quests-error");
       if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
       else notice(error.message, true);
-    } finally { button.disabled = false; }
+    } finally { setBusy(false); }
+  };
+  $("#main-quests-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    await completeQuests(false);
+  });
+  $("#complete-act-main-quests").addEventListener("click", async () => {
+    await completeQuests(true);
+  });
+  $("#undo-main-quests").addEventListener("click", async () => {
+    setBusy(true);
+    try {
+      const reason = await confirmAction("Undo completed main quests?",
+        "This removes completed World quest records and the Parallel Worlds introduction prerequisite so they can be offered again. It does not roll back rewards, levels, or map unlocks earned separately.",
+        "Undo quests");
+      if (reason === null) return;
+      const result = await api(`/api/characters/${id}/undo-main-quests`, {reason});
+      notice(`Removed ${result.undone} completed main quests from the quest log.`);
+      window.dispatchEvent(new Event("reload-page"));
+    } catch (error) {
+      const target = $("#main-quests-error");
+      if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
+      else notice(error.message, true);
+    } finally { setBusy(false); }
   });
 }
 
@@ -286,6 +340,36 @@ function recipeBookSection() {
     <div class="form-actions"><button type="submit">Unlock all recipes</button></div></form>`);
 }
 
+function allAchievementsSection() {
+  return section("Achievements", `<form id="all-achievements-form" class="form-page">
+    <fieldset class="form-section"><legend>Achievement progress</legend>
+      <p class="help">Completes every live achievement in the server database. The character must be offline; completions appear at next login. Achievement reward items are not granted by this action.</p>
+    </fieldset>
+    <p id="all-achievements-error" class="error-text" role="alert"></p>
+    <div class="form-actions"><button type="submit">Obtain all the achievements</button></div></form>`);
+}
+
+function bindAllAchievements(id) {
+  $("#all-achievements-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = event.target.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      const reason = await confirmAction("Obtain all the achievements?",
+        "This completes every live achievement for this character, including account-wide achievements shared with its account. The character must be offline. Achievement reward items are not granted.",
+        "Obtain achievements");
+      if (reason === null) return;
+      const result = await api(`/api/characters/${id}/obtain-all-achievements`, {reason});
+      notice(`Completed ${result.newly_completed} achievements (${result.total_completed} of ${result.total_available} total).`);
+      window.dispatchEvent(new Event("reload-page"));
+    } catch (error) {
+      const target = $("#all-achievements-error");
+      if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
+      else notice(error.message, true);
+    } finally { button.disabled = false; }
+  });
+}
+
 function bindUnlockRecipes(id) {
   $("#unlock-recipes-form").addEventListener("submit", async event => {
     event.preventDefault();
@@ -304,6 +388,56 @@ function bindUnlockRecipes(id) {
       if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
       else notice(error.message, true);
     } finally { button.disabled = false; }
+  });
+}
+
+function stickerbookSection(owned) {
+  return section("Sticker book", `<form id="unlock-stickers-form" class="form-page">
+    <fieldset class="form-section"><legend>Collection</legend>
+      <p class="help">Add every sticker-book item: costumes, mounts, pets, emotes, decorations and Shadow Souls. Items the character owns keep their rarity and favorite state; the rest arrive at base rarity. The Collector’s Bag bonuses and all reached item rewards are paid at next login. The character must be offline.</p>
+      <p class="help">Delete removes every saved sticker-book entry and favorite slot. Collector’s Bag rewards already paid and other inventory items are kept. The character must be offline.</p>
+      <p class="muted">${owned} sticker-book items in the last save.</p>
+    </fieldset>
+    <p id="unlock-stickers-error" class="error-text" role="alert"></p>
+    <div class="form-actions"><button type="submit">Add all sticker-book items</button>
+      <button id="clear-stickerbook" type="button" class="secondary danger">Delete all sticker-book items</button></div></form>`);
+}
+
+function bindUnlockStickers(id) {
+  const buttons = [...$("#unlock-stickers-form").querySelectorAll("button")];
+  const setBusy = busy => buttons.forEach(button => { button.disabled = busy; });
+  $("#unlock-stickers-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const reason = await confirmAction("Add all sticker-book items?",
+        "This adds every item to the character’s sticker book. At next login the character also receives every Collector’s Bag bonus and item reward the collection has reached; rewards cannot be taken back from here. The character must be offline.",
+        "Add items");
+      if (reason === null) return;
+      const result = await api(`/api/characters/${id}/unlock-all-stickers`, {reason});
+      notice(`Added ${result.newly_unlocked} sticker-book items (${result.total_unlocked} total).`);
+      window.dispatchEvent(new Event("reload-page"));
+    } catch (error) {
+      const target = $("#unlock-stickers-error");
+      if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
+      else notice(error.message, true);
+    } finally { setBusy(false); }
+  });
+  $("#clear-stickerbook").addEventListener("click", async () => {
+    setBusy(true);
+    try {
+      const reason = await confirmAction("Delete all sticker-book items?",
+        "This permanently removes every saved sticker-book entry and favorite slot from the character. Collector’s Bag rewards already paid and other inventory items are kept. The character must be offline.",
+        "Delete all items");
+      if (reason === null) return;
+      const result = await api(`/api/characters/${id}/clear-stickerbook`, {reason});
+      notice(`Deleted ${result.removed} sticker-book items.`);
+      window.dispatchEvent(new Event("reload-page"));
+    } catch (error) {
+      const target = $("#unlock-stickers-error");
+      if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
+      else notice(error.message, true);
+    } finally { setBusy(false); }
   });
 }
 
@@ -357,7 +491,7 @@ function location(item, inventory) {
       return {name, slot: field === "equipment_slots" ? value.map(s => slots[s] || `Slot ${s}`).join(", ") : `Slot ${Number(value) + 1}`};
     }
   }
-  if ((inventory.field_180 || []).includes(item.item_id)) return {name: "Ingredients", slot: "—"};
+  if ((inventory.ingredient_bag_item_ids || []).includes(item.item_id)) return {name: "Ingredients", slot: "—"};
   return {name: "Other", slot: "—"};
 }
 
@@ -380,7 +514,7 @@ export async function characterPage(route) {
   };
   if (tab === "live") return livePage(result, id);
   if (tab === "overview") {
-    result.html += '<div class="columns">' + section("Character", facts([
+    const summary = section("Character", facts([
       ["Account", data.account ? link(data.account.username, `accounts/${data.account.account_id}`) : "Unclaimed"],
       ["Character ID", p.character_id], ["Class", esc(classes[p.class_id] || p.class_id)], ["Level", p.level],
       ["Presence", status(data.online ? "Online" : "Offline", data.online ? "good" : "")],
@@ -388,93 +522,162 @@ export async function characterPage(route) {
       ["Game admin privileges", status(p.admin_privileges ? "Granted" : "Not granted", p.admin_privileges ? "good" : "")],
       ["Admin name colour", p.admin_name_color ? "Yes" : "No"]
     ])) + section("Membership and PvP", facts([
-      ["Membership", s?.membership?.active ? (s.membership.type === 2 ? "Deluxe" : `Type ${s.membership.type}`) : "Inactive"],
-      ["Membership expires", esc(date(s?.membership?.expires_at))], ["PvP enabled", s?.pvp_enabled ? "Yes" : "No"],
+      ["Membership", s?.membership?.active ? ({1: "Premium", 2: "Deluxe"}[s.membership.type] || `Type ${s.membership.type}`) : "Inactive"],
+      ["Membership expires", esc(date(s?.membership?.expires_at))],
+      ["Premium expires", s?.membership?.premium_expires_at ? esc(date(s.membership.premium_expires_at)) : "None"],
+      ["PvP enabled", s?.pvp_enabled ? "Yes" : "No"],
       ["Honor points", esc(s?.honor_points ?? 0)], ["Wins / losses", `${s?.pvp_matches_won ?? 0} / ${s?.pvp_matches_lost ?? 0}`],
       ["Kills / deaths", `${s?.pvp_kills ?? 0} / ${s?.pvp_deaths ?? 0}`], ["Title", esc(s?.achievement_title || "None")]
-    ])) + '</div>';
-    result.html += identitySection(p, data.level_range) + privilegeSection(p);
-    result.mount = () => { bindIdentity(p, id, data.level_range); bindPrivileges(p, id); };
+    ]));
+    let tools = identitySection(p, data.level_range, data.online) + privilegeSection(p);
+    let snapshot = "";
+    result.mount = () => { bindIdentity(p, id, data.level_range, data.online); bindPrivileges(p, id); };
     if (s) {
-      result.html += wisdomSection(data.wisdom);
-      result.html += honorSection(s.honor_points ?? 0);
-      result.mount = () => { bindIdentity(p, id, data.level_range); bindWisdom(data.wisdom, id); bindHonor(s.honor_points ?? 0, id); bindPrivileges(p, id); };
+      tools += wisdomSection(data.wisdom);
+      tools += honorSection(s.honor_points ?? 0);
+      result.mount = () => { bindIdentity(p, id, data.level_range, data.online); bindWisdom(data.wisdom, id); bindHonor(s.honor_points ?? 0, id); bindPrivileges(p, id); };
       const balances = {...s.currencies}; delete balances.game;
-      result.html += '<div class="columns">' + section("Currencies", table(["Currency", "Balance"], Object.entries(balances).map(([k, v]) => [esc(human(k)), esc(v)]))) +
+      snapshot = '<div class="columns">' + section("Currencies", table(["Currency", "Balance"], Object.entries(balances).map(([k, v]) => [esc(human(k)), esc(v)]))) +
         section("Additional currencies", table(["Currency", "Balance"], Object.entries(s.currencies.game || {}).map(([k, v]) => [esc(human(k)), esc(v)]))) + '</div>';
-      result.html += `<p class="help">Values reflect the saved snapshot above. ${data.online ? "This character is online; values can change between saves." : ""}</p>`;
-    } else result.html += '<p class="empty">No saved gameplay state. This character must enter the game first.</p>';
+      snapshot += `<p class="help">Values reflect the saved snapshot above. ${data.online ? "This character is online; values can change between saves." : ""}</p>`;
+    }
+    result.html += isLegacyInterface()
+      ? `<div class="columns">${summary}</div>${tools}${snapshot}`
+      : `<div class="character-workspace">
+          <div class="character-editors">${tools}${snapshot}</div>
+          <aside aria-label="Character summary">${summary}</aside>
+        </div>`;
+    if (!s) result.html += '<p class="empty">No saved gameplay state. This character must enter the game first.</p>';
   } else if (tab === "bookings") {
     const bookings = await api(`/api/bookings?${new URLSearchParams({...route.params, character_id: id})}`);
-    result.html += toolbar(route, "Search this character's bookings") + bookingTable(bookings.rows) + pager(bookings, route);
+    result.html += collectionWorkspace(toolbar(route, "Search this character's bookings"),
+      collectionPanel("Booking history", collectionRecords(bookingHeaders(), bookingRows(bookings.rows)), pager(bookings, route), bookings.total,
+        `Rewards and delivery state for ${p.name}.`));
     result.mount = () => bindSearch(route);
   } else if (!s) {
     result.html += '<p class="empty">This character has not saved gameplay state yet.</p>';
   } else if (tab === "inventory") {
-    if (route.parts[3]) return inventoryItemPage(result, route, data);
+    if (route.parts[3]) return await inventoryItemPage(result, route, data);
     const inventory = s.inventory, all = inventory.items || [];
     const itemCount = all.length + (inventory.premium_inventory_overflow || []).length +
       (inventory.premium_storage_overflow || []).length;
-    const counts = {};
-    for (const item of all) { const where = location(item, inventory).name; counts[where] = (counts[where] || 0) + 1; }
-    let rows = all.filter(item => (!route.params.container || location(item, inventory).name === route.params.container) &&
-      (!route.params.q || (item.template_id + " " + item.item_id).toLowerCase().includes(route.params.q.toLowerCase())));
-    const offset = Math.max(0, Number(route.params.offset) || 0), total = rows.length;
-    rows = rows.slice(offset, offset + 50);
-    const options = ["", ...Object.keys(counts)].map(name => `<option value="${esc(name)}" ${route.params.container === name ? "selected" : ""}>${name ? `${esc(name)} (${counts[name]})` : "All containers"}</option>`).join("");
-    result.html += `<p class="muted">${itemCount} owned item records · ${Object.keys(inventory.storage_58 || {}).length} / ${inventory.storage_size} inventory slots · ${Object.keys(inventory.storage_a8 || {}).length} / ${inventory.bank_storage_size} bank slots</p>` +
-      inventoryCopySection(id, itemCount) +
-      toolbar(route, "Search template or item ID", `<select id="container-filter" aria-label="Inventory container">${options}</select>`) +
-      table(["Item", "Location", "Slot", "Rarity", "Level", "Stack", "Sockets"], rows.map(item => {
+    const inventorySlots = `${Object.keys(inventory.storage_slots || {}).length} / ${inventory.storage_size}`;
+    const bankSlots = `${Object.keys(inventory.bank_storage_slots || {}).length} / ${inventory.bank_storage_size}`;
+    const items = filteredTable("q", "Filter by template or item ID", ["Item", "Location", "Slot", "Rarity", "Level", "Stack", "Sockets"], all.map(item => {
         const where = location(item, inventory);
         return [link(item.template_id, `${root}/inventory/${item.item_id}`, route.params, "resource mono") + `<span class="sub">Item ${item.item_id}</span>`,
-          esc(where.name), esc(where.slot), esc(rarities[item.field_08] ?? item.field_08), esc(item.item_level), esc(item.amount),
+          esc(where.name), esc(where.slot), esc(rarities[item.rarity] ?? item.rarity), esc(item.item_level), esc(item.amount),
           `${(item.socketed_templates || []).filter(Boolean).length} / ${item.socket_count}`];
-      }), "No items match this filter.") + pager({total, offset, limit: 50}, route);
-    result.mount = () => {
-      bindInventoryCopy(id);
-      bindSearch(route);
-      $("#container-filter").addEventListener("change", event => navigate(route.path, {...route.params, container: event.target.value, offset: 0}));
-    };
+      }), {facets: [["Location", 1, "container"], ["Rarity", 3, "rarity"]], empty: "This character has no items."});
+    const copy = inventoryCopySection(id, itemCount);
+    result.html += isLegacyInterface()
+      ? `<p class="muted">${itemCount} owned item records · ${inventorySlots} inventory slots · ${bankSlots} bank slots</p>${items}${copy}`
+      : `<div class="inventory-workspace">
+          ${section("Owned items", items)}
+          <aside aria-label="Inventory capacity and actions">
+            ${section("Storage", facts([["Owned item records", itemCount], ["Inventory slots", inventorySlots], ["Bank slots", bankSlots]]))}
+            ${copy}
+          </aside>
+        </div>`;
+    result.mount = () => bindInventoryCopy(id);
   } else if (tab === "progression") {
     result.html += '<div class="columns">' + section("Progression", facts([
       ["Level", p.level], ["Progression", esc(p.progression_u64)], ["Progression points", esc(p.progression_u32)],
       ["Talent category points", esc((s.talent_category_points || []).join(" / "))],
-      ["Unlocked chapters", esc((s.chapters_unlocked || []).join(", ") || "None")],
-      ["Unlocked maps", esc((s.unlocked_maps || []).join(", ") || "None")]
+      ["Unlocked chapters", valueList(s.chapters_unlocked || [])],
+      ["Unlocked maps", valueList(s.unlocked_maps || [])]
     ])) + section("Talent selections", tree(s.talent_categories)) + '</div>';
-    result.html += section("Quest log", records(s.quest_log, "Quest")) + section("Achievements", records(s.achievements, "Achievement")) +
+    result.html += section("Quest log", recordTable("quests", "quests", "Quest", Object.entries(s.quest_log || {}),
+        {state: value => esc(questStates[value] ?? value)}, [["State", 1, "quest_state"]])) +
+      section("Achievements", recordTable("achievements", "achievements", "Achievement", Object.entries(s.achievements || {}))) +
       '<div class="columns">' + section("Events", tree({progress: s.event_progress, participation: s.event_participation})) +
       section("Talent presets", tree({skills: s.skill_talent_presets, categories: s.category_talent_presets})) + '</div>';
-    result.html += mainQuestSection() + ammonPWQuestSection();
-    result.mount = () => { bindMainQuests(id); bindAmmonPWQuests(id); };
+    result.html += allAchievementsSection() + mainQuestSection() + ammonPWQuestSection();
+    result.mount = () => { bindAllAchievements(id); bindMainQuests(id); bindAmmonPWQuests(id); };
   } else if (tab === "state") {
     result.html += '<div class="columns">' + section("Position and map access", tree({map: s.map_id, position: s.position, last_visited_town: s.last_visited_town,
       map_access: s.map_access_id, map_difficulty: s.map_difficulty, scaling_difficulty: s.scaling_difficulty, unlocked_maps: s.unlocked_maps})) +
       section("Vitals and appearance", tree({health: s.inventory.health_points, resource: s.inventory.secondary_resource,
         costume: s.active_costume, pet: s.active_pet, decorations: s.active_decorations, mount: s.mount_ride})) + '</div>' +
-      section("Active status effects", tree(s.active_status_effects)) + '<div class="columns">' +
-      section("Collections and crafting", tree({stickerbook: s.stickerbook_entries, recipes: s.recipe_book_resources})) +
-      section("Quickbars and offers", tree({quickbar: s.quickbar, slots: s.quick_slots, offer_purchases: s.timed_offer_purchases})) + '</div>';
+      section("Active status effects", tree(s.active_status_effects)) +
+      section("Collection", recordTable("collection", "collection", "Item", (s.stickerbook_entries || []).map(({resource_id, ...entry}) => [resource_id, entry]))) +
+      section("Recipe book", filteredTable("recipes", "Filter recipes", ["Recipe"], (s.recipe_book_resources || []).map(recipe => [`<code class="resource">${esc(recipe)}</code>`]), {empty: "No recipes learned."})) +
+      section("Quickbars and offers", tree({quickbar: s.quickbar, slots: s.quick_slots, offer_purchases: s.timed_offer_purchases}));
     const open = Object.values(s.quest_log || {}).filter(q => q.state === 0 || q.state === 1).length;
     result.html += activeQuestSection(open);
     result.html += recipeBookSection();
-    result.mount = () => { bindActiveQuests(id); bindUnlockRecipes(id); };
+    result.html += stickerbookSection((s.stickerbook_entries || []).length);
+    result.mount = () => { bindActiveQuests(id); bindUnlockRecipes(id); bindUnlockStickers(id); };
   } else if (tab === "raw") {
     result.html += '<p class="muted">Complete saved documents for diagnostics. Read only.</p>' +
-      section("Character profile", `<pre>${esc(JSON.stringify(p, null, 2))}</pre>`) +
-      section("Saved state", `<pre>${esc(JSON.stringify(s, null, 2))}</pre>`);
+      section("Character profile", `<details><summary>Profile document</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>`) +
+      section("Saved state", rawSection(s));
+    result.mount = () => bindRaw(s);
   } else throw new Error("Character page not found.");
   return result;
 }
 
-function records(document, label) {
-  return table([label, "Details"], Object.entries(document || {}).map(([id, value]) => [
-    `<code class="resource">${esc(id)}</code>`, typeof value === "object" ? tree(value) : esc(value)
-  ]));
+// One line per record: fields become columns, fields no record uses are left
+// out, and nested values stay one click away in their cell. format maps a
+// field to its renderer and puts that column first.
+function recordTable(id, name, label, entries, format = {}, facets = []) {
+  const blank = value => value == null || value === "" || value === "0000-00-00 00:00:00" ||
+    (typeof value === "object" && !Object.keys(value).length);
+  const keys = [...new Set([...Object.keys(format), ...entries.flatMap(([, value]) => Object.keys(value))])]
+    .filter(key => entries.some(([, value]) => !blank(value[key])));
+  const cell = (key, value) => blank(value) ? valueView("") : format[key] ? format[key](value) :
+    typeof value === "object" && !Array.isArray(value) ? `<details><summary>${Object.keys(value).length}</summary>${tree(value)}</details>` : valueView(value);
+  return filteredTable(id, `Filter ${name}`, [label, ...keys.map(human)], entries.map(([key, value]) =>
+    [`<code class="resource">${esc(key)}</code>`, ...keys.map(field => cell(field, value[field]))]), {facets});
 }
 
-function inventoryItemPage(result, route, data) {
+function rawLeaves(value, path, rows) {
+  if (value && typeof value === "object" && Object.keys(value).length) {
+    for (const [key, item] of Object.entries(value)) rawLeaves(item, path ? `${path}.${key}` : key, rows);
+  } else rows.push([path, JSON.stringify(value) ?? "null"]);
+  return rows;
+}
+
+function rawSection(saved) {
+  return `<div class="toolbar" role="search" aria-label="Search saved state">
+      <input id="raw-search" type="search" aria-label="Search saved state keys and values" placeholder="Search keys and values" maxlength="100" autocomplete="off" spellcheck="false">
+      <span class="spacer"></span><span id="raw-count" class="list-count"></span></div>
+    <div id="raw-matches"></div>
+    <div id="raw-keys">${Object.entries(saved).map(([key, value]) => `<details data-raw-key="${esc(key)}"><summary>${esc(key)} <span class="raw-size">${(JSON.stringify(value)?.length ?? 0).toLocaleString()} bytes</span></summary></details>`).join("")}</div>`;
+}
+
+// The saved state runs to hundreds of kilobytes, so a key's JSON is only built
+// when it is opened and a search shows matching leaves rather than the document.
+function bindRaw(saved) {
+  const search = $("#raw-search"), rows = rawLeaves(saved, "", []);
+  const text = rows.map(([path, value]) => `${path} ${value}`.toLowerCase());
+  for (const entry of document.querySelectorAll("[data-raw-key]")) entry.addEventListener("toggle", () => {
+    if (entry.open && !entry.querySelector("pre")) entry.insertAdjacentHTML("beforeend", `<pre>${esc(JSON.stringify(saved[entry.dataset.rawKey], null, 2))}</pre>`);
+  });
+  const apply = () => {
+    const terms = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    $("#raw-keys").hidden = terms.length > 0;
+    rememberParams({raw: search.value});
+    if (!terms.length) {
+      $("#raw-matches").replaceChildren();
+      $("#raw-count").textContent = `${Object.keys(saved).length} keys · ${rows.length.toLocaleString()} values`;
+      return;
+    }
+    const found = rows.filter((_, index) => terms.every(term => text[index].includes(term)));
+    $("#raw-matches").innerHTML = table(["Path", "Value"], found.slice(0, RAW_MATCH_LIMIT).map(([path, value]) =>
+      [`<code class="resource">${esc(path)}</code>`, `<code class="resource">${esc(value)}</code>`]), "Nothing in the saved state matches this search.");
+    $("#raw-count").textContent = found.length > RAW_MATCH_LIMIT ? `First ${RAW_MATCH_LIMIT} of ${found.length.toLocaleString()} matches` : `${found.length.toLocaleString()} matches`;
+    announce($("#raw-count").textContent);
+  };
+  search.value = routeInfo().params.raw || "";
+  search.addEventListener("input", apply);
+  search.addEventListener("keydown", event => {
+    if (event.key === "Escape" && search.value) { event.preventDefault(); search.value = ""; apply(); }
+  });
+  apply();
+}
+
+async function inventoryItemPage(result, route, data) {
   const inventory = data.state.inventory;
   const item = inventory.items.find(i => String(i.item_id) === route.parts[3]);
   if (!item) throw new Error("This item is no longer present in the saved inventory.");
@@ -485,16 +688,26 @@ function inventoryItemPage(result, route, data) {
   result.actions = link("Item template", `items/${encodeURIComponent(item.template_id)}`, {account_id: data.account?.account_id, character_id: data.profile.character_id}, "button secondary");
   result.html += '<div class="columns">' + section("Item properties", facts([
     ["Item ID", item.item_id], ["Template", `<code class="resource">${esc(item.template_id)}</code>`],
-    ["Rarity", esc(rarities[item.field_08] ?? item.field_08)], ["Item level", item.item_level], ["Stack size", item.amount],
+    ["Rarity", esc(rarities[item.rarity] ?? item.rarity)], ["Item level", item.item_level], ["Stack size", item.amount],
     ["Container", esc(where.name)], ["Slot", esc(where.slot)]
   ])) + section("Values", facts([
     ["Sockets", item.socket_count], ["Occupied sockets", (item.socketed_templates || []).filter(Boolean).length],
-    ["Sale value", esc(item.field_30)], ["Melt value", esc(item.field_34)],
+    ["Gold value (VC)", esc(item.stack_vc_value)], ["Glyph value", esc(item.glyph_value)],
     ["Created", esc((item.created_at || []).join(" / "))]
   ])) + '</div>';
-  result.html += section("Enchantments", table(["Enchantment", "Roll quality", "Tier", "Level", "Rarity"], (item.enchantments || []).map(e => [
-    `<code class="resource">${esc(e.template_id)}</code>`, `${(e.value * 100).toFixed(1)}%`, e.field_08, e.field_0c, esc(rarities[e.kind] ?? e.kind)
-  ]), "No enchantments on this item."));
+  // The editor reads the live item when the character is online, so a failure
+  // here (changing maps, say) leaves the rest of the page usable. Its module is
+  // imported here, not statically: a server started before the file existed
+  // refuses it, and a static import would blank the whole CMS.
+  let editor = null, editorError = "", editorModule = null;
+  try {
+    editorModule = await import("./admin_item_editor.js");
+    editor = await api(`/api/characters/${data.profile.character_id}/inventory/${item.item_id}/editor`);
+  } catch (error) { editorError = editorModule ? error.message : "restart the server to load the editor"; }
+  if (editor?.editable) result.html += editorModule.itemEditorSection(editor);
+  else result.html += section("Enchantments", table(["Enchantment", "Roll quality", "Tier", "Origin level", "Rarity"], (item.enchantments || []).map(e => [
+    `<code class="resource">${esc(e.template_id)}</code>`, `${(e.value * 100).toFixed(1)}%`, e.tier, e.origin_item_level, esc(rarities[e.kind] ?? e.kind)
+  ]), "No enchantments on this item.") + (editorError ? `<p class="error-text">Stats editor unavailable: ${esc(editorError)}</p>` : ""));
   result.html += section("Sockets", table(["Socket", "Content"], Array.from({length: item.socket_count}, (_, index) => [index + 1,
     item.socketed_templates[index] ? link(item.socketed_templates[index], `items/${encodeURIComponent(item.socketed_templates[index])}`, {}, "resource mono") : '<span class="muted">Empty</span>'
   ]), "This item has no sockets."));
@@ -504,6 +717,9 @@ function inventoryItemPage(result, route, data) {
     </fieldset>
     <p id="inventory-item-delete-error" class="error-text" role="alert"></p>
     <div class="form-actions"><button type="submit" class="danger">Delete item ${item.item_id}</button></div></form>`);
-  result.mount = () => bindInventoryItemDelete(data.profile.character_id, item);
+  result.mount = () => {
+    bindInventoryItemDelete(data.profile.character_id, item);
+    if (editor?.editable) editorModule.bindItemEditor(editor, data.profile.character_id);
+  };
   return result;
 }

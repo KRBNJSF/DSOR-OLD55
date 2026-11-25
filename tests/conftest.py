@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 # Load .env variables so test sessions match the active release configuration
@@ -9,4 +10,6 @@ if env_file.is_file():
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip())
+        # Strip a trailing inline comment the same way run.py does; .env keeps
+        # `DSO_PLAYER_LEVEL_CAP=55   # ...` on one line.
+        os.environ.setdefault(k.strip(), re.split(r"\s+#", v, maxsplit=1)[0].strip())

@@ -4050,11 +4050,37 @@ def _load_dynamic_monster_encounter(
             and not encounter_policy.is_boss_room):
         from dso_server.gameplay.monster_loot_settings import read_monster_loot_config
 
+        population_settings = read_monster_loot_config()["elite_population"]
+        # The CMS "Dungeon elites" tab edits data/dungeon_elites.json. When that
+        # file exists, its per-difficulty Leader/Champion/Guardian targets take
+        # the place of the legacy monster_loot elite curve; without it the
+        # current behaviour is unchanged.
+        try:
+            from dso_server.paths import DEFAULT_DUNGEON_ELITES_CONFIG_PATH
+            if DEFAULT_DUNGEON_ELITES_CONFIG_PATH.is_file():
+                from dso_server.gameplay import dungeon_elites as _dungeon_elites
+                targets = _dungeon_elites.elite_targets(
+                    str(map_id), scaling_difficulty
+                )
+                leaders = max(0, int(targets.get("leaders", 0)))
+                total = (
+                    leaders + max(0, int(targets.get("champions", 0)))
+                    + max(0, int(targets.get("guardians", 0)))
+                )
+                population_settings = {
+                    "base": total,
+                    "per_difficulty": 0,
+                    "leaders_base": leaders,
+                    "leaders_per_two_difficulties": 0,
+                }
+        except (OSError, ValueError, TypeError):
+            pass
+
         monsters = list(_ensure_dungeon_elites(
             static_database_path, tuple(monsters),
             fixed_monster_count=fixed_monster_count,
             scaling_difficulty=scaling_difficulty,
-            population_settings=read_monster_loot_config()["elite_population"],
+            population_settings=population_settings,
             scaling_dungeon=encounter_policy.area_type.casefold() == "closedpve" or scaling_difficulty > 0,
         ))
 

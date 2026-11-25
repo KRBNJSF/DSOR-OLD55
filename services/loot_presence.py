@@ -85,6 +85,12 @@ class LootPresenceService:
                 session.gameplay_socket_effects,
             )
             event_catalog = session.gameplay_event_catalog
+            # Membership is read here so the premium/deluxe Mystic Cube roll
+            # below uses the same snapshot as the rest of the kill loot.
+            membership_active = bool(session.gameplay_membership_active)
+            membership_type = int(
+                getattr(session, "gameplay_membership_type", 0) or 0
+            )
 
         # Event rolls share the generation RNG so one kill is deterministic
         # under tests and requires no static-database work on the hot path.
@@ -130,6 +136,20 @@ class LootPresenceService:
             # hosts have no event catalog; preserve the allocation hot path.
             event_drops = ()
             event_loot = ()
+
+        # Premium (1) and Deluxe (2) members have a CMS-configurable chance
+        # (default 3%) for an extra Mystic Cube whose tier tracks the map
+        # difficulty: mystic_cube_diff_00 on a normal map and _10 at the highest
+        # tier. The chance comes from data/mystic_cube.json so the CMS can tune
+        # it per difficulty without a restart.
+        if membership_active and membership_type in (1, 2):
+            from dso_server.gameplay.mystic_cube_config import cube_drop_chance
+            if generator.random() < cube_drop_chance(map_difficulty):
+                cube_index = min(max(int(map_difficulty), 0), 10)
+                event_loot = (
+                    *event_loot,
+                    (f"mystic_cube_diff_{cube_index:02d}", 1),
+                )
 
         # Database/cache work is pure and can take milliseconds. Generate with
         # provisional IDs, then reserve one exact map-global range in a tiny

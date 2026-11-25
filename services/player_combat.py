@@ -284,6 +284,8 @@ class PlayerCombatService(PlayerCastTimingService):
             s, "skills", "regularskills"
         ):
             return
+        # Using a skill consumes the post-respawn invulnerability shield.
+        CharacterService._cancel_respawn_protection(s)
         now = time.perf_counter()
         phase = latency_stats.PhaseTimer("bullet-skill")
         timers = []
@@ -772,6 +774,8 @@ class PlayerCombatService(PlayerCastTimingService):
             s, client_skill.skill_index
         ):
             return
+        # Using a skill consumes the post-respawn invulnerability shield.
+        CharacterService._cancel_respawn_protection(s)
         now = time.perf_counter()
         timers = []
         old_timers = []

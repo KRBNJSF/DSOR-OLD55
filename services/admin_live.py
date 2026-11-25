@@ -138,20 +138,41 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
                                       GameCurrencyChanged(wire_id, after.game_currencies[wire_id]), actor_id))
     if any(entry['kind'] == 'currency' and entry['resource'] not in GAME_CURRENCY_BY_NAME for entry in entries):
         commands.append(ServerCommand(CURRENCY_CHANGED_COMMAND, replace(after.currency, notify=True), actor_id))
+    created_rarity_by_template = (
+        {item.template_id: int(item.field_08) for item in delta.items}
+        if mutations
+        else {}
+    )
     notices = []
     for index, entry in enumerate(entries):
         resource = entry['resource']
         template = (resource if entry['kind'] == 'item' else
                     GAME_CURRENCY_BY_NAME[resource].wire_id if resource in GAME_CURRENCY_BY_NAME else _CURRENCY_TEMPLATES[resource])
-        rarity = EQUIPMENT_RARITIES[(entry.get('options') or {}).get('rarity', 0)] if entry['kind'] == 'item' else 'Common'
+        if entry['kind'] == 'item':
+            raw_rarity = (entry.get('options') or {}).get('rarity')
+            rarity_idx = int(raw_rarity) if raw_rarity is not None else created_rarity_by_template.get(resource, 0)
+            if is_release225():
+                rarity_idx = min(max(0, rarity_idx), 5)
+            rarity = EQUIPMENT_RARITIES[rarity_idx]
+        else:
+            rarity = 'Common'
         guid = booking_notification_guid(booking['id'], index)
         payload = ocp_booking_notification_payload(OCPBookingReward('cms', template, entry['amount'], rarity), guid)
         payload['ingameTransactionId'] = ((booking['id'] + index) & 0x7FFFFFFF) or 1
         payload['cmsBookingId'] = booking['id']
         payload['cmsGrantIndex'] = index
         notices.append(make_notification_entry(OCP_BOOKING_NOTIFICATION_KIND, guid, OCP_BOOKING_NOTIFICATION_VALUES, payload))
-    commands.append(ServerCommand(NOTIFICATION_COMMAND, Notification(1, tuple(notices)), 0))
-    return encode_server_command_batch(tuple(commands), include_terminator=True)
+    # The notification is shown immediately, but the inventory/currency delta
+    # is withheld until the player confirms it (Accept). Server state is still
+    # committed at delivery; only client materialization waits for the ack.
+    grant_packet, grant_bits = encode_server_command_batch(
+        tuple(commands), include_terminator=True
+    )
+    notice_packet, notice_bits = encode_server_command_batch(
+        (ServerCommand(NOTIFICATION_COMMAND, Notification(1, tuple(notices)), 0),),
+        include_terminator=True,
+    )
+    return grant_packet, grant_bits, notice_packet, notice_bits
 
 
 class LiveAdministration:
@@ -412,7 +433,9 @@ class LiveAdministration:
                     details = {}
                     after = service.delivery._apply(before, booking, details=details)
                     actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid))
-                    packet, bits = booking_packet(after, booking, details.get("mutation"), details=details, actor_id=actor_id, before=before)
+                    grant_packet, grant_bits, notice_packet, notice_bits = booking_packet(
+                        after, booking, details.get("mutation"), details=details,
+                        actor_id=actor_id, before=before)
                     def commit():
                         if not server.is_session_current(s):
                             raise ValueError("character session changed; booking remains queued")
@@ -432,11 +455,18 @@ class LiveAdministration:
                             elif booking["kind"] == "currency":
                                 s.gameplay_currency_state = after.currency
                             s.gameplay_admin_booking_ids = after.admin_booking_ids
+                            # Hold the client-side grant until the player
+                            # confirms the Bigpoint notification.
+                            s.gameplay_pending_booking_grants[int(booking_id)] = (
+                                grant_packet, grant_bits,
+                            )
                         # Publication uses the normal save path. Its receipt is
                         # captured with the balances, preventing stale autosaves.
                         PlayerPersistenceService._persist_gameplay_session(server, s, reason="CMS booking")
-                        s.send_reliable_ordered_split(packet, total_bit_length=bits, track=True,
-                                                     label_prefix="admin-booking")
+                        if notice_bits:
+                            s.send_reliable_ordered_split(
+                                notice_packet, total_bit_length=notice_bits,
+                                track=True, label_prefix="admin-booking-notice")
                         return True
                     if call_admin_command(server.admin_commands, commit, session=s):
                         service.store.flush()

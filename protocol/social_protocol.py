@@ -7,7 +7,7 @@ replayed.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
@@ -1366,6 +1366,12 @@ class RemotePlayer:
     permanent_statuses: tuple[str, ...] = ()
     animation_set: str = ""
     additional_sequences: tuple[str, ...] = ()
+    # GamePlayer::armamentState written straight from the wire: 5 = two-handed,
+    # 4 = paired one-hand loadout, 3 = right hand only, 0 = unarmed. 0x1401eb1a4
+    # reads RemotePlayerInfo +0xf0 into GamePlayer +0x3c0 without deriving it,
+    # and 0x1401e9aa1 does the same for NewRemotePlayer +0x130, so the value has
+    # to describe the remote player's own equipment.
+    armament_state: int = 4
     fighting_power: int = 0
     title_type: int = 0
     achievement_title: str = ""
@@ -1471,14 +1477,25 @@ def encode_new_remote_player(value: RemotePlayer) -> tuple[bytes, int]:
     writer.write_uint32_le(len(value.permanent_statuses))
     for status_id in value.permanent_statuses:
         writer.write_string(status_id)
-    writer.write_uint64_le(value.character_id)
-    writer.write_uint64_le(value.account_id)
-    writer.write_uint32_le(value.level)
-    writer.write_uint32_le(value.level)
+    if is_release225():
+        # R225 NewRemotePlayerCommand::Decode (0x140857ed8) reads four uint32
+        # attribute/health values at +0x120..+0x12c instead of R261's
+        # uint64 character_id + uint64 account_id + two uint32 levels.
+        writer.write_uint32_le(max(1, int(value.level)))
+        writer.write_uint32_le(0)  # attribute type 2
+        writer.write_uint32_le(max(1, int(value.level)))
+        writer.write_uint32_le(max(1, int(value.level)))  # attribute type 5
+    else:
+        writer.write_uint64_le(value.character_id)
+        writer.write_uint64_le(value.account_id)
+        writer.write_uint32_le(value.level)
+        writer.write_uint32_le(value.level)
     # The client decodes this as a validated int8 enum with accepted values
-    # -1..4. Value 5 makes NewRemotePlayerCommand::Decode fail, so use the
-    # valid remote-player kind used by this client build.
-    writer.write_uint8(4)
+    # -1..4 (or -1..5 in R225). Value 5 makes R261 Decode fail, so R261 keeps
+    # the paired loadout value while R225 receives the real armament state.
+    writer.write_uint8(
+        max(0, min(5, int(value.armament_state))) if is_release225() else 4
+    )
     # A remote player must have a distinct, non-owned ActorPlacement.
     # Reusing the local player's 0x10002 faction and setting owned=True makes
     # the client treat movement as locally controlled player state.
@@ -1490,7 +1507,7 @@ def encode_new_remote_player(value: RemotePlayer) -> tuple[bytes, int]:
     writer.write_bool(False)
     writer.write_bool(False)
     writer.write_uint32_le(0)
-    # +0x150 is copied into GamePlayer::level before SetupPlayerAttributes.
+    # +0x150 (R225 +0x148) is copied into GamePlayer::level before SetupPlayerAttributes.
     # Zero makes setup fail even when the visible level field is non-zero.
     writer.write_uint32_le(max(1, value.level))
     writer.write_uint32_le(value.team & 0xFFFFFFFF)
@@ -1498,10 +1515,11 @@ def encode_new_remote_player(value: RemotePlayer) -> tuple[bytes, int]:
     title_type, achievement_title, pvp_rank_title = _remote_title_fields(value)
     writer.write_uint8(title_type)
     writer.write_string(achievement_title)
-    writer.write_string(pvp_rank_title)
-    # The client's final identity string sets the remote player's emblem
-    # icon (Messaging::SetEmblemIcon::SetEmblemId).
-    writer.write_string(str(value.emblem_id or ""))
+    if not is_release225():
+        writer.write_string(pvp_rank_title)
+        # The client's final identity string sets the remote player's emblem
+        # icon (Messaging::SetEmblemIcon::SetEmblemId).
+        writer.write_string(str(value.emblem_id or ""))
     writer.write_uint32_le(value.actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()
@@ -1511,8 +1529,8 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
     """Encode the valid minimal RemotePlayerInfo generated branch.
 
     The two collection fields are present as typed arrays. The remaining
-    fields follow this client's generated serializer, including three
-    trailing strings and the observer actor context.
+    fields follow this client's generated serializer, including the trailing
+    title/emblem strings and the observer actor context.
     """
 
     writer = BitWriter()
@@ -1527,8 +1545,13 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
         writer.write_string(sequence)
     writer.write_uint32_le(0)  # attribute type 2
     writer.write_uint32_le(max(1, value.level))  # attribute type 5
-    # Match NewRemotePlayer's validated player-kind enum (-1..4).
-    writer.write_uint8(4)
+    # RemotePlayerInfo +0xf0 is another -1..5 validated enum, and the client
+    # handler 0x1401eb1a4 copies it into GamePlayer +0x3c0 verbatim. GetAnimSet
+    # then picks the one-hand, paired or two-hand pose from it, so a fixed 4
+    # showed every remote two-handed weapon held in one hand.
+    writer.write_uint8(
+        max(0, min(5, int(value.armament_state))) if is_release225() else 4
+    )
     writer.write_uint32_le(value.faction_id)
     writer.write_uint32_le(value.actor_id)
     writer.write_uint8(0)
@@ -1539,9 +1562,10 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
     title_type, achievement_title, pvp_rank_title = _remote_title_fields(value)
     writer.write_uint8(title_type)
     writer.write_string(achievement_title)
-    writer.write_string(pvp_rank_title)
-    # The client dispatches this string to SetEmblemIcon::SetEmblemId.
-    writer.write_string(str(value.emblem_id or ""))
+    if not is_release225():
+        writer.write_string(pvp_rank_title)
+        # The client dispatches this string to SetEmblemIcon::SetEmblemId.
+        writer.write_string(str(value.emblem_id or ""))
     writer.write_uint32_le(value.actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()

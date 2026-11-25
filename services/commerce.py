@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 import sqlite3
+
+from dso_server.protocol.reward_protocol import (
+    REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
+    decode_redeem_voucher_request, encode_redeem_voucher_response,
+)
+from dso_server.protocol.currency_protocol import (
+    CURRENCY_CONVERSION_COMMAND, decode_currency_conversion,
+)
 
 from dso_server.runtime.context import *
 from dso_server.protocol.commerce_protocol import PurchasePrice
 from dso_server.runtime.admin_commands import track_inventory_reward
 from dso_server.runtime.transport import Session
 from dso_server.services.events import EVENT_NOTIFICATION_KIND
-from dso_server.protocol.shop_protocol import OFFER_COMMAND
+from dso_server.protocol.shop_protocol import (
+    OFFER_COMMAND,
+    REQUEST_OFFER_COMMAND,
+)
 from dso_server.protocol.gameplay_protocol import (
     OCP_OFFER_REQUEST_COMMAND,
     LOCK_QUICKBAR_COMMAND,
@@ -35,6 +47,34 @@ def _transaction_touches_npc_gates(template_ids) -> bool:
         str(template_id).casefold().startswith("key_")
         for template_id in template_ids
     )
+
+
+def _andermant_glyph_conversion_factor(static_database_path) -> float:
+    """Glyphs of Power bought per Andermant (``_Globals`` GC rate)."""
+
+    from dso_server.persistence.readonly_db import connect
+
+    with connect(static_database_path) as database:
+        row = database.execute(
+            'SELECT AndermantGCConversionFactor FROM _Globals LIMIT 1'
+        ).fetchone()
+    if row is None:
+        raise ValueError('static database has no _Globals row')
+    factor = float(row[0])
+    if not factor > 0:
+        raise ValueError('invalid Andermant to glyph conversion factor')
+    return factor
+
+
+def _andermant_cost_for_glyphs(glyphs: int, factor: float) -> int:
+    """Andermant needed for ``glyphs`` when one Andermant buys ``factor``."""
+
+    cost = int(glyphs / factor)
+    while cost * factor < glyphs:
+        cost += 1
+    while cost > 1 and (cost - 1) * factor >= glyphs:
+        cost -= 1
+    return max(1, cost)
 
 
 class CommerceService:
@@ -197,9 +237,11 @@ class CommerceService:
 
     def _handle_request_offer(self, s: Session, payload: bytes) -> None:
         request = decode_request_offer(payload)
-        CharacterService._accept_gameplay_state_command(s, 0x0059)
+        CharacterService._accept_gameplay_state_command(
+            s, REQUEST_OFFER_COMMAND
+        )
         with s.flow_lock:
-            s.gameplay_client_command_state[0x0059] = request
+            s.gameplay_client_command_state[REQUEST_OFFER_COMMAND] = request
 
         # Resolve against the same map-local event set and actor aliases as
         # NPCRequest; global event flags alone can disagree with the NPC the
@@ -727,6 +769,121 @@ class CommerceService:
             f'{reward.amount}x {reward.item_id}'
         )
 
+    @staticmethod
+    def _send_redeem_voucher_response(
+            s: Session, response: RedeemVoucherResponse) -> None:
+        packet, packet_bits = encode_redeem_voucher_response(response)
+        s.send_reliable_ordered_split(
+            packet,
+            total_bit_length=packet_bits,
+            track=True,
+            label_prefix='redeem-voucher-response',
+        )
+
+    def _handle_redeem_voucher(self, s: Session, payload: bytes) -> None:
+        """Redeem a code from the shop's voucher tab.
+
+        The client keeps its Redeem button disabled until it hears back, so
+        every path answers. Redemption leaves this handler because delivery
+        commits through the CMS queue, which waits for the gameplay gate held
+        here.
+        """
+        CharacterService._accept_gameplay_state_command(
+            s, REDEEM_VOUCHER_COMMAND
+        )
+        bonus_codes = getattr(self, 'admin_bonus_codes', None)
+        character = s.gameplay_character
+        reply = partial(CommerceService._send_redeem_voucher_response, s)
+        try:
+            code = decode_redeem_voucher_request(payload)
+        except ValueError as exc:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected malformed '
+                f'RedeemVoucherCommand: {exc}'
+            )
+            code = None
+        if (code is None or bonus_codes is None or character is None
+                or not bonus_codes.submit(character.character_id, code, reply)):
+            reply(RedeemVoucherResponse('', VOUCHER_FAILED))
+
+    def _handle_currency_conversion(
+            self, s: Session, payload: bytes) -> None:
+        """Buy Glyphs of Power with Andermant (command ``0x0056``).
+
+        The client sends the number of glyphs it wants; the Andermant cost is
+        derived from ``_Globals.AndermantGCConversionFactor`` (glyphs per
+        Andermant). Nothing changes unless the wallet can pay.
+        """
+
+        try:
+            request = decode_currency_conversion(payload)
+        except ValueError as exc:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: {exc}'
+            )
+            return
+        glyphs = int(request.amount)
+        if glyphs <= 0:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
+                f'non-positive glyph amount {glyphs}'
+            )
+            return
+        try:
+            factor = _andermant_glyph_conversion_factor(
+                self.static_database_path
+            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: {exc}'
+            )
+            return
+        cost = _andermant_cost_for_glyphs(glyphs, factor)
+        with s.flow_lock:
+            currency = copy.deepcopy(s.gameplay_currency_state)
+            character = s.gameplay_character
+            actor_id = CharacterService._commerce_actor_id(s)
+        if currency is None or character is None:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion '
+                'before player initialization'
+            )
+            return
+        andermant = int(currency.andermant)
+        if cost > andermant:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
+                f'{glyphs} glyphs cost {cost} Andermant; balance is '
+                f'{andermant}'
+            )
+            return
+        updated = replace(
+            currency,
+            currency_type=andermant - cost,
+            delta=int(currency.glyph_of_power) + glyphs,
+            notify=True,
+        )
+        packet, packet_bits = encode_server_command_batch((
+            ServerCommand(CURRENCY_CHANGED_COMMAND, updated, actor_id),
+        ), include_terminator=True)
+        with s.flow_lock:
+            s.gameplay_currency_state = updated
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label='currency-conversion'
+        )
+        CharacterService._accept_gameplay_state_command(
+            s, CURRENCY_CONVERSION_COMMAND
+        )
+        CharacterService._persist_gameplay_session(
+            self, s, reason='currency conversion', flush=True
+        )
+        print(
+            f'[{GAMEPLAY_SERVICE_NAME}] converted {cost} Andermant into '
+            f'{glyphs} glyphs of power (rate {factor:g}); '
+            f'{andermant - cost} Andermant, '
+            f'{int(currency.glyph_of_power) + glyphs} glyphs remain'
+        )
+
     def _handle_notification_action(
             self, s: Session, payload: bytes) -> None:
         action = decode_notification_action(payload)
@@ -747,6 +904,20 @@ class CommerceService:
                     delivered = booking_id in s.gameplay_admin_booking_ids
                 if not delivered:
                     raise ValueError("unknown CMS booking notification")
+                # The grant was applied server-side at delivery but withheld
+                # from the client until this confirmation. Materialize it now.
+                with s.flow_lock:
+                    pending_grant = s.gameplay_pending_booking_grants.pop(
+                        int(booking_id), None
+                    )
+                if pending_grant is not None:
+                    grant_packet, grant_bits = pending_grant
+                    s.send_reliable_ordered_split(
+                        grant_packet,
+                        total_bit_length=grant_bits,
+                        track=True,
+                        label_prefix="admin-booking-grant",
+                    )
                 CharacterService._accept_gameplay_state_command(s, CLIENT_NOTIFICATION_COMMAND)
                 return
             completed_key = ocp_booking_completed_key(
@@ -1148,6 +1319,13 @@ class CommerceService:
                         next_item_id=next_item_id,
                         item_level=max(1, int(character.level)),
                     )
+                    if is_release225():
+                        # R225: a delta carrying the full equipment map makes
+                        # the client rebuild equipment and skip the newly
+                        # added bag item until the next map sync. Storage-only
+                        # deltas register the purchase immediately.
+                        mutation.delta.equipment_slots = {}
+                        mutation.final.equipment_slots = {}
                     commands = [
                         ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
                         ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
@@ -1221,6 +1399,10 @@ class CommerceService:
                             next_item_id=next_item_id,
                             item_level=max(1, int(character.level)),
                         )
+                        if is_release225():
+                            # Storage-only delta: see the lockpick path.
+                            mutation.delta.equipment_slots = {}
+                            mutation.final.equipment_slots = {}
                         commands = [
                             ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
                             ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
@@ -1497,6 +1679,13 @@ class CommerceService:
             final_inventory.changed_item_ids = []
             final_inventory.field_158 = {}
             final_inventory.field_1e0 = False
+            if is_release225():
+                # Storage-only delta: replaying the equipment map makes the
+                # legacy client rebuild equipment and ignore the new bag items
+                # until the next map sync (pet/etc. appeared only after a map
+                # change).
+                delta_inventory.equipment_slots = {}
+                final_inventory.equipment_slots = {}
 
             commands = []
             if total_price.rc:

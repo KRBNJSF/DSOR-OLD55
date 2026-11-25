@@ -430,6 +430,36 @@ class PVPCombatService:
             for definition in definitions
         )
         combat = s.gameplay_combat_state
+        if pvp:
+            tuned = []
+            for definition in definitions:
+                duration = int(definition.duration_ticks)
+                groups = (combat._status_groups_for_effect(int(definition.effect_id))
+                          if combat is not None else frozenset())
+                is_cc = bool(groups & {"stun", "freeze", "crowdcontrol"})
+                if not is_cc and combat is not None:
+                    disabled = combat.status_effect_disabled_features(
+                        int(definition.effect_id)
+                    )
+                    is_cc = "regularskills" in disabled or "movement" in disabled
+                if is_cc and duration > 50:
+                    duration = 50  # cap PvP control effects at two seconds
+                values = definition.values
+                if values and (definition.resource_id == "skill_frostnova_debuff_resist_ice"
+                               or any(value < -0.10 for value in values)):
+                    is_shred = definition.resource_id == "skill_frostnova_debuff_resist_ice"
+                    if not is_shred and combat is not None:
+                        is_shred = any(
+                            kind.casefold() in {"resistance", "armor"}
+                            for kind, _ in combat._status_modifier_program(
+                                int(definition.effect_id)
+                            )
+                        )
+                    if is_shred:
+                        values = tuple(max(-0.10, value) if value < -0.10 else value
+                                       for value in values)
+                tuned.append(replace(definition, duration_ticks=duration, values=values))
+            definitions = tuple(tuned)
         blocked = CharacterService._player_status_immunity_groups(s)
         evaluation = getattr(
             s, "gameplay_socket_effect_evaluation", None

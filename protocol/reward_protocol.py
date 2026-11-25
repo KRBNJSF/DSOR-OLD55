@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from dso_server.protocol.character_selection import BitReader
+from dso_server.protocol.character_selection import BitReader, BitWriter
 from dso_server.protocol.commerce_protocol import (
     PurchaseItemDefinition,
     load_purchase_item_definition,
@@ -27,13 +27,34 @@ SHUFFLE_TIER_SPENDER_DEALS_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() e
 NOTIFICATION_COMMAND = command_id("Commands::NotificationCommand", 0x0088)
 ACTIVITY_SIGNIN_PROTOCOL_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() else 0x0149
 OCP_BOOKING_COMMAND = command_id("Commands::OCPBookingCommand", 0x010F)
-# R225's notification enum follows the zero-based _Template_Notifications
-# order: groupinvite=1 and bookingconfirmation=13. Reusing kind 1 made a
-# pending OCP booking render as a group invitation on every login.
-OCP_BOOKING_NOTIFICATION_KIND = 13 if is_release225() else 16
+# dro_client64.exe NotificationType::FromString (0x140912030) maps:
+# 13=maprework, 14=bookingconfirmation, 15=negativebooking, 16=ingamebookingconfirmation.
+# IngameBookingConfirmation (16) renders bookingReceivedIngame + itemsAdded.
+OCP_BOOKING_NOTIFICATION_KIND = 16
 OCP_BOOKING_NOTIFICATION_VALUES = (0, 0x06A7EB00, 0x06A7EB00)
 OCP_PENDING_PREFIX = 'ocp-pending:'
 OCP_COMPLETED_PREFIX = 'ocp-completed:'
+REDEEM_VOUCHER_COMMAND = command_id("Commands::RedeemVoucherCommand", 0x0110)
+REDEEM_VOUCHER_RESPONSE_COMMAND = command_id("Commands::RedeemVoucherResponseCommand", 0x0111)
+# ShopWidget clears the code box on 0 and shows its own localized general error
+# on -1/500. Every other status only shows the message, so these are the
+# server's own voucher status codes.
+VOUCHER_REDEEMED = 0
+VOUCHER_FAILED = -1
+VOUCHER_INVALID = 1
+VOUCHER_ALREADY_USED = 2
+VOUCHER_NOT_ELIGIBLE = 3
+VOUCHER_TOO_MANY_ATTEMPTS = 4
+
+
+@dataclass(frozen=True)
+class RedeemVoucherResponse:
+    """Answer to a voucher code; the client shows ``message`` verbatim."""
+
+    message: str
+    status: int
+    action: str = ''
+    url: str = ''
 
 
 @dataclass(frozen=True)
@@ -147,6 +168,48 @@ def decode_ocp_booking_request(payload: bytes) -> OCPBookingRequest:
     if not request.offer_id or not request.payment_method:
         raise ValueError('OCP booking offer and payment method are required')
     return request
+
+
+def decode_redeem_voucher_request(payload: bytes) -> str:
+    reader = _client_reader(payload, REDEEM_VOUCHER_COMMAND)
+    code = reader.read_string()
+    _finish_padding(reader, 'RedeemVoucher')
+    return code
+
+
+def encode_redeem_voucher_response(
+    value: RedeemVoucherResponse, *, actor_id: int = 0
+) -> tuple[bytes, int]:
+    """Serialize a standalone RedeemVoucherResponseCommand."""
+
+    writer = BitWriter()
+    writer.write_uint8(0x84)
+    writer.write_bytes(REDEEM_VOUCHER_RESPONSE_COMMAND.to_bytes(2, 'little'))
+    writer.write_string(value.message)
+    writer.write_uint32_le(value.status & 0xFFFFFFFF)
+    writer.write_string(value.action)
+    writer.write_string(value.url)
+    writer.write_uint32_le(actor_id)
+    return writer.finish()
+
+
+def decode_redeem_voucher_response(
+    payload: bytes, bit_length: int
+) -> RedeemVoucherResponse:
+    reader = BitReader(payload, bit_length)
+    if reader.read_uint8() != 0x84:
+        raise ValueError('RedeemVoucherResponse is not a server application message')
+    if int.from_bytes(reader.read_bytes(2), 'little') != REDEEM_VOUCHER_RESPONSE_COMMAND:
+        raise ValueError('RedeemVoucherResponse has the wrong command ID')
+    message = reader.read_string()
+    status = int.from_bytes(reader.read_bytes(4), 'little', signed=True)
+    response = RedeemVoucherResponse(
+        message, status, reader.read_string(), reader.read_string()
+    )
+    reader.read_uint32_le()
+    if reader.remaining:
+        raise ValueError('RedeemVoucherResponse has unaccounted trailing bits')
+    return response
 
 
 def resolve_ocp_booking_reward(
@@ -449,7 +512,7 @@ def daily_login_offers(database_path: str | Path, class_name: str):
     from dso_server.protocol.player_init_protocol import (
         OfferDetails, OfferGroup, OfferGroupEntry, SpecialOffer,
     )
-    from dso_server.protocol.shop_protocol import OFFER_CATEGORY_IDS, OFFER_RARITY_IDS
+    from dso_server.protocol.shop_protocol import offer_category_id, OFFER_RARITY_IDS
 
     with closing(sqlite3.connect(resident_content.resolved(database_path).as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -473,7 +536,7 @@ def daily_login_offers(database_path: str | Path, class_name: str):
                     field_50=str(offer['Item']), field_74=int(offer['Amount']),
                     field_78=int(offer['Difficulty']),
                     field_94=OFFER_RARITY_IDS[str(offer['Rarity'])],
-                    field_98=OFFER_CATEGORY_IDS[str(offer['OfferCategory'])],
+                    field_98=offer_category_id(str(offer['OfferCategory'])),
                     values_168=(), values_190=(),
                     field_c0=str(offer['IconBrush'] or ''),
                     field_c8=str(offer['IconConfiguration'] or '') if 'IconConfiguration' in offer.keys() else '',

@@ -17,7 +17,7 @@ run this from the directory containing `dso_server`, using the same account
 database override as the game server if applicable:
 
 ```powershell
-py -3.12-64 -m dso_server.services.admin --grant-admin YourUsername
+py -3.12-64 manage_admin.py --grant-admin YourUsername
 ```
 
 Use `--revoke-admin YourUsername` to deny access, including inherited access.
@@ -165,6 +165,17 @@ Live verification after restarting is recorded in
 `!map a0201_basicarena` at 02:44:26 completed player initialization at 02:44:30.
 Both traversed the login and gameplay reconnects successfully, with no repeated
 `prop-info-response` delivery failure.
+
+## Quest administration
+
+The character **Main quests** page can complete all eligible World story quests,
+complete only campaign Acts 0–8 plus the Land of Immortals storyline, or remove
+completed main-quest records so they can be replayed. Quest actions require an
+audit reason and do not grant or reverse quest rewards. Completion saves
+quest-gated map access and refreshes live quest gates. Undo leaves saved map
+access and rewards intact. The Parallel Worlds introduction is included in the
+all-main action, not the Act-only action. CE 2026 story quests are excluded;
+Act-only completion also skips event quests.
 
 ## Active game events
 

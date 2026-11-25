@@ -699,11 +699,13 @@ class TalentService:
 
     def _handle_deselect_talent(
             self, s: Session, payload: bytes) -> None:
-        """Take one rank off an Honor focus talent or switch a trait off.
+        """Take one rank off a selected talent or switch a trait off.
 
-        The client sends DeselectTalent for a focus talent's right-click and
-        for a click on an active trait. The freed points return to the Honor
-        pool by themselves: points are always recounted from the selections.
+        The client sends DeselectTalent for a talent's right-click and for a
+        click on an active trait. Any selected talent can be removed, not only
+        Honor ones: Skill talents (category 0) use their own presets and the
+        branch-3 selection packet. The freed points return to the pool by
+        themselves: points are always recounted from the selections.
         """
 
         categories = None
@@ -713,16 +715,12 @@ class TalentService:
             if database is None:
                 raise ValueError("talent database is unavailable")
             definition = database.definition(request.talent_id)
-            if definition.selection_kind not in (
-                "_Template_FocusTalent", "_Template_Trait"
-            ):
-                raise ValueError(
-                    f"{request.talent_id!r} is not an Honor focus talent "
-                    "or trait"
-                )
             category_id = int(definition.category_id)
             with s.flow_lock:
                 categories = copy.deepcopy(s.gameplay_talent_categories)
+                skill_presets = copy.deepcopy(
+                    s.gameplay_skill_talent_presets
+                )
                 category_presets = copy.deepcopy(
                     s.gameplay_category_talent_presets
                 )
@@ -740,7 +738,11 @@ class TalentService:
                 raise ValueError("player talent snapshot is incomplete")
             talent_category = categories[category_id]
             active_preselection = int(talent_category.preselection)
-            layouts = category_presets.setdefault(category_id, {})
+            layouts = (
+                skill_presets
+                if category_id == 0
+                else category_presets.setdefault(category_id, {})
+            )
             combined = list(layouts.setdefault(
                 active_preselection, talent_category.selected_skills
             ))
@@ -822,7 +824,15 @@ class TalentService:
                 ))
             commands.append(ServerCommand(
                 TALENT_SELECTION_INFO_COMMAND,
-                TalentSelectionInfo(0, updated_categories),
+                (
+                    TalentSelectionInfo(
+                        3,
+                        preselection=active_preselection,
+                        selections=tuple(combined),
+                    )
+                    if category_id == 0
+                    else TalentSelectionInfo(0, updated_categories)
+                ),
                 0,
             ))
             response, response_bits = encode_server_command_batch(
@@ -849,8 +859,11 @@ class TalentService:
         with s.flow_lock:
             s.gameplay_talent_categories = updated_categories
             layouts[active_preselection] = tuple(combined)
-            category_presets[category_id] = layouts
-            s.gameplay_category_talent_presets = category_presets
+            if category_id == 0:
+                s.gameplay_skill_talent_presets = layouts
+            else:
+                category_presets[category_id] = layouts
+                s.gameplay_category_talent_presets = category_presets
             for effect in previous_effects:
                 s.gameplay_persistent_status_effects.pop(
                     effect.field_04, None

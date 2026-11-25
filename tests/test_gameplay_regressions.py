@@ -42,6 +42,34 @@ def test_daily_reward_previews_match_retail_packet():
     assert encode_server_command_batch(commands) == (packet, capture['bit_length'])
 
 
+def test_rel225_daily_preview_special_offer_round_trips(monkeypatch):
+    """R225's OfferDetails omits the later-build field_c8 icon string."""
+    from dso_server.protocol import command_ids
+    from dso_server.protocol.player_init_protocol import ServerCommand
+
+    table = Path(__file__).resolve().parents[1] / 'docs' / 'command_ids_rel225_13.json'
+    monkeypatch.setenv('DSO_COMMAND_IDS', str(table))
+    assert command_ids.is_release225()
+
+    offer = daily_login_offers(DB, 'mage')
+    command = ServerCommand(SPECIAL_OFFER_COMMAND, offer, 0)
+    packet, bits = encode_server_command_batch((command,), include_terminator=True)
+
+    decoded = decode_server_command_batch(packet, bits)
+    assert len(decoded) == 1
+    got = decoded[0].value
+    assert [group.resource_id for group in got.groups_40] == [
+        group.resource_id for group in offer.groups_40
+    ]
+    assert [group.resource_id for group in got.groups_60] == [
+        group.resource_id for group in offer.groups_60
+    ]
+    assert got.groups_80 == () and got.groups_a0 == ()
+    # The decoder must consume exactly the bytes we wrote so the whole
+    # initialization batch stays aligned.
+    assert encode_server_command_batch(decoded, include_terminator=True) == (packet, bits)
+
+
 def test_real_initialization_sends_previews_before_notification_and_read_skill_book():
     case = unittest.TestCase()
     try:

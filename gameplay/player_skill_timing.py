@@ -133,7 +133,14 @@ def reserve_player_skill_timing(session, geometry, speed=1.0, *, now=None):
         ))
         # Authored escape/charge skills can interrupt recovery. Their own
         # cooldown still gates the interrupt, and their recovery starts now.
-        ready = (now if force else max(now, previous_ready)) + frames / TICKS_PER_SECOND
+        # A packet that arrives just after the prior deadline should not push
+        # the next cast's recovery farther back than the client's cadence.
+        # Keep accumulated recovery for a genuinely early cast, while allowing
+        # normal network jitter (bounded by CAST_GRACE_SECONDS) to catch up.
+        base_ready = (
+            now if force else min(now + CAST_GRACE_SECONDS, max(now, previous_ready))
+        )
+        ready = base_ready + frames / TICKS_PER_SECOND
         cooldown = max(now, previous_cooldown) + max(
             0.0, _finite(geometry.cooldown_seconds)
         )

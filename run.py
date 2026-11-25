@@ -2,6 +2,7 @@
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import re
 import runpy
 import sys
 
@@ -28,7 +29,8 @@ def load_env():
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip())
+            value = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+            os.environ.setdefault(k.strip(), value)
 
 
 def log_protocol_identity():

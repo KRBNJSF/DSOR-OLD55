@@ -560,18 +560,21 @@ class PlayerRespawnService:
             CharacterService._send_player_skill_status_effects(
                 s, effects, server_tick=tick, label="player-revive-effects"
             )
-            if pvp_open_world:
-                protection_effect_id = int(effects[1].effect_id)
-                with s.flow_lock:
-                    protection_ids = tuple(
-                        int(instance_id)
-                        for instance_id, (entry, _expiry)
-                        in s.gameplay_runtime_status_effects.items()
-                        if int(entry.effect_id) == protection_effect_id
-                    )
-                    s.gameplay_respawn_protection_instance_id = (
-                        max(protection_ids) if protection_ids else None
-                    )
+            # Remember the temporary revive protection for every respawn (not
+            # just open-world PvP) so it can be dropped when the player next
+            # uses a skill. effects[1] is the Invulnerable/InvulnerablePremium
+            # Respawn shield paired with the revive animation.
+            protection_effect_id = int(effects[1].effect_id)
+            with s.flow_lock:
+                protection_ids = tuple(
+                    int(instance_id)
+                    for instance_id, (entry, _expiry)
+                    in s.gameplay_runtime_status_effects.items()
+                    if int(entry.effect_id) == protection_effect_id
+                )
+                s.gameplay_respawn_protection_instance_id = (
+                    max(protection_ids) if protection_ids else None
+                )
             with s.flow_lock:
                 s.gameplay_death_pending = False
                 revival_unlocked = True
