@@ -76,6 +76,16 @@ class CraftingRecipe:
     crafting_recipe_type: str = ""
     scale_price_rc: bool = False
     scale_price_vc: bool = False
+    # Recipe ingredient slots can accept several templates (R225 encodes
+    # these with ``|``). ``ingredients`` keeps one canonical option for
+    # callers that only need to display or inspect the recipe; the gameplay
+    # handler resolves the actual selected templates before consuming items.
+    ingredient_options: tuple[tuple[tuple[str, int], ...], ...] = ()
+    # Dynamic equipment recipes describe their accepted inputs by item
+    # category/rarity instead of fixed ingredient template IDs.
+    crafting_category: str = ""
+    ingredient_item_category: tuple[str, ...] = ()
+    ingredient_rarity: str = ""
 
 
 @dataclass(frozen=True)
@@ -207,6 +217,92 @@ def _parse_ingredient(value: object) -> tuple[str, int] | None:
     return template_id, amount
 
 
+def _parse_recipe_ingredient(
+    value: object,
+) -> tuple[tuple[str, int], ...] | None:
+    """Parse one R225 ingredient slot, including its ``|`` alternatives."""
+
+    encoded = str(value or "").strip()
+    if not encoded:
+        return None
+    alternatives = []
+    for alternative in encoded.split("|"):
+        template_id, separator, raw_amount = alternative.strip().partition(":")
+        template_id = template_id.strip()
+        amount = int(raw_amount) if separator and raw_amount else 1
+        if not template_id or amount <= 0:
+            raise ValueError(f"invalid crafting ingredient {encoded!r}")
+        alternatives.append((template_id, amount))
+    if len({template_id for template_id, _amount in alternatives}) != len(alternatives):
+        raise ValueError(f"invalid crafting ingredient {encoded!r}")
+    return tuple(alternatives)
+
+
+def resolve_crafting_ingredients(
+    recipe: CraftingRecipe,
+    selected_template_ids: tuple[str, ...] | list[str],
+) -> tuple[tuple[str, int], ...]:
+    """Match selected inventory items to each authored recipe ingredient slot."""
+
+    options = recipe.ingredient_options
+    if not options:
+        if recipe.ingredients and len(selected_template_ids) != len(recipe.ingredients):
+            raise ValueError(
+                f"recipe {recipe.resource_id!r} requires "
+                f"{len(recipe.ingredients)} selected ingredient items"
+            )
+        return recipe.ingredients
+
+    selected = tuple(str(template) for template in selected_template_ids)
+    if len(selected) != len(options):
+        raise ValueError(
+            f"recipe {recipe.resource_id!r} requires {len(options)} "
+            f"selected ingredient items; received {len(selected)}"
+        )
+    remaining = Counter(selected)
+    resolved: list[str | None] = [None] * len(options)
+    # Resolve the most constrained slots first, while restoring the original
+    # recipe order for ingredient consumption and audit logs.
+    slot_order = sorted(range(len(options)), key=lambda index: len(options[index]))
+
+    def assign(slot_position: int) -> bool:
+        if slot_position == len(slot_order):
+            return not any(remaining.values())
+        slot_index = slot_order[slot_position]
+        for template, amount in options[slot_index]:
+            if remaining[template] <= 0:
+                continue
+            remaining[template] -= 1
+            resolved[slot_index] = template
+            if assign(slot_position + 1):
+                return True
+            remaining[template] += 1
+            resolved[slot_index] = None
+        return False
+
+    if not assign(0):
+        accepted = tuple(
+            "|".join(
+                f"{template}:{amount}" if amount != 1 else template
+                for template, amount in slot
+            )
+            for slot in options
+        )
+        raise ValueError(
+            f"selected items {selected!r} do not match recipe "
+            f"{recipe.resource_id!r} ingredient slots {accepted!r}"
+        )
+    return tuple(
+        next(
+            (template, amount)
+            for template, amount in options[index]
+            if template == resolved[index]
+        )
+        for index in range(len(resolved))
+        if resolved[index] is not None
+    )
+
+
 @lru_cache(maxsize=2048)
 def _load_recipe_cached(
     path: str,
@@ -229,13 +325,17 @@ def _load_recipe_cached(
             ).fetchone()
         if row is None:
             raise ValueError(f"unknown or locked recipe {recipe_id!r}")
-        ingredients = tuple(
+        ingredient_slots = tuple(
             parsed
             for parsed in (
-                _parse_ingredient(row[f"IngredientItemId{index}"])
+                _parse_recipe_ingredient(row[f"IngredientItemId{index}"])
                 for index in range(1, 5)
             )
             if parsed is not None
+        )
+        ingredient_options = ingredient_slots
+        ingredients = tuple(
+            slot[0] for slot in ingredient_slots
         )
         crafting_recipe_type = str(row["CraftingRecipeType"] or "")
         price_factor = 1.0
@@ -249,10 +349,10 @@ def _load_recipe_cached(
             for opal_row in database.execute(
                 "SELECT * FROM _Template_OpalCrafting"
             ):
-                candidate = tuple(
+                candidate_slots = tuple(
                     parsed
                     for parsed in (
-                        _parse_ingredient(
+                        _parse_recipe_ingredient(
                             opal_row[f"IngredientItemId{index}"]
                         )
                         for index in range(1, 5)
@@ -260,13 +360,14 @@ def _load_recipe_cached(
                     if parsed is not None
                 )
                 if (
-                    Counter(
-                        template_id for template_id, _ in candidate
-                    )
+                Counter(slot[0][0] for slot in candidate_slots)
                     != selected
                 ):
                     continue
-                ingredients = candidate
+                ingredients = tuple(
+                    slot[0] for slot in candidate_slots
+                )
+                ingredient_options = candidate_slots
                 encoded_result = str(opal_row["CraftedItemId"] or "")
                 price_factor = max(
                     0.0, float(opal_row["PriceFactor"] or 1.0)
@@ -276,7 +377,11 @@ def _load_recipe_cached(
                 raise ValueError(
                     "selected gems do not form an authored opal recipe"
                 )
-        elif not ingredients:
+        elif not ingredients and crafting_recipe_type not in {
+            "InheritEnchantmentsIncreaseRarity",
+            "InheritEnchantmentsKeepRarity",
+            "UpdateRarity",
+        }:
             raise ValueError(f"recipe {row['Id']!r} has no item ingredients")
         result_is_loot_table = bool(row["ResultIsLootTable"])
         if result_is_loot_table:
@@ -284,6 +389,12 @@ def _load_recipe_cached(
             result_amount = 1
         else:
             parsed_result = _parse_ingredient(encoded_result)
+            if parsed_result is None and crafting_recipe_type in {
+                "InheritEnchantmentsIncreaseRarity",
+                "InheritEnchantmentsKeepRarity",
+                "UpdateRarity",
+            }:
+                parsed_result = ("", 1)
             if parsed_result is None:
                 raise ValueError(
                     f"recipe {row['Id']!r} has no crafted item"
@@ -309,6 +420,14 @@ def _load_recipe_cached(
             crafting_recipe_type,
             str(row["ScalePriceRC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceRC" in keys or not keys else False,
             str(row["ScalePriceVC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceVC" in keys or not keys else False,
+            ingredient_options,
+            str(row["CraftingCategory"] or "") if "CraftingCategory" in keys else "",
+            tuple(
+                value.strip()
+                for value in str(row["IngredientItemCategory"] or "").split(";")
+                if value.strip()
+            ) if "IngredientItemCategory" in keys else (),
+            str(row["IngredientRarity"] or "") if "IngredientRarity" in keys else "",
         )
     finally:
         database.close()
@@ -379,6 +498,22 @@ def crafting_execution_count(
     count = int(request.amount)
     if count <= 0:
         raise ValueError("crafting execution count must be positive")
+    if recipe.crafting_recipe_type in {
+        "StackSpecialItemCreationNoMulti",
+        "InheritEnchantmentsIncreaseRarity",
+        "InheritEnchantmentsKeepRarity",
+        "UpdateRarity",
+        "TempItemRefresh",
+    } and count != 1:
+        raise ValueError(
+            f"recipe type {recipe.crafting_recipe_type!r} only supports one execution"
+        )
+    if (
+        recipe.crafting_recipe_type == "ItemUpgrade"
+        and recipe.result_template_id.startswith("REROLL_")
+        and count != 1
+    ):
+        raise ValueError("unique-item rerolls only support one execution")
     return count
 
 
@@ -628,15 +763,19 @@ class InventoryMutationBuilder:
         *,
         preferred_item_ids: tuple[int, ...] = (),
         preserve_item_ids: bool = False,
+        exclude_item_ids: tuple[int, ...] = (),
     ) -> None:
         remaining = int(amount)
+        excluded = {int(item_id) for item_id in exclude_item_ids}
+        preferred = {int(item_id) for item_id in preferred_item_ids}
         candidates = sorted(
             (
                 item for item in self.inventory.items
                 if item.template_id == template_id
+                and int(item.item_id) not in excluded
             ),
             key=lambda item: (
-                int(item.item_id) not in set(preferred_item_ids),
+                int(item.item_id) not in preferred,
                 int(item.item_id),
             ),
         )

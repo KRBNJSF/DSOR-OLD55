@@ -6,6 +6,7 @@ import time
 import sqlite3
 import pytest
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 from dso_server.protocol.gameplay_protocol import (
     decode_status_effect_command_batch,
 )
@@ -202,7 +203,7 @@ def test_eternal_scorn_hit_event_reaches_location_damage_resolution():
     )
     pending = SimpleNamespace(
         cast_id=10, projectile_index=0, impact_index=0,
-        skill_index=1857, player_minimum_damage=100.0,
+        skill_index=db_skill_index("dwarf_SimpleShot_default"), player_minimum_damage=100.0,
         player_maximum_damage=100.0,
     )
     impact = SimpleNamespace(

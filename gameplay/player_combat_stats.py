@@ -115,6 +115,27 @@ class PlayerCombatStats:
     movement_bonus_speed: float = 0.0
     block_rating: float = 0.0
     fighting_capability_relative_values: tuple[tuple[str, float], ...] = ()
+    # ``DamageFactorPvE`` contributes to the normal player/monster damage
+    # range, but must not inflate player-versus-player hits. Keep both ranges
+    # in one cached snapshot so PvE and PvP casts share the same equipment and
+    # talent resolution without applying a PvE-only factor to arena targets.
+    pvp_minimum_damage: float | None = None
+    pvp_maximum_damage: float | None = None
+
+    @property
+    def pvp_damage_range(self) -> tuple[float, float]:
+        return (
+            float(
+                self.minimum_damage
+                if self.pvp_minimum_damage is None
+                else self.pvp_minimum_damage
+            ),
+            float(
+                self.maximum_damage
+                if self.pvp_maximum_damage is None
+                else self.pvp_maximum_damage
+            ),
+        )
 
     def incoming_damage_multiplier(self, damage_type: str) -> float:
         """Return the level-scaled mitigation multiplier for one element."""
@@ -2635,6 +2656,8 @@ def _calculate_player_combat_stats(
         return PlayerCombatStats(
             minimum_damage=class_base,
             maximum_damage=class_base,
+            pvp_minimum_damage=class_base,
+            pvp_maximum_damage=class_base,
             class_base_damage=class_base,
             equipment_minimum_damage=0.0,
             equipment_maximum_damage=0.0,
@@ -3040,10 +3063,23 @@ def _calculate_player_combat_stats(
         damage_relative=damage_relative,
         pve_factor=pve_factor,
     )
+    _pvp_equipment, pvp_total = _combine_damage_layers(
+        class_base=class_base,
+        weapon_damage=weapon_damage,
+        equipped_item_damage=equipped_item_damage,
+        weapon_damage_bonus=weapon_bonus,
+        weapon_damage_factor_relative=weapon_factor_relative,
+        damage_absolute=damage_absolute,
+        damage_relative=damage_relative,
+        pve_factor=1.0,
+    )
     equipment_minimum, equipment_maximum = equipment
     minimum, maximum = total
     minimum = max(1.0, minimum)
     maximum = max(minimum, maximum)
+    pvp_minimum, pvp_maximum = pvp_total
+    pvp_minimum = max(1.0, pvp_minimum)
+    pvp_maximum = max(pvp_minimum, pvp_maximum)
     critical_value = max(
         0.0,
         critical_value_absolute
@@ -3104,6 +3140,8 @@ def _calculate_player_combat_stats(
     return PlayerCombatStats(
         minimum_damage=minimum,
         maximum_damage=maximum,
+        pvp_minimum_damage=pvp_minimum,
+        pvp_maximum_damage=pvp_maximum,
         class_base_damage=class_base,
         equipment_minimum_damage=equipment_minimum,
         equipment_maximum_damage=equipment_maximum,

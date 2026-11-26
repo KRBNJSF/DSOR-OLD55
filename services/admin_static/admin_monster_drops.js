@@ -1,4 +1,6 @@
-import { $, $$, esc, api, notice } from "./admin_ui.js";
+import { $, esc, api, notice } from "./admin_ui.js";
+
+const $$ = selector => [...document.querySelectorAll(selector)];
 
 const label = tier => ({0: "Normal", 1: "Painful", 2: "Grim", 3: "Fatal", 4: "Infernal I", 5: "Infernal II", 6: "Infernal III"}[tier]);
 const reasonField = '<label>Reason / Açıklama<textarea name="reason" required minlength="3" maxlength="500" rows="2" placeholder="Değişiklik sebebi (denetim kaydı için)"></textarea></label>';
@@ -73,7 +75,7 @@ export async function monsterDropsPage(route) {
 
       <section class="section">
         <div class="section-heading"><h2>Boss ve Bölge Drop Oranları</h2></div>
-        <p class="help">Her bir Boss veya Bölge için düşebilecek Eşsiz / Set eşyaları ve düşme yüzdelerini ayrı ayrı ayarlayabilirsiniz.</p>
+        <p class="help">Her Boss veya bölge için düşebilecek eşsiz/set eşyalarını ve oranlarını ayrı ayrı ayarlayın.</p>
         <div style="margin-bottom: 16px;">
           <label><strong>Boss / Harita Bölgesi Seçin:</strong>
             <select id="region-select" style="font-size: 1.05rem; padding: 6px 10px; min-width: 340px;">
@@ -132,11 +134,6 @@ export async function monsterDropsPage(route) {
               <tbody>${difficultyRows}</tbody>
             </table>
           </div>
-          <div class="form-grid" style="margin-top:16px;">
-            <label>Temel Şampiyon + Lider Sayısı<input name="elite_base" type="number" min="0" max="100" value="${esc(config.elite_population.base)}"></label>
-            <label>Zorluk Başına Ekstra Elit<input name="elite_per_difficulty" type="number" min="0" max="100" value="${esc(config.elite_population.per_difficulty)}"></label>
-            <label>İki Zorlukta Bir Ekstra Lider<input name="leaders_per_two" type="number" min="0" max="100" value="${esc(config.elite_population.leaders_per_two_difficulties)}"></label>
-          </div>
           ${reasonField}
           <div class="form-actions"><button type="submit">Zorluk Ayarlarını Kaydet</button></div>
         </form>
@@ -179,8 +176,14 @@ export async function monsterDropsPage(route) {
           btn.addEventListener("click", () => {
             const cls = btn.dataset.class;
             $$(".drop-item-row").forEach(row => {
-              const rowCls = row.dataset.itemClass || "";
-              if (cls === "all" || rowCls.includes(cls) || rowCls === "all") {
+              const rowCls = (row.dataset.itemClass || "").toLowerCase().replace(/[^a-z]/g, "");
+              const aliases = {
+                warrior: ["warrior", "dragonknight"],
+                mage: ["mage", "spellweaver"],
+                ranger: ["ranger"],
+                dwarf: ["dwarf", "steammechanicus"],
+              }[cls] || [];
+              if (cls === "all" || rowCls === "all" || aliases.some(alias => rowCls.includes(alias))) {
                 row.style.display = "";
               } else {
                 row.style.display = "none";
@@ -244,20 +247,16 @@ export async function monsterDropsPage(route) {
         for (let tier = 0; tier <= 6; tier++) {
           difficulty[String(tier)] = {
             item_find_bonus_percent: Number(values.get(`find_${tier}`)),
-            currency_stack_multiplier: values.get(`coins_${tier}`) === "" ? null : Number(values.get(`coins_${tier}`))
+            currency_stack_multiplier: values.get(`coins_${tier}`) === "" ? null : Number(values.get(`coins_${tier}`)),
+            rarity_weights: config.difficulty[String(tier)].rarity_weights,
           };
         }
         try {
           await api("/api/monster-drops", {
             difficulty,
-            elite_population: {
-              base: Number(values.get("elite_base")),
-              per_difficulty: Number(values.get("elite_per_difficulty")),
-              leaders_per_two_difficulties: Number(values.get("leaders_per_two"))
-            },
             reason: values.get("reason")
           });
-          notice("Zorluk ve elit ayarları kaydedildi.");
+          notice("Zorluk drop bonusları kaydedildi.");
         } catch (error) { notice(error.message, true); }
       });
     }

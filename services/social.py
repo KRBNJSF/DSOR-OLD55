@@ -114,6 +114,26 @@ def _guild_fee_prices(database_path: str, operation: str) -> tuple[int, int]:
 class SocialService:
     """Player queries, guilds, groups, invitations, and group finder."""
 
+    def _social_online_gameplay_sessions(self) -> tuple[Session, ...]:
+        """Sessions that are online socially, including map initialization.
+
+        ``_active_gameplay_sessions`` intentionally waits until a complete
+        world snapshot is published. Social rosters are also built during
+        initialization, so using that stricter set can mark the receiving
+        player offline in their own initial group status.
+        """
+
+        return tuple(
+            session
+            for session in tuple(self.sessions.values())
+            if (
+                session.connected
+                and session.gameplay_mode
+                and not session.gameplay_presence_departed
+                and session.gameplay_character is not None
+            )
+        )
+
     def _handle_social_management(
             self, s: Session, payload: bytes, command_id: int) -> None:
         """Route one group/guild management or ignore-list request."""
@@ -170,6 +190,33 @@ class SocialService:
         viewer_character_id = int(viewer_character_id)
         member_character_id = int(member_character_id)
         if viewer_character_id == member_character_id:
+            # PlayerSummary uses the actor id registered in the current map.
+            # R225 assigns the local player a generational id (PlayerReady's
+            # actor, e.g. 66504); the legacy constant 1 no longer identifies
+            # that actor to the group panel, so it renders the live self row
+            # as an offline profile without health/resource bars.
+            viewer_session = next(
+                (
+                    session
+                    for session in tuple(self.sessions.values())
+                    if (
+                        session.connected
+                        and session.gameplay_mode
+                        and not session.gameplay_presence_departed
+                        and session.gameplay_character is not None
+                        and int(session.gameplay_character.character_id)
+                        == viewer_character_id
+                    )
+                ),
+                None,
+            )
+            if viewer_session is not None:
+                actor_id = int(
+                    getattr(viewer_session, "gameplay_remote_actor_id", 0)
+                    or 0
+                )
+                if is_release225() and actor_id:
+                    return actor_id
             return LOCAL_PLAYER_ACTOR_ID
         viewer = next(
             (
@@ -387,7 +434,7 @@ class SocialService:
             )
         online_ids = {
             int(session.gameplay_character.character_id)
-            for session in self._active_gameplay_sessions()
+            for session in SocialService._social_online_gameplay_sessions(self)
         }
         def joined_parts(value: str) -> tuple[int, int, int, int, int, int]:
             try:
@@ -445,7 +492,7 @@ class SocialService:
             self, group: Group, viewer_character_id: int) -> tuple[PlayerSummary, ...]:
         sessions_by_character = {
             int(session.gameplay_character.character_id): session
-            for session in self._active_gameplay_sessions()
+            for session in SocialService._social_online_gameplay_sessions(self)
         }
         store = getattr(self, "account_store", None)
         members = []
@@ -465,7 +512,10 @@ class SocialService:
                     session.gameplay_map if session is not None
                     else profile.map_id if profile is not None else group.map_id
                 ),
-                online=session is not None,
+                online=(
+                    session is not None
+                    or int(member.character_id) == int(viewer_character_id)
+                ),
                 actor_id=self._social_actor_id_for(
                     viewer_character_id, member.character_id,
                 ),

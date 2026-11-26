@@ -16,6 +16,7 @@ from dso_server.runtime.context import (
     CHEST_CONTENTS_MAP_PATH,
     EVENT_SCHEDULE_PATH,
     HOST,
+    _SERVER_CLOCK_ORIGIN_NS,
     STATUS_EFFECTS_DISABLED,
     VICTIM_STATUS_EFFECTS_DISABLED,
     AccountStateStore,
@@ -33,6 +34,8 @@ from dso_server.services.login_game import LoginGameServer
 from dso_server.runtime.stall_watchdog import StallWatchdog
 from dso_server.runtime.gc_tuning import ManagedGarbageCollector
 from dso_server.runtime.timer_resolution import raise_timer_resolution
+from dso_server.runtime.udp_dispatcher import UdpDispatcher
+from dso_server.runtime.instance_manager import InstanceManager
 from dso_server.runtime.monster_runtime_diagnostics import worker_snapshot
 from dso_server.runtime.maintenance import MaintenanceShutdown
 from dso_server.runtime import resident_content
@@ -276,6 +279,42 @@ class ServerApplication:
             )
         self.require_login = bool(require_login) and self.account_registry is not None
 
+        self.multiprocess_instances = _environment_flag(
+            "DSO_MULTIPROCESS_INSTANCES", False
+        )
+        self.dispatcher: UdpDispatcher | None = None
+        self.instance_manager: InstanceManager | None = None
+        character_host = host
+        character_port = 2192
+        static_database_file = Path(
+            os.getenv("DSO_STATIC_DB", str(DEFAULT_STATIC_DB_PATH))
+        )
+        if self.multiprocess_instances:
+            # The public port stays 2192. The in-process server remains the
+            # fallback for worker-limit and process-start failures.
+            character_host = "127.0.0.1"
+            character_port = 21920
+            self.dispatcher = UdpDispatcher(
+                public_host=host,
+                public_port=2192,
+                default_worker_port=character_port,
+            )
+            self.instance_manager = InstanceManager(
+                self.dispatcher,
+                project_root=Path(__file__).resolve().parent,
+                player_database_file=self.account_store.path,
+                social_state_file=self.social_store.path,
+                static_database_file=static_database_file,
+                account_registry_file=(
+                    self.account_registry.path
+                    if self.account_registry is not None else None
+                ),
+                require_login=self.require_login,
+                public_host=self.advertised_host,
+                server_clock_origin_ns=_SERVER_CLOCK_ORIGIN_NS,
+                max_workers=int(os.getenv("DSO_MAX_INSTANCE_WORKERS", "4")),
+            )
+
         self.gateway = GatewayLoginServer(host, self.login_address)
         self.login = LoginGameServer(
             host,
@@ -284,12 +323,23 @@ class ServerApplication:
             account_store=self.account_store,
             social_store=self.social_store,
         )
+        character_service_options = (
+            {"static_database": static_database_file}
+            if self.multiprocess_instances else {}
+        )
         self.characters = CharacterServer(
-            host,
+            character_host,
+            port=character_port,
             gameplay_router=self.login,
             account_store=self.account_store,
             social_store=self.social_store,
+            **character_service_options,
         )
+        if self.dispatcher is not None:
+            self.characters.client_address_resolver = (
+                self.dispatcher.get_real_client_addr
+            )
+            self.login.instance_manager = self.instance_manager
         # The legacy direct-map route on 2190 shares the production roster.
         self.login.character_selection = self.characters.character_selection
         self.login.player_template_rows = self.characters.player_template_rows
@@ -424,9 +474,15 @@ class ServerApplication:
             )
         started: list[RakNetServer] = []
         try:
+            if self.instance_manager is not None:
+                self.instance_manager.start_control(
+                    self.login, fallback_service=self.characters
+                )
             for service in self.services:
                 service.start()
                 started.append(service)
+            if self.dispatcher is not None:
+                self.dispatcher.start()
             if self.accounts is not None:
                 self.accounts.start()
             if self.admin is not None:
@@ -435,6 +491,8 @@ class ServerApplication:
             self.stall_watchdog.start()
             self.garbage_collector.install()
         except Exception:
+            if self.instance_manager is not None:
+                self.instance_manager.terminate_all()
             if self.admin is not None:
                 self.admin.stop()
             self.autosaver.stop()
@@ -447,6 +505,10 @@ class ServerApplication:
                 self.accounts.stop()
             for service in reversed(started):
                 service.stop()
+            if self.dispatcher is not None:
+                self.dispatcher.stop()
+            if self.instance_manager is not None:
+                self.instance_manager.stop_control()
             raise
         self._started = True
         self._print_banner()
@@ -480,8 +542,14 @@ class ServerApplication:
         self.autosaver.stop()
         if self.accounts is not None:
             self.accounts.stop()
+        if self.instance_manager is not None:
+            self.instance_manager.terminate_all()
         for service in reversed(self.services):
             service.stop()
+        if self.dispatcher is not None:
+            self.dispatcher.stop()
+        if self.instance_manager is not None:
+            self.instance_manager.stop_control()
         close_errors = []
         for store in (getattr(self, "social_store", None), self.account_store,
                       self.account_registry):
@@ -548,6 +616,13 @@ class ServerApplication:
             f"(selection: {len(self.characters.character_selection_payload)}B "
             "serialized)"
         )
+        if self.multiprocess_instances:
+            print(
+                "          [Multi-Process map workers active; "
+                f"dispatcher -> 127.0.0.1:{self.characters.port}, "
+                f"max {self.instance_manager.max_workers} worker(s)]"
+            )
+        print("          server simulation tick: 25 Hz")
         if self.accounts is not None:
             print(
                 f"  {self.accounts.port:<4} -> login/register HTTP service on "

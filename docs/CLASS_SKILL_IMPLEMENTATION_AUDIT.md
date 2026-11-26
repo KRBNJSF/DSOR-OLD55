@@ -1,10 +1,10 @@
 # Player class skill implementation audit
 
-Audit date: 2026-09-09
+Audit date: 2026-11-26
 
 ## Scope and method
 
-This audit covers every live player skill in the synchronized `static.db4` game database: 71 skills in total (20 dwarf, 19 mage, 16 ranger, and 16 warrior/dragonknight skills). For every row, the server now verifies that it can materialize runtime geometry. Every skill whose database row declares `Summons=1` must also materialize a summon definition. This is enforced by `LocalCombatStateTests.test_every_live_player_skill_has_runtime_geometry_and_summons` so a future database or parser change cannot silently drop a class skill.
+This audit covers every live player skill row in the current synchronized `static.db4`: 59 skills (17 dwarf, 14 mage, 14 ranger, and 14 warrior/dragonknight). The server materializes runtime geometry for all 59, and every row declaring `Summons=1` also materializes a summon definition. `LocalCombatStateTests.test_every_live_player_skill_has_runtime_geometry_and_summons` checks these database-backed rows. Twelve skills listed in the earlier audit tables are absent from this database and are marked unavailable below; their previous runtime claims do not apply to this build.
 
 The audit checked the complete database-driven effect chain, not only the primary damage number:
 
@@ -34,6 +34,10 @@ Every future spell change must satisfy the separate [spell implementation contra
 - Mage `iceball` (Ice Missile) carries a 0.15-unit collider bonus on top of its authored 0.25 bullet radius (`DSO_SKILL_PROJECTILE_RADIUS_BONUS`); live play showed the server missing targets the client visibly clipped. Other projectiles keep their authored radius.
 - Essences are consumed: each accepted cast spends the skill's `AmmoCost` (1 for Magic Missile, 2 for Ice Missile, 10 for the mage manifestations) from the active slot's stack, publishes the reduced stack, and drops the item and its damage factor when the stack runs out. Zero-cost skills such as teleport spend nothing; battlegrounds spend nothing.
 - Damage essences in the primary essence slot now participate in the full stat calculation. The current database tiers resolve to 1.25x, 1.5x, 2x, 3x, 4x, and 7x PvE damage. Event ammunition types are also matched against monster `AmmoVulnerability` effects so special essences can damage otherwise untargetable encounters.
+- The PvE `DamageFactorPvE` multiplier is excluded from player-versus-player hits. Player combat snapshots now carry separate PvE/PvP damage ranges; direct PvP skills, PvP status damage sources, and player-owned summons select the PvP range while monster damage keeps the PvE range.
+- Talent-authored `SkillHitFrame` modifiers now change the server's resolved hit timing. This fixes the accelerated hit frames on Mage Lightning Strike and Meteor talent variants. See the row-by-row [class talent PvE/PvP audit](CLASS_TALENT_PVE_PVP_AUDIT.md).
+- Fresh characters now start Group and Fame progress at XP 0 rather than at both tracks' XP caps. The authored XP-0 baseline gives 3 Group points and 0 Fame points; Knowledge remains at XP 0 and grants 9 points. Existing saved progression remains intact.
+- The synchronized database has 59 live player-skill rows, while older audit notes named 71. The absent rows are Mine, Flamethrower, IronFlamethrower, Firemanifestation, Arcanecharge, Icecharge, Firetorrent, Balllightning, Hornetcloud, Summontree, True Earthquake, and Spiked Shield. They cannot be resolved as player skills from this build's database.
 - TargetPoint server playback, native traps, trail auras, explosion splash, multi-wolf summons, idle Machine Gun playback, owner-range teardown, essence tiers, and ammunition vulnerability all have focused protocol/combat regressions.
 
 - Dragonknight `frenzyshout` (Dragon Hide): implemented the authored `skill_frenzyshout_buff_lifeleech` program. While active, 20% of damage caused by the listed Dragonknight damage skills is restored as health. Healing is capped at maximum health and is synchronized through the normal health transition path.
@@ -44,7 +48,7 @@ Every future spell change must satisfy the separate [spell implementation contra
 - Dwarf turrets are explicitly stationary even though their monster templates contain a non-zero `RunSpeed`; they are excluded from summon navigation.
 - Native world effects now use `NewLocationEffect` and `DiscardLocationEffect`, including database-authored radius/height and viewer-relative ownership. This restores the retail teardown trigger for turret and persistent ground-effect visuals instead of leaving them as metadata-only `LocationEffectInfo` snapshots.
 
-## Dragonknight / warrior (16 of 16)
+## Dragonknight / warrior (14 present; 2 absent)
 
 | Skill | Audit result |
 |---|---|
@@ -62,10 +66,10 @@ Every future spell change must satisfy the separate [spell implementation contra
 | `defiance` | User defensive/resource effects verified. |
 | `mightybash` | Melee damage and attached effects verified. |
 | `earthquake` | Location area, repeated effects, and Dragon Hide life-leech scope verified. |
-| `true_earthquake` | Location area and repeated effect chain verified. |
-| `spikedShield` | Damage and defensive effects verified; 80% reflected damage newly made server-authoritative. |
+| `true_earthquake` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `spikedShield` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 
-## Spellweaver / mage (19 of 19)
+## Spellweaver / mage (14 present; 5 absent)
 
 | Skill | Audit result |
 |---|---|
@@ -79,17 +83,17 @@ Every future spell change must satisfy the separate [spell implementation contra
 | `frostwind` | Cone/area control and its support modifiers for other ice skills verified. |
 | `chainlightning` | Chained/multi-target projectile behavior and effects verified. |
 | `arcanemanifestation` | Summon definition, taunt/hostile interaction, and lifecycle verified. |
-| `firemanifestation` | Summon definition, damage/effect path, and lifecycle verified. |
+| `firemanifestation` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 | `arcanetorrent` | Projectile timing, damage, and effects verified. |
 | `arcanevortex` (Singularity) | Location area, timed armor/resistance debuff, and effect expiry verified. |
 | `meteor` | Ground-target cast/impact delay, area damage, and explosion effects verified. |
 | `mindcontrol` | Mind-control state, target allegiance, and damage modifier path verified. |
-| `arcanecharge` | Movement/impact geometry, damage, and attached status effects verified. |
-| `icecharge` | Movement/impact geometry and cold effects verified. |
-| `firetorrent` | Sustained/cone geometry, timing, and effects verified. |
-| `balllightning` | Projectile travel/multi-impact behavior and effects verified. |
+| `arcanecharge` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `icecharge` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `firetorrent` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `balllightning` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 
-## Ranger / steam mechanic ranger (16 of 16)
+## Ranger / steam mechanic ranger (14 present; 2 absent)
 
 | Skill | Audit result |
 |---|---|
@@ -107,8 +111,8 @@ Every future spell change must satisfy the separate [spell implementation contra
 | `packofwolves` (Wild Pack) | Three-wolf summon definition, nearby autonomous attacks, and lifecycle verified. |
 | `mightystab` | Melee damage, marked-target bonus, and effects verified. |
 | `thorntrail` | Location trail, repeated damage/control, and expiry verified. |
-| `hornetcloud` | Location/damage-over-time effect chain and expiry verified. |
-| `summontree` (Tree of Life) | Summon definition, local taunt, periodic player healing, and lifecycle verified. |
+| `hornetcloud` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `summontree` (Tree of Life) | **Unavailable:** no live player-skill row in the current `static.db4`. |
 
 ### Ranger arrow release timing
 
@@ -180,7 +184,7 @@ Validation uses authored client data, the outgoing playback fields, and
 server regression tests. It does not replace an in-game visual check of
 every skill and talent combination.
 
-## Dwarf / steam mechanic (20 of 20)
+## Dwarf / steam mechanic (17 present; 3 absent)
 
 | Skill | Audit result |
 |---|---|
@@ -189,7 +193,7 @@ every skill and talent combination.
 | `SimpleShot` | Projectile range/travel, damage, and modifiers verified. |
 | `HeavyShot` | Projectile timing, impact/explosion, and effects verified. |
 | `PositionBombShot` | Ground-target projectile/area impact and effects verified. |
-| `Mine` | Location trigger, explosion, and effects verified. |
+| `Mine` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 | `Grenade` | Projectile travel, explosion, and effects verified. |
 | `Trail` | Location trail, repeated effects, and expiry verified. |
 | `TurretCombat` | Stationary summon, authored delay/lifetime, targeting, attacks, aura, and range despawn verified. |
@@ -200,8 +204,8 @@ every skill and talent combination.
 | `TurretCoveringFire` | Stationary summon, support/resistance effects, attacks, and lifecycle verified. |
 | `HoverJump` | Movement/landing behavior and user effects verified. |
 | `ShrapnelShot` | Directional area/projectile impacts and effects verified. |
-| `Flamethrower` | Forward cone, sustained/instant impact timing, and effects verified. |
-| `IronFlamethrower` | Iron Dwarf cone/timing and effects verified. |
+| `Flamethrower` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+| `IronFlamethrower` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 | `IronDwarfPrimarySkill` | Transformed primary projectile/damage and effects verified. |
 | `IronDwarfMovementSkill` | Transformed movement/impact and effects verified. |
 

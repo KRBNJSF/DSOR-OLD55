@@ -13,6 +13,7 @@ from dso_server.services.base import CharacterService
 from dso_server.tests import test_pvp_player_effects as fixtures
 from dso_server.tests import test_enemy_minion_targets as minion_fixtures
 from dso_server.tests import test_local_combat_state as pve_fixtures
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
 class ProjectileSetTests(unittest.TestCase):
@@ -35,9 +36,9 @@ class ProjectileSetTests(unittest.TestCase):
         self.sources = CharacterService._active_skill_modifier_sources(self.source)
         self.move(self.source, (25.0, 0.0, 50.0))
         self.move(self.target, (25.0, 0.0, 55.0))
-        self.skill = BulletSkill(0, 1849, 0.0, 200, 123, (0.0, 0.0, 1.0, 0.0), 0)
+        self.skill = BulletSkill(0, db_skill_index("mage_iceball_default"), 0.0, 200, 123, (0.0, 0.0, 1.0, 0.0), 0)
         geometry = self.combat._modified_player_skill_geometry(
-            self.combat._load_player_skill_geometry(1849), self.sources)
+            self.combat._load_player_skill_geometry(db_skill_index("mage_iceball_default")), self.sources)
         self.assertEqual(geometry.bullet_count, 3)
 
     def prepare(self, *, sources=None, target_ids=(), skill=None):
@@ -94,7 +95,7 @@ class ProjectileSetTests(unittest.TestCase):
         self.assertEqual(self.combat.player_health[self.target.gameplay_remote_actor_id][0], health)
 
     def test_non_projectile_skill_is_not_multiplied(self):
-        skill = SkillCast(0, 1849, 0.0, 200, 124)
+        skill = SkillCast(0, db_skill_index("mage_iceball_default"), 0.0, 200, 124)
         self.assertEqual(len(self.prepare(
             skill=skill, target_ids=(self.target.gameplay_remote_actor_id,))), 1)
 

@@ -24,7 +24,12 @@ from dso_server.runtime.context import *
 from dso_server.services.pvp_team_identity import battleground_team_for_map
 from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.premium_bags import reconcile_premium_bags
-from dso_server.protocol.membership_protocol import membership_is_active
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
+    membership_is_active,
+    parse_membership_expiry,
+)
 from dso_server.protocol.commerce_protocol import load_ingredient_bag_templates
 from dso_server.protocol.inventory_codec import (
     BOOTSTRAP_ITEM_ID,
@@ -206,6 +211,7 @@ class PlayerInitializationState:
     membership_type: int = 0
     membership_expires_at: str = ""
     membership_active: bool = False
+    membership_premium_expires_at: str = ""
     membership_status_effect_ids: frozenset = frozenset()
     mount_ride: Any = None
     persistent_status_effects: dict = field(default_factory=dict)
@@ -530,8 +536,11 @@ class PlayerInitializationStateService:
             int(player_xp_state['current_xp']),
             # Wisdom is earned in play, so a character starts with none.
             DEFAULT_WISDOM_PROGRESS_XP,
-            self.talent_database.maximum_progress_xp(2),
-            self.talent_database.maximum_progress_xp(3),
+            # Group and Fame are progression tracks too. Their maxima are
+            # persistence caps, not starter XP: assigning them here grants
+            # every group/fame talent point to every new character.
+            0,
+            0,
         )
         persisted_points = tuple(
             getattr(persisted_state, "talent_category_points", ()) or ()
@@ -1154,9 +1163,28 @@ class PlayerInitializationStateService:
             bool(persisted_state.membership_active)
             if persisted_state is not None else starter_membership_active
         )
+        membership_premium_expires_at = (
+            str(persisted_state.membership_premium_expires_at)
+            if persisted_state is not None else ""
+        )
         membership_active = membership_is_active(
             membership_type, membership_active, membership_expires_at,
         )
+        if (
+            not membership_active
+            and membership_type == DELUXE_MEMBERSHIP
+            and membership_premium_expires_at
+        ):
+            try:
+                if parse_membership_expiry(
+                    membership_premium_expires_at
+                ) > datetime.now(timezone.utc):
+                    membership_type = PREMIUM_MEMBERSHIP
+                    membership_expires_at = membership_premium_expires_at
+                    membership_premium_expires_at = ""
+                    membership_active = True
+            except (TypeError, ValueError):
+                pass
         reconcile_premium_bags(state.inventory, active=membership_active)
         mount_ride = (
             copy.deepcopy(persisted_state.mount_ride)
@@ -1564,6 +1592,7 @@ class PlayerInitializationStateService:
         state.membership_type = membership_type
         state.membership_expires_at = membership_expires_at
         state.membership_active = membership_active
+        state.membership_premium_expires_at = membership_premium_expires_at
         state.membership_status_effect_ids = membership_effect_ids
         state.mount_ride = mount_ride
         state.persistent_status_effects = persistent_status_effects
@@ -1749,6 +1778,9 @@ class PlayerInitializationStateService:
             s.gameplay_membership_type = state.membership_type
             s.gameplay_membership_expires_at = state.membership_expires_at
             s.gameplay_membership_active = state.membership_active
+            s.gameplay_membership_premium_expires_at = (
+                state.membership_premium_expires_at
+            )
             s.gameplay_membership_status_effect_ids = (
                 state.membership_status_effect_ids
             )

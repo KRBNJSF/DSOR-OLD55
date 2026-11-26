@@ -11,9 +11,12 @@ from dso_server.runtime.transport import Session
 from dso_server.services.character_server import CharacterServer
 from dso_server.services import player_combat
 from dso_server.tests import test_combat_entities as combat_fixtures
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
-def target_packet(actor_id, derived_flag=None, skill_index=1831):
+def target_packet(actor_id, derived_flag=None, skill_index=None):
+    if skill_index is None:
+        skill_index = db_skill_index("warrior_angrystrike_default")
     writer = BitWriter()
     writer.write_bytes(b"\x8b" + struct.pack("<HHHfII", TARGET_SKILL_COMMAND, 0, skill_index, 0.0, 200, 123))
     if derived_flag is not None:
@@ -31,7 +34,7 @@ class TargetSkillInputTests(unittest.TestCase):
                     request = decode_target_skill(payload, bits)
                     self.assertEqual(request.target_actor_id, actor_id)
                     self.assertEqual(request.derived_flag, flag)
-                    self.assertEqual(request.skill_index, 1831)
+                    self.assertEqual(request.skill_index, db_skill_index("warrior_angrystrike_default"))
 
     def test_zero_target_still_requires_a_well_formed_packet(self):
         payload, bits = target_packet(0)
@@ -64,13 +67,13 @@ class TargetSkillInputTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         session, combat, monster = fixture.source, fixture.combat, fixture.monster
-        session.gameplay_skill_book_ids = {1831}
+        session.gameplay_skill_book_ids = {db_skill_index("warrior_angrystrike_default")}
         session.gameplay_character.class_id = 0
         session.gameplay_presence_callback = None
         combat.monster_positions[monster] = (25.0, 0.0, 51.0)
         session.gameplay_delivered_monster_positions[monster] = combat.monster_positions[monster]
         stats = SimpleNamespace(
-            minimum_damage=10.0, maximum_damage=10.0, critical_hit_chance=0.0,
+            minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0,
             critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=(),
         )
         with (
@@ -103,7 +106,7 @@ class TargetSkillInputTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         session, combat, monster = fixture.source, fixture.combat, fixture.monster
-        skill_index = 1894  # Ranger's mightystab / Deadly Blow
+        skill_index = db_skill_index("ranger_mightystab_default")  # Ranger's mightystab / Deadly Blow
         session.gameplay_skill_book_ids = {skill_index}
         session.gameplay_presence_callback = None
         caster = (25.0, 0.0, 50.0)
@@ -114,7 +117,7 @@ class TargetSkillInputTests(unittest.TestCase):
         session.gameplay_delivered_monster_positions[monster] = target
         combat.monster_health[monster] = 10000
         stats = SimpleNamespace(
-            minimum_damage=10.0, maximum_damage=10.0, critical_hit_chance=0.0,
+            minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0,
             critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=(),
         )
         with (
@@ -141,7 +144,7 @@ class TargetSkillInputTests(unittest.TestCase):
         self.assertGreater(resolution.damage, 0)
         self.assertLess(combat.monster_health[monster], health_before)
 
-    def test_deadly_blow_hits_multiple_monsters_in_front(self):
+    def test_deadly_blow_zero_target_hits_multiple_forward_monsters(self):
         fixture = combat_fixtures.MixedEntityCastTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
@@ -150,24 +153,19 @@ class TargetSkillInputTests(unittest.TestCase):
         combat.monsters[monster2] = combat.monsters[monster1]
         session.gameplay_spawned_monster_actor_ids.add(monster2)
 
-        skill_index = 1894
+        skill_index = db_skill_index("ranger_mightystab_default")
         session.gameplay_skill_book_ids = {skill_index}
         session.gameplay_presence_callback = None
-        caster = (25.0, 0.0, 50.0)
-        pos1 = (25.0, 0.0, 48.0)
-        pos2 = (26.0, 0.0, 48.0)
-        fixture.move(session, caster)
-        combat.monster_positions[monster1] = pos1
-        session.gameplay_delivered_monster_positions[monster1] = pos1
-        combat.monster_health[monster1] = 10000
-
-        combat.monster_positions[monster2] = pos2
-        session.gameplay_delivered_monster_positions[monster2] = pos2
-        combat.monster_health[monster2] = 10000
-
+        fixture.move(session, (25.0, 0.0, 50.0))
+        for actor, position in ((monster1, (25.0, 0.0, 48.0)),
+                                (monster2, (26.0, 0.0, 48.0))):
+            combat.monster_positions[actor] = position
+            session.gameplay_delivered_monster_positions[actor] = position
+            combat.monster_health[actor] = 10000
         stats = SimpleNamespace(
-            minimum_damage=10.0, maximum_damage=10.0, critical_hit_chance=0.0,
-            critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=(),
+            minimum_damage=10.0, maximum_damage=10.0, pvp_damage_range=(10.0, 10.0),
+            critical_hit_chance=0.0, critical_damage_multiplier=2.0,
+            attack_speed=1.0, skill_modifier_sources=(),
         )
         with (
             patch.object(player_combat, "calculate_player_combat_stats", return_value=stats),
@@ -182,6 +180,4 @@ class TargetSkillInputTests(unittest.TestCase):
             CharacterServer._handle_spatial_skill(session, payload)
 
         hits = tuple(combat.pending_runtime_player_hits.values())
-        self.assertEqual(len(hits), 2)
-        hit_targets = {h.target_actor_id for h in hits}
-        self.assertEqual(hit_targets, {monster1, monster2})
+        self.assertEqual({hit.target_actor_id for hit in hits}, {monster1, monster2})

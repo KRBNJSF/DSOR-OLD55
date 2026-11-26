@@ -300,7 +300,7 @@ class LifecycleService:
     def arm_gameplay(
             self, client_ip: str, map_name: str = DEFAULT_GAMEPLAY_MAP,
             character=None, template_row_index=None, mount_ride=None,
-            spawn_position=None):
+            spawn_position=None, *, prewarm=True):
         if template_row_index is None and character is not None:
             template_row_index = self.player_template_rows.get(
                 character.class_id
@@ -321,9 +321,10 @@ class LifecycleService:
         # The client still has to load the map before it reconnects and asks
         # to be initialized.  Generate the destination population during that
         # window so the receive thread does not stall on it afterwards.
-        CharacterService._prewarm_map_encounter(
-            self, map_name, character, spawn_position
-        )
+        if prewarm:
+            CharacterService._prewarm_map_encounter(
+                self, map_name, character, spawn_position
+            )
 
 
     # Route inspection by address, kept as the query surface the rest of the

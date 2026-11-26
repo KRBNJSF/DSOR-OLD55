@@ -22,7 +22,10 @@ from typing import Any
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.protocol.chest_loot_protocol import ChestReward
 from dso_server.protocol.commerce_protocol import load_purchase_item_definition
-from dso_server.protocol.world_loot_protocol import roll_equipment_reward
+from dso_server.protocol.world_loot_protocol import (
+    item_matches_character_class,
+    roll_equipment_reward,
+)
 
 # The Premium Trader hub shop; its offers are exactly the pets, mounts,
 # costumes, Secret Lairs' Offering keys and character uniques the collection
@@ -30,7 +33,7 @@ from dso_server.protocol.world_loot_protocol import roll_equipment_reward
 PREMIUM_TRADER_SHOP_ID = "privileged_trader_hub_all"
 # Categories the collection pool may hand out. Others (buff scrolls, currency,
 # salvage kits) are shop stock, not Mystic Cube prizes.
-_PREMIUM_TRADER_CATEGORIES = frozenset({"Pet", "Mount", "Switchable", "Key"})
+_PREMIUM_TRADER_CATEGORIES = frozenset({"Pet", "Mount", "Switchable"})
 # The "Secret Lairs' Offering" key is the only Key the cubes should surface.
 _SECRET_LAIR_KEY = "elemental_dungeon_key"
 # Andermant is the money_rc currency.
@@ -78,14 +81,15 @@ def roll_cube_reward(
 
     generator = rng if rng is not None else random.Random()
     level = max(1, int(player_level))
+    cube_tier = _cube_tier(template_id, map_difficulty)
     if category == "premium_trader":
         reward = _premium_trader_reward(
-            static_database_path, level, generator
+            static_database_path, generator, class_name, cube_tier
         )
     elif category == "rarity":
         reward = _rarity_reward(
             static_database_path, class_name, level,
-            _cube_rarity(template_id, map_difficulty), generator,
+            _cube_rarity(generator), cube_tier, generator,
         )
     elif category == "gem":
         reward = _gem_reward(static_database_path, generator)
@@ -98,29 +102,32 @@ def roll_cube_reward(
         )
     elif category == "lost_legacy":
         reward = _lost_legacy_reward(
-            static_database_path, class_name, level, generator
+            static_database_path, class_name, level, cube_tier, generator
         )
     else:
         raise ValueError(f"unknown Mystic Cube content {category!r}")
     return CubeReward(category=category, reward=reward)
 
 
-def _cube_rarity(template_id: str, map_difficulty: int) -> str:
-    """Even tiers roll Extraordinary (Rare), odd tiers Legendary (Epic).
-
-    The tier is already the map difficulty: mystic_cube_diff_00 is the easiest
-    cube and _10 the hardest, so the two rarities alternate up the ladder.
-    """
+def _cube_tier(template_id: str, map_difficulty: int) -> int:
+    """Read the tier from the cube itself, even when it is opened elsewhere."""
 
     match = re.search(r"(\d+)$", str(template_id))
     tier = int(match.group(1)) if match else max(0, int(map_difficulty))
-    return "Rare" if tier % 2 == 0 else "Epic"
+    return max(0, min(10, tier))
+
+
+def _cube_rarity(rng: random.Random) -> str:
+    """Roll Legendary 10% and Extraordinary 90% within the rarity outcome."""
+
+    return "Epic" if rng.random() < 0.10 else "Rare"
 
 
 def _premium_trader_reward(
     static_database_path: str | Path,
-    player_level: int,
     rng: random.Random,
+    class_name: str,
+    cube_tier: int,
 ) -> ChestReward:
     database = sqlite3.connect(
         f"file:{Path(static_database_path).as_posix()}?mode=ro", uri=True
@@ -135,34 +142,62 @@ def _premium_trader_reward(
             for entry in str(row[0] if row else "").replace(",", ";").split(";")
             if entry.strip()
         ]
-        candidates: list[tuple[str, str]] = []
+        candidates: list[tuple[str, str, bool]] = []
         for offer_id in offer_ids:
             offer = database.execute(
-                "SELECT Item, Rarity FROM _Template_Offer WHERE Id=?",
+                "SELECT Item, Rarity, OfferCategory, EventId "
+                "FROM _Template_Offer WHERE Id=?",
                 (offer_id,),
             ).fetchone()
             if offer is None:
+                continue
+            # The hub shop also exposes Premium Day inventory through the
+            # PrivilegedDaily category. Mystic Cubes use only the trader's
+            # regular Privileged stock, never event-only offers.
+            if (
+                str(offer[2] or "") != "Privileged"
+                or str(offer[3] or "").strip()
+            ):
                 continue
             template_id = str(offer[0] or "").split(",", 1)[0].strip()
             if not template_id:
                 continue
             item = database.execute(
-                "SELECT ItemCategory FROM _Template_Item WHERE Id=?",
+                "SELECT ItemCategory, CharClass, SlotType "
+                "FROM _Template_Item WHERE Id=?",
                 (template_id,),
             ).fetchone()
             if item is None:
                 continue
             category = str(item[0] or "")
+            if category == "Key" and template_id != _SECRET_LAIR_KEY:
+                continue
             unique = str(offer[1] or "") == "Unique"
-            if category in _PREMIUM_TRADER_CATEGORIES or unique:
-                candidates.append((template_id, category))
+            if not (
+                category in _PREMIUM_TRADER_CATEGORIES or unique
+            ):
+                continue
+            if not item_matches_character_class(
+                {
+                    "Id": template_id,
+                    "CharClass": item[1],
+                    "SlotType": item[2],
+                },
+                class_name,
+            ):
+                continue
+            candidates.append((template_id, category, bool(item[2])))
         if not candidates:
-            raise ValueError("the Premium Trader offers no cube-eligible stock")
-        template_id, _category = rng.choice(candidates)
+            raise ValueError(
+                "the Premium Trader has no cube-eligible offers for "
+                f"{class_name!r}"
+            )
+        template_id, _category, is_equipment = rng.choice(candidates)
     finally:
         database.close()
     return ChestReward(
         load_purchase_item_definition(static_database_path, template_id), 1,
+        item_tier=cube_tier if is_equipment else None,
     )
 
 
@@ -171,6 +206,7 @@ def _rarity_reward(
     class_name: str,
     player_level: int,
     rarity: str,
+    cube_tier: int,
     rng: random.Random,
 ) -> ChestReward:
     roll = roll_equipment_reward(
@@ -186,6 +222,7 @@ def _rarity_reward(
         item_level=roll.item_level,
         rarity=roll.rarity,
         appearance=roll.appearance,
+        item_tier=cube_tier,
     )
 
 
@@ -220,13 +257,14 @@ def _lost_legacy_reward(
     static_database_path: str | Path,
     class_name: str,
     player_level: int,
+    cube_tier: int,
     rng: random.Random,
 ) -> ChestReward:
     set_id = LOST_LEGACY_SETS.get(str(class_name).casefold())
     if set_id is None:
-        # An unknown class still gets a valid set piece from the Warrior set
-        # rather than an empty cube.
-        set_id = LOST_LEGACY_SETS["warrior"]
+        raise ValueError(
+            f"no Lost Legacy Mystic Cube set exists for {class_name!r}"
+        )
     database = sqlite3.connect(
         f"file:{Path(static_database_path).as_posix()}?mode=ro", uri=True
     )
@@ -257,6 +295,7 @@ def _lost_legacy_reward(
         load_purchase_item_definition(static_database_path, template_id),
         1,
         item_level=max(1, int(player_level)),
+        item_tier=cube_tier,
     )
 
 

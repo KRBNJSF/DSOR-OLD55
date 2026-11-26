@@ -60,6 +60,13 @@ class MonsterCastMovementTests(unittest.TestCase):
         for definition in definitions:
             with self.subTest(skill=definition.resource_id):
                 self.use_encounter(encounter, template)
+                if definition.hidden:
+                    # This test isolates motion locks, so let Grimmag's
+                    # otherwise phase-gated torrent cast. Hidden-skill
+                    # locking itself is covered by the boss phase tests.
+                    self.combat._monster_hidden_skill_unlocked = (
+                        lambda _actor_id, _resource_id, *, now: True
+                    )
                 # Grimmag's BehaviorType is StaticStrategy, so its runtime
                 # run speed is 0; give it its authored RunSpeed to see the
                 # chase resume once the cast's motion lock ends.

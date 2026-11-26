@@ -64,7 +64,9 @@ class ItemUpgradeMutation:
     final: InventoryInfo
     item: ItemInfo
     currency: CurrencyChanged
-    cost: int
+    glyph_cost: int
+    andermant_cost: int
+    glyphs_purchased: int
     old_level: int
     new_level: int
     next_item_id: int
@@ -131,13 +133,15 @@ def normalize_server_upgraded_item_levels(
     return tuple(changed)
 
 
-def _item_upgrade_cost(
+def _item_upgrade_glyph_cost(
     connection: sqlite3.Connection,
     item: ItemInfo,
     *,
     upgrade_count: int,
     price_kind: str,
 ) -> int:
+    """Sum the table's glyph price rows for the requested level range."""
+
     kind = str(price_kind).capitalize()
     if kind not in {"Smith", "Enchanter"}:
         raise ValueError(f"unsupported item-upgrade workbench {price_kind!r}")
@@ -195,8 +199,10 @@ def _item_upgrade_cost(
     table = f"_Template_ItemUpgradePrice{kind}"
     start_level = max(0, int(item.item_level))
     target_level = start_level + int(upgrade_count)
+    # PriceFactor applies to the Andermant quote. Glyphs use the base price
+    # scaled by the item's equipment slot factor.
     rows = connection.execute(
-        f'SELECT Level, "{price_column}", PriceFactor, "{factor_column}" '
+        f'SELECT Level, "{price_column}", "{factor_column}" '
         f'FROM "{table}" WHERE Level>? AND Level<=? ORDER BY Level',
         (start_level, target_level),
     ).fetchall()
@@ -208,7 +214,6 @@ def _item_upgrade_cost(
     total = sum(
         max(0.0, float(row[1] or 0))
         * max(0.0, float(row[2] or 0))
-        * max(0.0, float(row[3] or 0))
         for row in rows
     )
     cost = max(0, int(total + 0.5))
@@ -217,6 +222,31 @@ def _item_upgrade_cost(
             f"item {item.template_id!r} has no positive {kind} upgrade cost"
         )
     return cost
+
+
+def _andermant_glyph_conversion_factor(
+    connection: sqlite3.Connection,
+) -> float:
+    row = connection.execute(
+        "SELECT AndermantGCConversionFactor FROM _Globals LIMIT 1"
+    ).fetchone()
+    if row is None:
+        raise ValueError("static database has no _Globals row")
+    factor = float(row[0])
+    if not factor > 0:
+        raise ValueError("invalid Andermant to glyph conversion factor")
+    return factor
+
+
+def _andermant_cost_for_glyphs(glyphs: int, factor: float) -> int:
+    """Return the smallest Andermant amount that buys ``glyphs``."""
+
+    cost = int(glyphs / factor)
+    while cost * factor < glyphs:
+        cost += 1
+    while cost > 1 and (cost - 1) * factor >= glyphs:
+        cost -= 1
+    return max(1, cost)
 
 
 def upgrade_item_level(
@@ -229,7 +259,7 @@ def upgrade_item_level(
     next_item_id: int,
     price_kind: str = "Smith",
 ) -> ItemUpgradeMutation:
-    """Upgrade an owned item and debit its authored Andermant price."""
+    """Upgrade an owned item with Glyphs, buying only a shortfall."""
 
     requested_delta = int(upgrade_count)
     if requested_delta <= 0 or requested_delta > 255:
@@ -263,18 +293,27 @@ def upgrade_item_level(
                 f"{base_level} targets level {new_level}; R225 client "
                 f"maximum is {maximum_level}"
             )
-        cost = _item_upgrade_cost(
+        glyph_cost = _item_upgrade_glyph_cost(
             connection,
             item,
             upgrade_count=applied_count,
             price_kind=price_kind,
         )
+        glyphs = int(currency.glyph_of_power)
+        glyphs_purchased = max(0, glyph_cost - glyphs)
+        andermant_cost = 0
+        if glyphs_purchased:
+            factor = _andermant_glyph_conversion_factor(connection)
+            andermant_cost = _andermant_cost_for_glyphs(
+                glyphs_purchased, factor
+            )
     finally:
         connection.close()
-    if int(currency.andermant) < cost:
+    if int(currency.andermant) < andermant_cost:
         raise ValueError(
-            f"item upgrade requires {cost} Andermant; "
-            f"balance is {currency.andermant}"
+            f"item upgrade needs {glyph_cost} Glyphs of Power; balance is "
+            f"{glyphs}; buying the missing {glyphs_purchased} Glyphs costs "
+            f"{andermant_cost} Andermant; balance is {currency.andermant}"
         )
 
     if int(getattr(item, "upgrade_base_level", 0)) <= 0:
@@ -287,7 +326,8 @@ def upgrade_item_level(
     mutation = builder.finish()
     updated_currency = replace(
         currency,
-        currency_type=int(currency.andermant) - cost,
+        currency_type=int(currency.andermant) - andermant_cost,
+        delta=glyphs + glyphs_purchased - glyph_cost,
         notify=True,
     )
     upgraded_item = next(
@@ -301,7 +341,9 @@ def upgrade_item_level(
         final=mutation.final,
         item=copy.deepcopy(upgraded_item),
         currency=updated_currency,
-        cost=cost,
+        glyph_cost=glyph_cost,
+        andermant_cost=andermant_cost,
+        glyphs_purchased=glyphs_purchased,
         old_level=old_level,
         new_level=new_level,
         next_item_id=mutation.next_item_id,

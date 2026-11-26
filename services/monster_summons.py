@@ -266,14 +266,27 @@ class MonsterSummonService:
                 added = combat.add_runtime_monsters(
                     group, definitions, ammo_vulnerabilities=ammo
                 )
-                combat.monster_summoned_actor_ids.setdefault(
-                    request.caster_actor_id, set()
-                ).update(int(actor_id) for actor_id in added)
+                if not request.survives_caster_death:
+                    combat.monster_summoned_actor_ids.setdefault(
+                        request.caster_actor_id, set()
+                    ).update(int(actor_id) for actor_id in added)
                 # Summoned into a fight: they join it at once.
                 combat.activate_monsters(tuple(added))
-                combat.register_temporary_monster_summons(
-                    request.caster_actor_id, added, lifetime=lifetime, now=time.perf_counter(),
-                )
+                if request.survives_caster_death:
+                    if lifetime > 0:
+                        for actor_id in added:
+                            combat.monster_summoned_actor_ids.setdefault(
+                                int(actor_id), set()
+                            ).add(int(actor_id))
+                            combat.register_temporary_monster_summons(
+                                actor_id, (actor_id,), lifetime=lifetime,
+                                now=time.perf_counter(),
+                            )
+                else:
+                    combat.register_temporary_monster_summons(
+                        request.caster_actor_id, added, lifetime=lifetime,
+                        now=time.perf_counter(),
+                    )
                 if lifetime > 0 and combat.monster_summon_lifecycle is None:
                     runtime = getattr(session, "gameplay_map_event_runtime", None)
                     scheduler = getattr(runtime, "scheduler", None) or getattr(session, "gameplay_deadline_scheduler", None)

@@ -27,6 +27,15 @@ from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
 from dso_server.protocol.player_init_protocol import SKILL_BOOK_INFO_COMMAND
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
 from dso_server.gameplay.crafting_outputs import resolve_crafting_outputs
+from dso_server.gameplay.dynamic_crafting import (
+    apply_dynamic_equipment_craft,
+    apply_equipment_recipe_mutation,
+    apply_unique_item_reroll,
+    is_dynamic_crafting_recipe,
+)
+from dso_server.protocol.inventory_economy_protocol import (
+    resolve_crafting_ingredients,
+)
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
 )
@@ -747,8 +756,8 @@ class InventoryInteractionService:
                     definition.position[2] - player_position[2],
                 ) <= 8.0
         if in_interaction_range:
-            # An encounter advances CompleteTasks first, so the dialog that
-            # follows already offers the turn-in (retail order).
+            # Resolve the encounter, including any same-NPC hand-in it
+            # unlocks, before building the dialog shown to the client.
             CharacterService._quest_on_npc_encounter(
                 self, s, definition.template_id,
             )
@@ -1021,6 +1030,9 @@ class InventoryInteractionService:
                 request.recipe_id,
                 selected_template_ids=selected_template_ids,
             )
+            ingredients = resolve_crafting_ingredients(
+                recipe, selected_template_ids
+            )
             craft_count = crafting_execution_count(recipe, request)
             if int(character.level) < recipe.minimum_level:
                 raise ValueError("character level is below recipe unlock")
@@ -1032,47 +1044,130 @@ class InventoryInteractionService:
                 raise ValueError(
                     "recipe is not present in the character recipe book"
                 )
-            outputs = resolve_crafting_outputs(self.static_database_path, recipe)
-            output_amount = craft_count * sum(output.amount for output in outputs)
-            from dso_server.protocol.consumable_protocol import load_consumable_catalog
-            consumables = load_consumable_catalog(self.static_database_path)
-            consumable_amount = craft_count * sum(
-                output.amount for output in outputs
-                if consumables.definition(output.template_id) is not None
-            )
             builder = InventoryMutationBuilder(inventory, next_item_id)
             equipment_before = copy.deepcopy(inventory.equipment_slots)
-            for template_id, ingredient_amount in recipe.ingredients:
-                builder.consume_template(
-                    template_id,
-                    ingredient_amount * craft_count,
-                    preferred_item_ids=request.item_ids,
-                    preserve_item_ids=True,
+            consumable_amount = 0
+            special_equipment_result_ids = set()
+            reroll_glyph_compensation = 0
+            is_unique_reroll = (
+                recipe.crafting_recipe_type == "ItemUpgrade"
+                and recipe.result_template_id.startswith("REROLL_")
+            )
+            if is_unique_reroll:
+                reroll_result_ids, reroll_glyph_compensation = apply_unique_item_reroll(
+                    self.static_database_path,
+                    recipe,
+                    builder,
+                    request.item_ids,
+                    class_name=CLASS_NAMES[int(character.class_id)],
                 )
-            result_item_ids = set()
-            for output in outputs:
-                result_definition = load_purchase_item_definition(
-                    self.static_database_path, output.template_id,
+                result_item_ids = set(reroll_result_ids)
+                output_amount = craft_count
+            elif (
+                equipment_recipe_result_ids := apply_equipment_recipe_mutation(
+                    self.static_database_path,
+                    recipe,
+                    builder,
+                    request.item_ids,
+                    ingredients,
+                    class_name=CLASS_NAMES[int(character.class_id)],
+                    map_difficulty=int(s.gameplay_map_difficulty),
                 )
-                previous_changes = len(builder.changed_items)
-                builder.add_item(
-                    result_definition, craft_count * int(output.amount),
+            ) is not None:
+                if craft_count != 1:
+                    raise ValueError(
+                        "equipment upgrade and refresh recipes only support one execution"
+                    )
+                result_item_ids = set(equipment_recipe_result_ids)
+                output_amount = 1
+            elif is_dynamic_crafting_recipe(recipe):
+                result_item_ids = set(
+                    apply_dynamic_equipment_craft(
+                        self.static_database_path,
+                        recipe,
+                        builder,
+                        request.item_ids,
+                        class_name=CLASS_NAMES[int(character.class_id)],
+                    )
+                )
+                output_amount = craft_count
+            else:
+                outputs = resolve_crafting_outputs(
+                    self.static_database_path,
+                    recipe,
+                    class_name=CLASS_NAMES[int(character.class_id)],
                     item_level=max(1, int(character.level)),
+                    selected_template_ids=selected_template_ids,
                 )
-                result_item_ids.update(
-                    int(item.item_id) for item in builder.changed_items[previous_changes:]
+                output_amount = craft_count * sum(
+                    output.amount for output in outputs
                 )
+                from dso_server.protocol.consumable_protocol import load_consumable_catalog
+                consumables = load_consumable_catalog(self.static_database_path)
+                consumable_amount = craft_count * sum(
+                    output.amount for output in outputs
+                    if consumables.definition(output.template_id) is not None
+                )
+                for template_id, ingredient_amount in ingredients:
+                    builder.consume_template(
+                        template_id,
+                        ingredient_amount * craft_count,
+                        preferred_item_ids=request.item_ids,
+                        preserve_item_ids=True,
+                    )
+                result_item_ids = set()
+                for output in outputs:
+                    result_definition = load_purchase_item_definition(
+                        self.static_database_path, output.template_id,
+                    )
+                    previous_changes = len(builder.changed_items)
+                    builder.add_item(
+                        result_definition, craft_count * int(output.amount),
+                        item_level=max(
+                            1,
+                            int(
+                                output.item_level
+                                if output.item_level is not None
+                                else character.level
+                            ),
+                        ),
+                    )
+                    added_ids = {
+                        int(item.item_id)
+                        for item in builder.changed_items[previous_changes:]
+                    }
+                    result_item_ids.update(added_ids)
+                    if output.rarity is not None:
+                        for item_id in added_ids:
+                            added_item = builder.item(item_id)
+                            added_item.field_08 = int(output.rarity)
+                            if output.item_level is not None:
+                                added_item.item_level = int(output.item_level)
+                        special_equipment_result_ids.update(added_ids)
+                        updated_by_id = {
+                            int(item.item_id): copy.deepcopy(item)
+                            for item in builder.inventory.items
+                            if int(item.item_id) in added_ids
+                        }
+                        builder.changed_items = [
+                            copy.deepcopy(updated_by_id.get(int(item.item_id), item))
+                            for item in builder.changed_items
+                        ]
             result_row = prime_world_loot_cache(
                 self.static_database_path
             ).items_by_id.get(recipe.result_template_id)
-            if str((result_row or {}).get("ItemCategory") or "") in {
-                "MercenaryJewelry",
-                "MercenaryDefenseBackitem",
-            }:
+            if (
+                special_equipment_result_ids
+                or str((result_row or {}).get("ItemCategory") or "")
+                in {"MercenaryJewelry", "MercenaryDefenseBackitem"}
+            ):
                 crafted_item_ids = tuple(
-                    int(item.item_id)
-                    for item in builder.changed_items
-                    if item.template_id == recipe.result_template_id
+                    special_equipment_result_ids
+                    or {
+                        int(item.item_id)
+                        for item in builder.changed_items
+                        if item.template_id == recipe.result_template_id
+                    }
                 )
                 enchanted_item_ids = roll_new_equipment_enchantments(
                     self.static_database_path,
@@ -1131,12 +1226,21 @@ class InventoryInteractionService:
                 total_price,
                 ic_balance=ic_balance,
             )
+            if reroll_glyph_compensation:
+                updated_currency = replace(
+                    updated_currency,
+                    delta=(
+                        int(updated_currency.glyph_of_power)
+                        + reroll_glyph_compensation
+                    ),
+                    notify=True,
+                )
             result_items = tuple(
                 copy.deepcopy(item)
                 for item in mutation.changed_items
                 if int(item.item_id) in result_item_ids
             )
-            if not result_items:
+            if not result_items and not is_unique_reroll:
                 raise ValueError(
                     "crafting mutation did not publish its result item"
                 )

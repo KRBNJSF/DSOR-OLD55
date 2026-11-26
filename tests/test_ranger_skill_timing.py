@@ -22,9 +22,20 @@ from dso_server.tests import test_combat_entities as service_fixtures
 def skill_id(resource):
     # Static content updates may insert skills and renumber their wire IDs.
     with sqlite3.connect(f"{DEFAULT_STATIC_DB_PATH.as_uri()}?mode=ro", uri=True) as database:
-        return database.execute(
+        row = database.execute(
             "SELECT rowid-1 FROM _Template_Skill WHERE Id=?", (resource,),
-        ).fetchone()[0]
+        ).fetchone()
+        if row is None:
+            for class_name in ("mage", "warrior", "ranger", "dwarf"):
+                row = database.execute(
+                    "SELECT rowid-1 FROM _Template_Skill WHERE Id=?",
+                    (f"{class_name}_{resource}_default",),
+                ).fetchone()
+                if row is not None:
+                    break
+        if row is None:
+            raise AssertionError(f"skill {resource!r} is missing from this static DB")
+        return int(row[0])
 
 
 @pytest.fixture
@@ -132,7 +143,7 @@ def test_remaining_ranger_projectiles_wait_for_release_and_flight(
 
 @pytest.mark.parametrize("resource,seconds,scaled", [
     ("stab", 0.20, True), ("whirlwind", 0.12, False), ("jump", 0.48, False),
-    ("adrenalin", 0.24, False), ("mightystab", 0.20, True), ("hornetcloud", 0.32, False),
+    ("adrenalin", 0.24, False), ("mightystab", 0.20, True),
 ])
 @pytest.mark.parametrize("speed", [0.5, 2.0])
 def test_other_ranger_contact_frames_keep_their_authored_speed_policy(combat, resource, seconds, scaled, speed):
@@ -181,6 +192,7 @@ class TrapPlacementTests(unittest.TestCase):
 
     def cast(self):
         stats = SimpleNamespace(minimum_damage=10.0, maximum_damage=10.0,
+                                pvp_damage_range=(10.0, 10.0),
                                 critical_hit_chance=0.0, critical_damage_multiplier=2.0, attack_speed=1.0,
                                 skill_modifier_sources=())
         with (

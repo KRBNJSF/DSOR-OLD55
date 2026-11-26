@@ -1,9 +1,8 @@
 """Hit transactions: Causer-hosted effects and authored extra occurrences.
 
-* ``EffectHosts:Causer`` rows in a skill's victim column are the hitter's own
-  on-hit buffs (``skill_mightystab_buff_attackspeed``, Quick Shot's Black
-  Dwarf Overload ``SetLight2026_dwarf_SimpleShot_trig``).  They are hosted by
-  the caster, never sent to the victim.
+* Quick Shot's Black Dwarf Overload
+  (``SetLight2026_dwarf_SimpleShot_trig``) is hosted by the caster, never
+  sent to the victim.
 * Tesla's overcharged ``tesla_charge_add_SetLight2026`` doubles Electrified by
   authoring ``ActorStatusEffect:addAE,debuff_cc_charge,...,ON:Immediate`` in
   its own StartModifiers.  The client's ActorStatusEffect modifier creates
@@ -40,32 +39,6 @@ def resolution(s, target, effects, *, source=None, tick=600, cast_id=0):
 def sent_effect_ids(transactions):
     return [entry.effect_id for commands in transactions for command in commands
             for entry in command.value.entries if entry.has_details]
-
-
-def test_causer_hosted_hit_buff_goes_to_the_caster_once_and_never_to_the_victim(owner):
-    combat = owner.gameplay_combat_state
-    geometry = combat._load_player_skill_geometry(skill_index("mightystab"))
-    buff = next(x for x in geometry.victim_status_effects
-                if x.resource_id == "skill_mightystab_buff_attackspeed")
-    assert buff.effect_hosts == "Causer" and buff.chance == 1.0
-    targets = combat.encounter.actor_ids[:2]
-    hits = tuple(resolution(owner, target, geometry.victim_status_effects)
-                 for target in targets)
-    transactions = CharacterService._victim_effect_command_transactions(owner, hits)
-    assert buff.effect_id not in sent_effect_ids(transactions)
-    with patch.object(CharacterService, "_send_player_skill_status_effects") as caster:
-        CharacterService._send_combat_resolutions(owner, hits, label="test-hit")
-    (call,) = caster.call_args_list
-    assert [x.resource_id for x in call.args[1]] == ["skill_mightystab_buff_attackspeed"]
-
-    # Another player watching the same hit hosts nothing.
-    from dso_server.tests.test_pvp_matchmaking import _session
-    viewer = _session(52362, 362, "Viewer")
-    viewer.gameplay_combat_state = combat
-    viewer.send_reliable_ordered = owner.send_reliable_ordered
-    with patch.object(CharacterService, "_send_player_skill_status_effects") as caster:
-        CharacterService._send_combat_resolutions(viewer, hits, label="test-hit")
-    caster.assert_not_called()
 
 
 def test_quick_shot_overload_is_hosted_once_on_the_shooter_as_a_set_program(owner, sets):

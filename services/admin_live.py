@@ -28,7 +28,7 @@ from dso_server.protocol.pvp_match_protocol import (
 )
 from dso_server.protocol.reward_protocol import (
     NOTIFICATION_COMMAND, OCP_BOOKING_NOTIFICATION_KIND, OCP_BOOKING_NOTIFICATION_VALUES,
-    OCPBookingReward, ocp_booking_notification_payload,
+    OCPBookingReward, ocp_booking_notification_payloads,
 )
 from dso_server.protocol.skill_book_protocol import experience_commands
 from dso_server.runtime.admin_commands import AdminCommandQueue, call_admin_command
@@ -143,8 +143,8 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
         if mutations
         else {}
     )
-    notices = []
-    for index, entry in enumerate(entries):
+    rewards = []
+    for entry in entries:
         resource = entry['resource']
         template = (resource if entry['kind'] == 'item' else
                     GAME_CURRENCY_BY_NAME[resource].wire_id if resource in GAME_CURRENCY_BY_NAME else _CURRENCY_TEMPLATES[resource])
@@ -156,12 +156,12 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
             rarity = EQUIPMENT_RARITIES[rarity_idx]
         else:
             rarity = 'Common'
-        guid = booking_notification_guid(booking['id'], index)
-        payload = ocp_booking_notification_payload(OCPBookingReward('cms', template, entry['amount'], rarity), guid)
-        payload['ingameTransactionId'] = ((booking['id'] + index) & 0x7FFFFFFF) or 1
-        payload['cmsBookingId'] = booking['id']
-        payload['cmsGrantIndex'] = index
-        notices.append(make_notification_entry(OCP_BOOKING_NOTIFICATION_KIND, guid, OCP_BOOKING_NOTIFICATION_VALUES, payload))
+        rewards.append(OCPBookingReward('cms', template, entry['amount'], rarity))
+    guid = booking_notification_guid(booking['id'])
+    payload = ocp_booking_notification_payloads(tuple(rewards), guid)
+    payload['ingameTransactionId'] = (booking['id'] & 0x7FFFFFFF) or 1
+    notices = (make_notification_entry(
+        OCP_BOOKING_NOTIFICATION_KIND, guid, OCP_BOOKING_NOTIFICATION_VALUES, payload),)
     # The notification is shown immediately, but the inventory/currency delta
     # is withheld until the player confirms it (Accept). Server state is still
     # committed at delivery; only client materialization waits for the ack.

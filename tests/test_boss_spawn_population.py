@@ -8,8 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from dso_server.gameplay import event_spawn_areas, local_monster_state as population
-from dso_server.gameplay.boss_encounter_policy import select_boss_spawn_rows
+from dso_server.gameplay.boss_encounter_policy import (
+    _is_concrete_boss,
+    is_boss_rank,
+    resolve_boss_template_id,
+    select_boss_spawn_rows,
+)
 from dso_server.gameplay.local_map_state import map_database_path
+from dso_server.gameplay.map_event_state import (
+    MapEventRuntime,
+    load_map_event_content,
+    load_map_signal_catalog,
+)
 from dso_server.gameplay.pathengine_navigation import NavigationError
 from dso_server.paths import DEFAULT_STATIC_DB_PATH as DATABASE
 from dso_server.protocol.gameplay_protocol import NewMonsterServerCommand
@@ -51,7 +61,13 @@ def test_kingscity_has_one_anchored_sargon_and_the_authored_support(difficulty):
     monsters = actors(encounter)
     counts = Counter(m.template_id for m in monsters)
     assert counts[SARGON] == 1
-    assert counts["reactivation_guardian_minispider_01"] == 9
+    with sqlite3.connect(map_database_path(DATABASE, KINGS)) as db:
+        authored_guardians = db.execute(
+            "SELECT COUNT(*) FROM _Instance_SpawnPoint WHERE NpcId=? "
+            "AND COALESCE(AlliedToPlayer, 0)=0",
+            ("reactivation_guardian_minispider_01",),
+        ).fetchone()[0]
+    assert counts["reactivation_guardian_minispider_01"] == authored_guardians
     boss = next(m for m in monsters if m.template_id == SARGON)
     assert boss.position == pytest.approx(authored_boss_position(KINGS, SARGON))
     for template in (SUPPORT, "reactivation_normal_beast_hound_01",
@@ -69,10 +85,12 @@ def test_kingscity_has_one_anchored_sargon_and_the_authored_support(difficulty):
 @pytest.mark.parametrize("map_id,template", EVENT_CASES)
 @pytest.mark.parametrize("difficulty", [0, 3])
 def test_event_dungeons_do_not_repeat_their_fixed_boss(map_id, template, difficulty):
+    if not map_database_path(DATABASE, map_id).is_file():
+        pytest.skip("this map database is not included in the local content set")
     monsters = actors(population.load_local_monster_encounter(
         DATABASE, map_id, scaling_difficulty=difficulty,
     ))
-    bosses = [m for m in monsters if m.rank.casefold().startswith("rank_boss")]
+    bosses = [m for m in monsters if is_boss_rank(m.rank)]
     assert [m.template_id for m in bosses] == [template]
     position = authored_boss_position(map_id, template)
     # Grounding can correct the authored height; the boss stays at the marker.
@@ -147,3 +165,251 @@ def test_story_boss_phase_markers_and_support_are_preserved():
     rows = ((1, b"first", SARGON, 10), (2, b"later", SARGON, 20),
             (3, b"support", SUPPORT, 10))
     assert select_boss_spawn_rows(DATABASE, KINGS, rows) == rows
+
+
+@pytest.mark.parametrize(
+    "difficulty,expected",
+    [
+        (0, "e_zah_01_boss_horseman_01"),
+        (1, "e_zah_01_boss_horseman_02"),
+        (2, "e_zah_01_boss_horseman_03"),
+    ],
+)
+def test_zahir_selects_one_co_located_horseman_tier(difficulty, expected):
+    map_id = "e_zah_01_dun_boss_01"
+    with sqlite3.connect(map_database_path(DATABASE, map_id)) as db:
+        rows = tuple(db.execute(
+            "SELECT rowid, Transform, NpcId, COALESCE(EventSetRow, -1) "
+            "FROM _Instance_SpawnPoint WHERE NpcId LIKE '%horseman%' "
+            "ORDER BY rowid",
+        ))
+    selected = select_boss_spawn_rows(
+        DATABASE, map_id, rows, scaling_difficulty=difficulty,
+    )
+    assert [row[2] for row in selected] == [expected]
+    event_rows = tuple(
+        (
+            row[0],
+            tuple(struct.unpack("<16f", bytes(row[1]))[12:15]),
+            row[2],
+            row[3],
+        )
+        for row in rows
+    )
+    event_selected = select_boss_spawn_rows(
+        DATABASE, map_id, event_rows, scaling_difficulty=difficulty,
+    )
+    assert [row[2] for row in event_selected] == [expected]
+
+
+@pytest.mark.parametrize(
+    "event_set,difficulty,expected",
+    [
+        (301, 0, "e_sar_dun_miniboss_sargon_01"),
+        (301, 3, "e_sar_dun_hard_miniboss_sargon_01"),
+        (305, 0, "e_sar_05_miniboss_sargon_01"),
+        (305, 3, "e_sar_05_miniboss_sargon_01_hard"),
+    ],
+)
+def test_sargon_event_rows_spawn_one_difficulty_variant(
+    event_set, difficulty, expected,
+):
+    map_id = "e_a0305_dun_sar_01"
+    runtime = MapEventRuntime(
+        load_map_event_content(DATABASE, map_id),
+        load_map_signal_catalog(DATABASE),
+        instance_key=(map_id, event_set, difficulty),
+        initial_flags=frozenset(),
+        scaling_difficulty=difficulty,
+    )
+    event_rows = runtime.gated_spawn_rows({event_set})
+    selected = select_boss_spawn_rows(
+        DATABASE,
+        map_id,
+        tuple(
+            (row.row_id, row.position, row.template_id, row.event_set_row)
+            for row in event_rows
+        ),
+        scaling_difficulty=difficulty,
+    )
+    assert [row[2] for row in selected if "sargon" in row[2]] == [expected]
+
+
+def test_sargon_phases_wait_for_their_own_map_event():
+    map_id = "e_a0305_dun_sar_01"
+
+    def boss_templates(active_flags):
+        encounter = population.load_local_monster_encounter(
+            DATABASE, map_id, include_spawn_areas=False,
+            active_event_flags=frozenset(active_flags),
+        )
+        return [
+            actor.template_id for actor in actors(encounter)
+            if is_boss_rank(actor.rank)
+        ]
+
+    assert boss_templates(()) == []
+    assert boss_templates(("sargon_event_01",)) == [
+        "e_sar_dun_miniboss_sargon_01",
+    ]
+    assert boss_templates(("sargon_event_05",)) == [
+        "e_sar_05_miniboss_sargon_01",
+    ]
+
+
+def test_grimmag_phase_one_deduplicates_identical_bosses_at_one_point():
+    map_id = "pw002_alliance_fortress_01_dun"
+    with sqlite3.connect(map_database_path(DATABASE, map_id)) as db:
+        rows = tuple(db.execute(
+            "SELECT rowid, Transform, NpcId, COALESCE(EventSetRow, -1) "
+            "FROM _Instance_SpawnPoint WHERE NpcId IN (?, ?) "
+            "ORDER BY rowid",
+            (
+                "pw002_01_boss_grimmag_phase_01A",
+                "pw002_01_boss_grimmag_phase_01B",
+            ),
+        ))
+    selected = select_boss_spawn_rows(DATABASE, map_id, rows)
+    assert [row[2] for row in selected] == [
+        "pw002_01_boss_grimmag_phase_01A",
+    ]
+
+
+def test_khalys_approach_boss_selects_one_variant_across_entry_and_event_rows():
+    map_id = "a0404_culttower03"
+    with sqlite3.connect(map_database_path(DATABASE, map_id)) as db:
+        rows = tuple(db.execute(
+            "SELECT rowid, Transform, NpcId, COALESCE(EventSetRow, -1) "
+            "FROM _Instance_SpawnPoint WHERE rowid BETWEEN 1 AND 11 "
+            "ORDER BY rowid"
+        ))
+    entry_rows = tuple(row for row in rows if int(row[3]) == -1)
+    event_rows = tuple(row for row in rows if int(row[3]) == 131)
+
+    for difficulty, expected_template, expected_event_set in (
+        (0, "a0404_normal_boss_cultistleader", -1),
+        (3, "a0404_normal_boss_cultistleader_scale", 131),
+    ):
+        selected = (
+            select_boss_spawn_rows(
+                DATABASE, map_id, entry_rows,
+                scaling_difficulty=difficulty,
+            )
+            + select_boss_spawn_rows(
+                DATABASE, map_id, event_rows,
+                scaling_difficulty=difficulty,
+            )
+        )
+        assert [(row[2], int(row[3])) for row in selected] == [
+            (expected_template, expected_event_set),
+        ]
+
+
+def test_all_map_boss_event_groups_have_no_selected_spawn_overlaps():
+    """Exercise each authored boss row at the supported difficulty tiers."""
+
+    overlapping = []
+    for map_path in sorted((DATABASE.parent.parent / "maps").glob("*.db4")):
+        map_id = map_path.stem
+        try:
+            with sqlite3.connect(
+                f"file:{map_path.as_posix()}?mode=ro", uri=True,
+            ) as db:
+                rows = tuple(db.execute(
+                    "SELECT rowid, Transform, NpcId, "
+                    "COALESCE(EventSetRow, -1) "
+                    "FROM _Instance_SpawnPoint "
+                    "WHERE TRIM(COALESCE(NpcId, ''))<>'' "
+                    "AND COALESCE(AlliedToPlayer, 0)=0 ORDER BY rowid"
+                ))
+        except sqlite3.Error:
+            continue
+
+        for difficulty in (0, 3, 8):
+            selected = select_boss_spawn_rows(
+                DATABASE, map_id, rows, scaling_difficulty=difficulty,
+            )
+            groups = {}
+            for row in selected:
+                template_id = str(row[2])
+                if not _is_concrete_boss(DATABASE, template_id):
+                    continue
+                transform = row[1]
+                if isinstance(transform, (bytes, bytearray, memoryview)):
+                    if len(transform) != 64:
+                        continue
+                    position = struct.unpack("<16f", bytes(transform))[12:15]
+                elif isinstance(transform, (tuple, list)) and len(transform) >= 3:
+                    position = transform[:3]
+                else:
+                    continue
+                groups.setdefault(int(row[3]), []).append(
+                    (template_id, tuple(float(v) for v in position))
+                )
+
+            for event_set, actors_in_group in groups.items():
+                for index, (template, point) in enumerate(actors_in_group):
+                    for other_template, other_point in actors_in_group[index + 1:]:
+                        distance_squared = sum(
+                            (point[axis] - other_point[axis]) ** 2
+                            for axis in range(3)
+                        )
+                        if distance_squared <= 0.15 ** 2:
+                            overlapping.append((
+                                map_id, difficulty, event_set,
+                                template, other_template, point,
+                            ))
+
+    assert not overlapping, overlapping[:20]
+
+
+def test_every_authored_boss_event_group_selects_a_spawn_on_some_tier():
+    """Ensure no boss-bearing map event group is lost by tier selection."""
+
+    unspawnable = []
+    for map_path in sorted((DATABASE.parent.parent / "maps").glob("*.db4")):
+        map_id = map_path.stem
+        try:
+            with sqlite3.connect(
+                f"file:{map_path.as_posix()}?mode=ro", uri=True,
+            ) as db:
+                rows = tuple(db.execute(
+                    "SELECT rowid, Transform, NpcId, "
+                    "COALESCE(EventSetRow, -1) "
+                    "FROM _Instance_SpawnPoint "
+                    "WHERE TRIM(COALESCE(NpcId, ''))<>'' "
+                    "AND COALESCE(AlliedToPlayer, 0)=0 ORDER BY rowid"
+                ))
+        except sqlite3.Error:
+            continue
+
+        groups = {}
+        for row in rows:
+            authored_template = str(row[2])
+            template_id = resolve_boss_template_id(
+                DATABASE, authored_template,
+            ) or authored_template
+            if _is_concrete_boss(DATABASE, template_id):
+                groups.setdefault(int(row[3]), []).append(row)
+
+        for event_set, boss_rows in groups.items():
+            selected_bosses = set()
+            for difficulty in (0, 3, 8):
+                selected = select_boss_spawn_rows(
+                    DATABASE, map_id, tuple(boss_rows),
+                    scaling_difficulty=difficulty,
+                )
+                for row in selected:
+                    authored_template = str(row[2])
+                    template_id = resolve_boss_template_id(
+                        DATABASE, authored_template,
+                    ) or authored_template
+                    if _is_concrete_boss(DATABASE, template_id):
+                        selected_bosses.add(template_id)
+            if not selected_bosses:
+                unspawnable.append((
+                    map_id, event_set,
+                    tuple(sorted({str(row[2]) for row in boss_rows})),
+                ))
+
+    assert not unspawnable, unspawnable[:20]

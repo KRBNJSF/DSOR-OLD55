@@ -7,7 +7,10 @@ import threading
 import time
 
 from dso_server.protocol.consumable_protocol import load_instant_consumable_definition
-from dso_server.protocol.world_loot_protocol import inventory_loot_text_type
+from dso_server.protocol.world_loot_protocol import (
+    REALM_FRAGMENT_ITEM_TEMPLATE,
+    inventory_loot_text_type,
+)
 from dso_server.protocol.gameplay_protocol import MOVE_COMMAND
 
 from dso_server.runtime.context import *
@@ -15,7 +18,8 @@ from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.fractured_planes_layout import is_tower_hardware
 from dso_server.gameplay.boss_encounter_policy import (
-    APPROACH_BOSS_MAPS, boss_entrance_presentation, load_map_encounter_policy,
+    APPROACH_BOSS_MAPS, boss_entrance_presentation, is_boss_rank,
+    load_map_encounter_policy,
 )
 from dso_server.services import movement_validation
 from dso_server.gameplay.status_modifier_runtime import (
@@ -140,7 +144,7 @@ class WorldService:
         with combat.lock:
             return frozenset(
                 actor_id for actor_id, monster in combat.monsters.items()
-                if monster.rank_id.casefold().startswith("rank_boss")
+                if is_boss_rank(monster.rank_id)
             )
 
     @staticmethod
@@ -169,7 +173,7 @@ class WorldService:
         if (
             monster is not None
             and encounter is not None
-            and monster.rank_id.casefold().startswith("rank_boss")
+            and is_boss_rank(monster.rank_id)
             and load_map_encounter_policy(
                 encounter.static_database_path, encounter.map_id
             ).is_boss_room
@@ -337,7 +341,7 @@ class WorldService:
                         continue
                     if (
                         combat.encounter.map_id.casefold() in APPROACH_BOSS_MAPS
-                        and command.value.rank.casefold().startswith("rank_boss")
+                            and is_boss_rank(command.value.rank)
                     ):
                         visual, duration = boss_entrance_presentation(
                             combat.encounter.static_database_path,
@@ -576,8 +580,8 @@ class WorldService:
                         )
                         or (
                             fractured_run
-                            and combat.monsters[actor_id].rank_id.casefold()
-                            == "rank_boss_endlesstower"
+                            and combat.monsters[actor_id].template_id.casefold()
+                            == "fp_boss_01_lythira"
                         )
                     )
                 )
@@ -1525,6 +1529,7 @@ class WorldService:
         healed_actor_id = None
         live_health = None
         restored_resource = None
+        direct_game_currency_pickup = False
         with s.flow_lock:
             candidate_drop = s.gameplay_world_loot.get(int(item_id))
             candidate_combat = s.gameplay_combat_state
@@ -1717,6 +1722,36 @@ class WorldService:
                             drop, actor_id=pickup_actor_id
                         )
                     )
+                elif (
+                    drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
+                ):
+                    if currency is None:
+                        raise ValueError('player currency state is unavailable')
+                    currency_credit = credit_currency_item(
+                        instant_database_path,
+                        currency,
+                        dict(s.gameplay_game_currencies),
+                        drop.item,
+                    )
+                    if (
+                        currency_credit is None
+                        or currency_credit.game_currency_update is None
+                    ):
+                        raise ValueError(
+                            'realm fragment has no game-currency mapping'
+                        )
+                    response_packet, response_bits = (
+                        encode_world_pickup_response(
+                            drop,
+                            actor_id=pickup_actor_id,
+                            game_currency=currency_credit.game_currency_update,
+                        )
+                    )
+                    s.gameplay_currency_state = currency_credit.currency
+                    s.gameplay_game_currencies = dict(
+                        currency_credit.game_currencies
+                    )
+                    direct_game_currency_pickup = True
                 elif drop.item_category == 'Currency':
                     if currency is None:
                         raise ValueError('player currency state is unavailable')
@@ -1959,7 +1994,8 @@ class WorldService:
             )
         )
         if (
-            (not automatic or wisdom_pickup or event_collectible)
+            (not automatic or wisdom_pickup or event_collectible
+             or direct_game_currency_pickup)
             and not event_progressed
         ):
             CharacterService._request_account_save(
@@ -1985,15 +2021,20 @@ class WorldService:
                 item_id
                 for item_id, drop in s.gameplay_world_loot.items()
                 if (
-                    drop.auto_pick_up == 'All'
+                    (
+                        (
+                            drop.auto_pick_up == 'All'
+                            and drop.item_category in {
+                                'Currency', 'InstantConsumable', 'Key',
+                                'NoAutoUseCurrency', 'IngredientItem',
+                            }
+                        )
+                        or drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
+                    )
                     # Keys reach world loot only as event Loot-list drops
                     # (christmas sugar beets) and amphorae, authored to
                     # auto-pick-up. Retail auto-picked amphora Draken
                     # (NoAutoUseCurrency) and crafting ingredients into the bag too.
-                    and drop.item_category in {
-                        'Currency', 'InstantConsumable', 'Key',
-                        'NoAutoUseCurrency', 'IngredientItem',
-                    }
                     and math.hypot(
                         drop.item.field_100[0] - player_position[0],
                         drop.item.field_100[2] - player_position[2],

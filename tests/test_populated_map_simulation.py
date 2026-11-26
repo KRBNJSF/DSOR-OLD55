@@ -18,6 +18,7 @@ from unittest.mock import patch
 from dso_server.paths import (
     DEFAULT_STATIC_DB_PATH,
 )
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 from dso_server.services.character_server import CharacterServer
 from dso_server.tests.fixtures.characters import character_server
 from dso_server.runtime.context import RELIABLE_BACKLOG_SOFT_LIMIT
@@ -694,7 +695,7 @@ class PopulatedMapSimulationTests(unittest.TestCase):
             position=self.encounter.trigger_center,
             server_tick=2000,
             hit_tags=(3,),
-            skill_index=1857,
+            skill_index=db_skill_index("dwarf_SimpleShot_default"),
             victim_status_effects=(
                 VictimStatusEffectDefinition(
                     resource_id="debuff_dot_burn_triggerExplosion",
@@ -791,7 +792,7 @@ class PopulatedMapSimulationTests(unittest.TestCase):
                 position=self.encounter.trigger_center,
                 server_tick=2200,
                 hit_tags=(5,),
-                skill_index=1857,
+                skill_index=db_skill_index("dwarf_SimpleShot_default"),
                 victim_status_effects=(),
                 source_actor_id=source_actor_id,
                 periodic_damage=True,
@@ -871,7 +872,7 @@ class PopulatedMapSimulationTests(unittest.TestCase):
                 position=self.encounter.trigger_center,
                 server_tick=2300,
                 hit_tags=(),
-                skill_index=1857,
+                skill_index=db_skill_index("dwarf_SimpleShot_default"),
                 victim_status_effects=(),
                 source_actor_id=source_actor_id,
             )
@@ -931,7 +932,7 @@ class PopulatedMapSimulationTests(unittest.TestCase):
                         PendingPlayerHit(
                             cast_id=cast_id,
                             target_actor_id=target.actor_id,
-                            skill_index=1857,
+                            skill_index=db_skill_index("dwarf_SimpleShot_default"),
                             due_at=due_at,
                             impact_tick=2500 + cast_index,
                             distance=1.0,

@@ -2105,25 +2105,33 @@ class QuestService:
         self._quest_on_npc_encounter(s, definition.template_id)
         changed = self._quest_feed(s, "talk", request.dialog_id)
         if changed:
-            # The talk response can finish the previous task and unlock a
-            # CompleteTask at this same NPC. Its initial encounter was
-            # processed before the talk token existed, so resolve the newly
-            # unlocked hand-in task now.
-            npc_key = definition.template_id.casefold()
-            catalog = self._quest_catalog()
-            for quest_id, progress in tuple(_quest_log(s).items()):
-                quest = catalog.quest(quest_id)
-                if quest is None or progress.state != QUEST_STATE_ACCEPTED:
-                    continue
-                if any(
-                    task.task_type.casefold() == "completetask"
-                    and quest.goal.casefold() == npc_key
-                    and task.is_done(progress.tokens)
-                    for task in active_tasks(quest, progress)
-                ):
-                    self._quest_feed(
-                        s, "encounter", definition.template_id, quest_id=quest_id,
-                    )
+            # A talk response can unlock a CompleteTask at this same NPC.
+            # Its encounter was handled before the talk token existed.
+            self._quest_resolve_unlocked_npc_hand_ins(
+                s, definition.template_id,
+            )
+
+    def _quest_resolve_unlocked_npc_hand_ins(
+        self, s: Session, npc_template_id: str,
+    ) -> None:
+        """Finish a hand-in task unlocked by this same NPC interaction."""
+
+        npc_key = str(npc_template_id).casefold()
+        catalog = self._quest_catalog()
+        for quest_id, progress in tuple(_quest_log(s).items()):
+            quest = catalog.quest(quest_id)
+            if quest is None or progress.state != QUEST_STATE_ACCEPTED:
+                continue
+            if any(
+                task.task_type.casefold() == "completetask"
+                and quest.goal
+                and quest.goal.casefold() == npc_key
+                and task.is_done(progress.tokens)
+                for task in active_tasks(quest, progress)
+            ):
+                self._quest_feed(
+                    s, "encounter", npc_template_id, quest_id=quest_id,
+                )
 
     def _quest_active_holdgrounds(self, s: Session):
         # The declared task map hosts the defense unless its exported scene
@@ -2903,7 +2911,8 @@ class QuestService:
     # World events
     # ------------------------------------------------------------------
     def _quest_feed(self, s: Session, kind: str, value: str, *, count: int = 1,
-                    quest_id: str = "", position=None) -> bool:
+                    quest_id: str = "", position=None,
+                    group_only: bool = False) -> bool:
         """Apply one world event to every active quest; returns whether any changed."""
 
         if not value or s.gameplay_exit_transition_started:
@@ -2927,6 +2936,7 @@ class QuestService:
             result = apply_quest_event(
                 quest, progress, kind, value, count=count,
                 drop_amount_bonus=drop_modifiers.quest_drop_bonus(quest.quest_type),
+                group_only=group_only,
             )
             if result.quest_failed:
                 self._quest_publish_failure(s, quest)
@@ -3219,12 +3229,24 @@ class QuestService:
         CharacterService._request_account_save(s, "quest progress")
 
     def _quest_on_npc_encounter(self, s: Session, npc_template_id: str) -> None:
-        self._quest_feed(s, "encounter", npc_template_id)
+        changed = self._quest_feed(s, "encounter", npc_template_id)
+        if changed:
+            # The encounter may finish an earlier task and unlock a
+            # CompleteTask at this NPC. Resolve that hand-in in the same
+            # interaction instead of requiring the player to reopen it.
+            self._quest_resolve_unlocked_npc_hand_ins(s, npc_template_id)
 
-    def _quest_on_monsters_killed(self, s: Session, monsters) -> None:
+    def _quest_on_monsters_killed(
+            self, s: Session, monsters, *, group_only: bool = False) -> None:
         monsters = tuple(monsters)
-        from dso_server.services.quest_holdgrounds import advance_holdgrounds
-        advance_holdgrounds(self, s, killed_actor_ids=tuple(getattr(monster, "actor_id", 0) for monster in monsters))
+        if not group_only:
+            from dso_server.services.quest_holdgrounds import advance_holdgrounds
+            advance_holdgrounds(
+                self, s,
+                killed_actor_ids=tuple(
+                    getattr(monster, "actor_id", 0) for monster in monsters
+                ),
+            )
         from dso_server.gameplay.map_event_state import (
             A_MIGHTY_THREAT_TREASURE_MONSTERS,
         )
@@ -3308,8 +3330,12 @@ class QuestService:
                     with combat.lock:
                         position = combat.monster_positions.get(
                             getattr(monster, "actor_id", None), position)
-                self._quest_feed(s, "kill", template, position=position)
-        self._quest_check_shared_cleared_regions(s, counts)
+                self._quest_feed(
+                    s, "kill", template, position=position,
+                    group_only=group_only,
+                )
+        if not group_only:
+            self._quest_check_shared_cleared_regions(s, counts)
 
     def _quest_defense_supported(self, s, task, progress):
         """Keep supported defenses pending for an explicit NPC interaction."""

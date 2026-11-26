@@ -8,6 +8,7 @@ from dso_server.protocol.inventory_economy_protocol import (
     load_crafting_recipe,
     load_enchantment_transfer_factor,
     load_recipe_unlock_achievements,
+    resolve_crafting_ingredients,
 )
 from dso_server.runtime.transport import Session
 from dso_server.services.character_server import CharacterServer
@@ -35,6 +36,31 @@ def test_r225_crafting_recipes_load_without_schema_crash():
     # Unlock achievements without AchievementReference column
     achievements = load_recipe_unlock_achievements(STATIC_DB_PATH)
     assert isinstance(achievements, tuple)
+
+
+@pytest.mark.skipif(not STATIC_DB_PATH.is_file(), reason="Legacy static database required")
+def test_r225_recipe_alternatives_resolve_to_the_selected_item_templates():
+    recipe = load_crafting_recipe(
+        STATIC_DB_PATH,
+        "all_unique_amulet_nefertari_upgrade",
+        selected_template_ids=(
+            "unique_item_upgrade_mage",
+            "unique_all_amulet_nefertari",
+        ),
+    )
+
+    assert resolve_crafting_ingredients(
+        recipe,
+        ("unique_item_upgrade_mage", "unique_all_amulet_nefertari"),
+    ) == (
+        ("unique_all_amulet_nefertari", 1),
+        ("unique_item_upgrade_mage", 1),
+    )
+    with pytest.raises(ValueError, match="do not match recipe"):
+        resolve_crafting_ingredients(
+            recipe,
+            ("unique_item_upgrade_dwarf", "all_unique_amulet_nefertari"),
+        )
 
 
 def test_inventory_actor_id_resolves_session_actor():

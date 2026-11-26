@@ -71,7 +71,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
             relative_position=self.frame.world_to_wire(world), yaw=0.0,
         )
 
-    def effect(self, encoded="debuff_cc_stun,D:5,DP:2"):
+    def effect(self, encoded="Stun,D:5,DP:2"):
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
             return LocalCombatState._load_victim_status_effects(database, encoded)[0]
 
@@ -102,7 +102,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
 
     def assert_body_position(self, world):
         for session, actor in ((self.source, self.target.gameplay_remote_actor_id),
-                               (self.target, 1)):
+                               (self.target, self.target.gameplay_remote_actor_id)):
             kill = next(c for c in self.commands(session) if isinstance(c, KillServerCommand))
             self.assertEqual(kill.actor_id, actor)
             self.assertEqual(kill.value.animation_time, 2_160_000)
@@ -117,7 +117,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
     def test_lethal_dot_uses_current_world_position_after_victim_moves(self):
         with patch.object(self.combat, "monster_status_damage_program",
                           return_value=(0.5, 1000.0, "Fire", False)):
-            self.impact(effects=(self.effect(),))
+            self.impact(effects=(self.effect("Poison_01,$0:0.1,D:5,DP:5"),))
         timer = self.timers[-1]
         self.move(self.target, (30.66, 0.0, 45.85))
         timer.function(*timer.args)
@@ -131,7 +131,9 @@ class PVPPlayerEffectTests(unittest.TestCase):
             commands = self.commands(session)
             self.assertTrue(commands)
             self.assertTrue(all(isinstance(c, StatusEffectServerCommand) for c in commands))
-        entry = self.target.gameplay_victim_status_effect_instances[(1, effect.effect_id)][0]
+        entry = self.target.gameplay_victim_status_effect_instances[
+            (self.target.gameplay_remote_actor_id, effect.effect_id)
+        ][0]
         self.assertEqual(entry.field_10, 50)
         self.assertIn("regularskills", CharacterService._player_disabled_actor_features(self.target))
         self.assertIn(entry, CharacterService._active_skill_modifier_sources(self.target))
@@ -139,7 +141,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
 
     def test_effects_are_from_caster_only_and_reach_distant_victim(self):
         caster_effect = self.effect()
-        victim_effect = self.effect("debuff_cc_frost,D:5")
+        victim_effect = self.effect("Frost,D:5")
         self.move(self.target, (1000.0, 0.0, 1000.0))
         with patch.object(CharacterService, "_item_set_procs_for_skill",
                           side_effect=lambda s, _: {"victim": (caster_effect if s is self.source
@@ -161,20 +163,21 @@ class PVPPlayerEffectTests(unittest.TestCase):
         self.assertEqual(self.combat.player_health[self.target.gameplay_remote_actor_id][0], 990)
 
     def test_replaced_dot_instance_cannot_keep_damaging_victim(self):
-        effect = self.effect()
+        effect = self.effect("Poison_01,$0:0.1,D:5,DP:5")
         with patch.object(self.combat, "monster_status_damage_program",
                           return_value=(0.5, 10.0, "Fire", False)):
             self.impact(effects=(effect,))
         timer = self.timers[-1]
         cache = self.target.gameplay_victim_status_effect_instances
-        entry, expiry = cache[(1, effect.effect_id)]
-        cache[(1, effect.effect_id)] = (replace(entry, field_04=entry.field_04 + 1), expiry)
+        cache_key = (self.target.gameplay_remote_actor_id, effect.effect_id)
+        entry, expiry = cache[cache_key]
+        cache[cache_key] = (replace(entry, field_04=entry.field_04 + 1), expiry)
         timer.function(*timer.args)
         self.assertEqual(self.combat.player_health[self.target.gameplay_remote_actor_id][0], 1000)
 
     def test_status_only_skill_schedules_zero_damage(self):
         geometry = replace(
-            self.combat._load_player_skill_geometry(1848),
+            self.combat._load_player_skill_geometry(self.skill_index("fireball")),
             scale_skill_timing=False, hit_frame=0, bullet_emit_delay=0.0,
             targeting_type="Actor", hit_range=1.0, impact_radius=0.0,
             attack_range=20.0, projectile_range=0.0, projectile_velocity=0.0,
@@ -196,19 +199,19 @@ class PVPPlayerEffectTests(unittest.TestCase):
         self.assertEqual(next(iter(self.source.gameplay_pending_pvp_hits.values())).damage, 0)
 
     def test_impact_resends_only_hit_caster_effects(self):
-        """Blood Mage's skillstart health cost must not repeat per PvP hit."""
+        """SkillStart-only effects must not repeat on PvP impact."""
 
-        self_damage = self.effect(
-            "talent_bloodmage_self_damage,C:1.0,D:1.0,$0:-0.1,ON:SkillStart"
+        start_effect = self.effect(
+            "DamageBuff,C:1.0,D:1.0,$0:0.1,ON:SkillStart"
         )
-        on_hit = self.effect("debuff_cc_stun,D:5")
+        on_hit = self.effect("Stun,D:5")
         geometry = replace(
-            self.combat._load_player_skill_geometry(1848),
+            self.combat._load_player_skill_geometry(self.skill_index("fireball")),
             scale_skill_timing=False, hit_frame=0, bullet_emit_delay=0.0,
             targeting_type="Actor", hit_range=1.0, impact_radius=0.0,
             attack_range=20.0, projectile_range=0.0, projectile_velocity=0.0,
             damage_type="Physical", victim_status_effects=(),
-            user_status_effects=(self_damage, on_hit),
+            user_status_effects=(start_effect, on_hit),
             location_status_effects=(), bullet_location_effects=(),
             bullet_death_effects=(),
         )
@@ -223,7 +226,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
                 modifier_sources=(), explicit_target_actor_ids=(self.target.gameplay_remote_actor_id,),
             )
         pending = next(iter(self.source.gameplay_pending_pvp_hits.values()))
-        self.assertEqual(self_damage.trigger, "skillstart")
+        self.assertEqual(start_effect.trigger, "skillstart")
         self.assertEqual(pending.user_status_effects, (on_hit,))
 
     def test_weaken_changes_victims_outgoing_damage_and_expires(self):
@@ -234,18 +237,19 @@ class PVPPlayerEffectTests(unittest.TestCase):
                 modifier_sources=CharacterService._active_skill_modifier_sources(self.target),
             )
         before = stats()
-        effect = self.effect("debuff_all_weaken,D:5")
+        effect = self.effect("warrior_debuff_reduce_damage,$0:-0.9,D:5")
         self.impact(effects=(effect,))
         after = stats()
         self.assertAlmostEqual(after.minimum_damage, before.minimum_damage * 0.1)
         self.assertAlmostEqual(after.maximum_damage, before.maximum_damage * 0.1)
         cache = self.target.gameplay_victim_status_effect_instances
-        entry, _expiry = cache[(1, effect.effect_id)]
-        cache[(1, effect.effect_id)] = (entry, 0.0)
+        cache_key = (self.target.gameplay_remote_actor_id, effect.effect_id)
+        entry, _expiry = cache[cache_key]
+        cache[cache_key] = (entry, 0.0)
         self.assertEqual(stats().maximum_damage, before.maximum_damage)
 
     def test_old_dot_callback_leaves_replacement_timer_tracked(self):
-        effect = self.effect()
+        effect = self.effect("Poison_01,$0:0.1,D:5,DP:5")
         with patch.object(self.combat, "monster_status_damage_program",
                           return_value=(0.5, 10.0, "Fire", False)):
             self.impact(effects=(effect,))
@@ -258,7 +262,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
 
     def test_duration_modifiers_keep_pve_and_pvp_separate(self):
         current = self.effect()
-        encoded = "debuff_cc_stun,D:1<absolute,DP:0.5<absolute"
+        encoded = "Stun,D:1<absolute,DP:0.5<absolute"
         modifier = self.effect(encoded)
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
             result = self.combat._merge_status_effect_modifier(database, current, modifier, encoded, 2)
@@ -268,22 +272,42 @@ class PVPPlayerEffectTests(unittest.TestCase):
     @staticmethod
     def skill_index(resource_id):
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
-            return database.execute(
+            row = database.execute(
                 "SELECT rowid - 1 FROM _Template_Skill WHERE Id=?", (resource_id,),
-            ).fetchone()[0]
+            ).fetchone()
+            if row is not None:
+                return int(row[0])
+            for class_name in ("mage", "warrior", "ranger", "dwarf"):
+                row = database.execute(
+                    "SELECT rowid - 1 FROM _Template_Skill WHERE Id=?",
+                    (f"{class_name}_{resource_id}_default",),
+                ).fetchone()
+                if row is not None:
+                    return int(row[0])
+        raise ValueError(f"unknown player skill {resource_id!r}")
 
     def test_cleansing_skill_breaks_stun_on_both_clients(self):
         effect = self.effect()
         self.impact(effects=(effect,))
         teleport = self.skill_index("teleport")
-        self.assertEqual(self.combat.player_skill_cleanse_groups(teleport),
-                         frozenset({"debuff", "disabled"}))
-        self.assertTrue(CharacterService._player_skill_cast_locked(
-            self.target, self.skill_index("enragingleap")))
-        self.assertFalse(CharacterService._player_skill_cast_locked(self.target, teleport))
+        talent = SimpleNamespace(
+            effect_id=self.combat._status_effect_ids["mage_teleport_talent2"],
+            field_18=0, values=(),
+        )
+        cleanse_groups = self.combat.player_skill_cleanse_groups(
+            teleport, modifier_sources=(talent,)
+        )
+        self.assertIn("disabled", cleanse_groups)
+        self.assertIn("crowdcontrol", cleanse_groups)
+        with patch.object(CharacterService, "_active_skill_modifier_sources",
+                          return_value=(talent,)):
+            self.assertTrue(CharacterService._player_skill_cast_locked(
+                self.target, self.skill_index("enragingleap")))
+            self.assertFalse(CharacterService._player_skill_cast_locked(self.target, teleport))
         with patch.object(CharacterService, "_refresh_player_combat_vitals") as refresh:
             CharacterService._cleanse_player_skill_debuffs(
-                self.target, self.combat, skill_index=teleport, modifier_sources=())
+                self.target, self.combat, skill_index=teleport,
+                modifier_sources=(talent,))
         refresh.assert_called_once()
         self.assertFalse(self.target.gameplay_victim_status_effect_instances)
         self.assertFalse(self.source.gameplay_victim_status_effect_instances)
@@ -300,14 +324,13 @@ class PVPPlayerEffectTests(unittest.TestCase):
                 self.target, self.skill_index("teleport")))
 
     def test_talent_cleanse_extends_skill_cleanse_groups(self):
-        frenzyshout = self.skill_index("frenzyshout")
-        self.assertFalse(self.combat.player_skill_cleanse_groups(frenzyshout))
+        teleport = self.skill_index("teleport")
         talent = SimpleNamespace(
-            effect_id=self.combat._status_effect_ids["pvp_warrior_talent2_activator"],
+            effect_id=self.combat._status_effect_ids["mage_teleport_talent2"],
             field_18=0, values=(),
         )
         self.assertIn("disabled", self.combat.player_skill_cleanse_groups(
-            frenzyshout, modifier_sources=(talent,)))
+            teleport, modifier_sources=(talent,)))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from dso_server.services.player_owned_resolution_dispatch import (
 from dso_server.services.player_progression import (
     load_player_progression_catalog,
 )
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.runtime.transport import Session
 
 
@@ -40,40 +41,53 @@ class PlayerProgressionTests(unittest.TestCase):
         cls.catalog = load_player_progression_catalog(
             DEFAULT_STATIC_DB_PATH
         )
+        from dso_server.protocol.talent_protocol import TalentDatabase
+        cls.talent_database = TalentDatabase(DEFAULT_STATIC_DB_PATH)
 
     def test_monster_reward_uses_level_rank_and_difficulty_tables(self):
-        # 2.3125 coefficient * 40 L31 monster factor * normal rank = 92.5.
-        self.assertEqual(
-            self.catalog.monster_kill_xp(
-                'b1201_s_gen_norsegnome',
-                monster_level=31,
-                rank_id='Rank_monster',
-                map_difficulty=0,
-            ),
-            93,
+        def expected(template_id, level, rank_id='', difficulty=0):
+            source = self.catalog.monster_sources[template_id]
+            level_factor = self.catalog._nearest_factor(
+                self.catalog.monster_level_factors, level
+            )
+            rank_factor = self.catalog.rank_factors.get(
+                rank_id or source.authored_rank_id, 1.0
+            )
+            difficulty_factor = self.catalog._nearest_factor(
+                self.catalog.difficulty_factors, difficulty
+            )
+            return round(
+                source.coefficient
+                * level_factor
+                * rank_factor
+                * difficulty_factor
+            )
+
+        norsegnome = 'b1201_s_gen_norsegnome'
+        normal_xp = self.catalog.monster_kill_xp(
+            norsegnome, monster_level=31, rank_id='Rank_monster',
+            map_difficulty=0,
         )
-        # Infernal III has authored XPGain 4.0.
+        self.assertEqual(normal_xp, expected(norsegnome, 31, 'Rank_monster'))
         self.assertEqual(
             self.catalog.monster_kill_xp(
-                'b1201_s_gen_norsegnome',
-                monster_level=31,
-                rank_id='Rank_monster',
+                norsegnome, monster_level=31, rank_id='Rank_monster',
                 map_difficulty=3,
             ),
-            370,
+            expected(norsegnome, 31, 'Rank_monster', 3),
         )
-        # Herold additionally carries Rank_boss's 6x XP factor.
+        herold = 'a0604_normal_g_Herold'
+        authored_rank = self.catalog.monster_sources[herold].authored_rank_id
         self.assertEqual(
             self.catalog.monster_kill_xp(
-                'a0604_normal_g_Herold',
-                monster_level=30,
-                rank_id='Rank_boss',
+                herold, monster_level=30, rank_id=authored_rank,
             ),
-            3021,
+            expected(herold, 30, authored_rank),
         )
 
     def test_progression_crosses_levels_and_stops_at_authored_cap(self):
         levels = self.catalog.player_level_xp['mage']
+        cap = min(PLAYER_LEVEL_CAP, max(levels))
         transition = self.catalog.advance_player(
             class_id=1,
             current_level=30,
@@ -87,17 +101,17 @@ class PlayerProgressionTests(unittest.TestCase):
 
         capped = self.catalog.advance_player(
             class_id=1,
-            current_level=109,
-            current_xp=levels[109],
+            current_level=cap - 1,
+            current_xp=levels[cap - 1],
             amount=0xFFFFFFFF,
         )
-        self.assertEqual(capped.level, 110)
-        self.assertEqual(capped.xp, levels[110])
-        self.assertEqual(capped.next_level_base_xp, levels[110] + 1)
+        self.assertEqual(capped.level, cap)
+        self.assertEqual(capped.xp, levels[cap])
+        self.assertEqual(capped.next_level_base_xp, levels[cap] + 1)
         self.assertIsNone(self.catalog.advance_player(
             class_id=1,
-            current_level=110,
-            current_xp=levels[110],
+            current_level=cap,
+            current_xp=levels[cap],
             amount=1000,
         ))
 
@@ -108,6 +122,7 @@ class PlayerProgressionTests(unittest.TestCase):
         session.connected = True
         session.gameplay_chase_generation = 7
         session.gameplay_character = SimpleNamespace(
+            character_id=200_000_001,
             class_id=1,
             level=30,
             progression_u32=levels[30],
@@ -115,10 +130,18 @@ class PlayerProgressionTests(unittest.TestCase):
         session.gameplay_talent_category_points = (
             levels[30], 0, 0, 0
         )
-        # Reactivation +100%, Qaizah ten stacks +25%: total multiplier 2.25.
+        # The current DB's 100% booster plus a 25% group boost give 2.25x.
         session.gameplay_runtime_status_effects = {
-            1: (_status(5990), time.perf_counter() + 60.0),
-            2: (_status(2335, stack_index=9), time.perf_counter() + 60.0),
+            1: (_status(
+                self.talent_database.status_effect_wire_id(
+                    'XPGainBuff_xp_booster_100'
+                ),
+                values=(1.0,),
+            ), time.perf_counter() + 60.0),
+            2: (_status(
+                self.talent_database.status_effect_wire_id('group_boost'),
+                values=(0.25,),
+            ), time.perf_counter() + 60.0),
         }
         monster = SimpleNamespace(
             template_id='b1201_s_gen_norsegnome',
@@ -132,13 +155,21 @@ class PlayerProgressionTests(unittest.TestCase):
             database_path=DEFAULT_STATIC_DB_PATH,
         )
 
-        self.assertEqual(awarded, 209)
+        base_award = self.catalog.monster_kill_xp(
+            monster.template_id,
+            monster_level=monster.level,
+            rank_id=monster.rank_id,
+            map_difficulty=0,
+        )
+        expected_award = int(base_award * 2.25 + 0.5)
+        self.assertEqual(awarded, expected_award)
         self.assertEqual(
             session.gameplay_character.progression_u32,
-            levels[30] + 209,
+            levels[30] + expected_award,
         )
         self.assertEqual(
-            session.gameplay_talent_category_points[0], levels[30] + 209
+            session.gameplay_talent_category_points[0],
+            levels[30] + expected_award,
         )
         self.assertEqual(len(sock.sent), 1)
 

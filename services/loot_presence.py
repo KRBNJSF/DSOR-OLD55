@@ -91,6 +91,9 @@ class LootPresenceService:
             membership_type = int(
                 getattr(session, "gameplay_membership_type", 0) or 0
             )
+            mystic_cube_eligible = (
+                membership_active and membership_type in (1, 2)
+            )
 
         # Event rolls share the generation RNG so one kill is deterministic
         # under tests and requires no static-database work on the hot path.
@@ -142,7 +145,7 @@ class LootPresenceService:
         # difficulty: mystic_cube_diff_00 on a normal map and _10 at the highest
         # tier. The chance comes from data/mystic_cube.json so the CMS can tune
         # it per difficulty without a restart.
-        if membership_active and membership_type in (1, 2):
+        if mystic_cube_eligible:
             from dso_server.gameplay.mystic_cube_config import cube_drop_chance
             if generator.random() < cube_drop_chance(map_difficulty):
                 cube_index = min(max(int(map_difficulty), 0), 10)
@@ -221,6 +224,13 @@ class LootPresenceService:
             additional_event_loot=event_loot,
             additional_boss_loot=boss_drops,
             boss_drop_settings=full_loot_config.get("boss_drops"),
+            mystic_cube_eligible=mystic_cube_eligible,
+            rank_guaranteed_drops=full_loot_config.get(
+                "rank_guaranteed_drops", {}
+            ),
+            map_access_id=str(
+                getattr(session, "gameplay_map_access_id", None) or ""
+            ),
             item_find_bonus_percent=float(loot_settings["item_find_bonus_percent"]),
             currency_stack_multiplier=loot_settings["currency_stack_multiplier"],
         )

@@ -1700,6 +1700,16 @@ class MapEventRuntime:
     pending_start_tokens: dict[str, object] = field(default_factory=dict)
     wave_countdown_digits: dict[str, int] = field(default_factory=dict)
     instance_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # Keep players inside a completed run, but stop new group members from
+    # joining it. Their next entry should create a fresh map instance.
+    run_completed: bool = False
+    map_access_kill_count: int = 0
+    map_access_unlock_sent: bool = False
+    # Once the dungeon's re-entry gate opens, close this run to new arrivals.
+    reentry_sealed: bool = False
+    created_at: float = field(default_factory=time.monotonic)
+    monster_despawn_timers: dict[int, object] = field(default_factory=dict)
+    monster_respawn_timers: dict[int, object] = field(default_factory=dict)
     completed_quests: set[tuple[int, str]] = field(default_factory=set)
     enabled_event_sets: set[int] = field(default_factory=set)
     # Rows the server turned off itself because the content they gate is spent

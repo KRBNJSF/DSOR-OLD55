@@ -8,8 +8,8 @@ you already have a Deluxe account, it will be extended by a day for free.)"
 
 CONTRACT: one use consumes one item, sets the membership to Deluxe and moves
 its expiry to the later of now and the current Deluxe expiry, plus the
-item's duration; the client gets the inventory change and a
-MembershipUpdateCommand; premium bags follow (PremiumBagService).
+item's duration; the client immediately gets inventory, membership, and
+membership-buff updates, and premium bags follow (PremiumBagService).
 FAILURE: "le deluxe ... je peux pas utiliser".
 UNVERIFIED: an active Premium (tier 1) membership is replaced by Deluxe from
 now, not converted; the original's handling of that case is unknown.
@@ -17,13 +17,23 @@ now, not converted; the original's handling of that case is unknown.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import re
 
+from dso_server.gameplay.membership_effects import (
+    membership_status_effect,
+    membership_status_effect_ids,
+)
+from dso_server.protocol.gameplay_protocol import (
+    StatusEffect,
+    encode_status_effect_batch,
+)
 from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.protocol.inventory_economy_protocol import InventoryMutationBuilder
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
     MEMBERSHIP_UPDATE_COMMAND,
     membership_is_active,
     membership_update_from_expiry,
@@ -67,11 +77,56 @@ def handle_membership_item_use(server, session, item_id: int) -> bool:
             session.gameplay_membership_type, session.gameplay_membership_active,
             session.gameplay_membership_expires_at, days,
         )
+        if (
+            session.gameplay_membership_type == PREMIUM_MEMBERSHIP
+            and membership_is_active(
+                session.gameplay_membership_type,
+                session.gameplay_membership_active,
+                session.gameplay_membership_expires_at,
+            )
+        ):
+            session.gameplay_membership_premium_expires_at = (
+                session.gameplay_membership_expires_at
+            )
         session.gameplay_inventory = mutation.inventory
         session.gameplay_next_item_id = mutation.next_item_id
         session.gameplay_membership_type = DELUXE_MEMBERSHIP
         session.gameplay_membership_expires_at = expires_at
         session.gameplay_membership_active = True
+        membership_effect_ids = membership_status_effect_ids(
+            server.static_database_path
+        )
+        status_changes = []
+        for instance_id, entry in tuple(
+                session.gameplay_persistent_status_effects.items()):
+            if int(entry.effect_id) not in membership_effect_ids:
+                continue
+            session.gameplay_persistent_status_effects.pop(instance_id, None)
+            session.gameplay_timed_status_effect_expiries.pop(instance_id, None)
+            status_changes.append(replace(
+                entry,
+                has_details=False,
+                values=(),
+                field_25=False,
+                field_39=False,
+                field_38=False,
+                field_3c=0xFF,
+                shape_values=(),
+            ))
+        session.gameplay_membership_status_effect_ids = membership_effect_ids
+        effect_instance_id = int(session.gameplay_next_status_effect_instance_id)
+        membership_effect = membership_status_effect(
+            server.static_database_path,
+            DELUXE_MEMBERSHIP,
+            instance_id=effect_instance_id,
+            actor_id=LOCAL_PLAYER_ACTOR_ID,
+            expires_at=expires_at,
+            server_tick=int(session.gameplay_chase_server_tick),
+        )
+        if membership_effect is not None:
+            session.gameplay_next_status_effect_instance_id = effect_instance_id + 1
+            session.gameplay_persistent_status_effects[effect_instance_id] = membership_effect
+            status_changes.append(membership_effect)
         packet, bits = encode_server_command_batch((
             ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
             ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, LOCAL_PLAYER_ACTOR_ID),
@@ -82,6 +137,19 @@ def handle_membership_item_use(server, session, item_id: int) -> bool:
         template_id = item.template_id
     CharacterService._request_account_save(session, "deluxe teaser used", flush=True)
     CharacterService._send_world_loot_state_batch(session, packet, bits, label="deluxe-teaser-used")
+    if status_changes:
+        status = StatusEffect(False, tuple(status_changes))
+        status_packet, status_bits = encode_status_effect_batch(
+            status, actor_id=LOCAL_PLAYER_ACTOR_ID,
+        )
+        CharacterService._send_world_loot_state_batch(
+            session, status_packet, status_bits, label="deluxe-membership-effect",
+        )
+        if session.gameplay_presence_callback is not None:
+            session.gameplay_presence_callback(session, ("status_effects", (status,)))
+    CharacterService._refresh_player_combat_vitals(
+        session, inventory_changed=False,
+    )
     CharacterService._refresh_premium_bags(session)
     print(f"[membership] {template_id}: Deluxe until {expires_at}")
     return True

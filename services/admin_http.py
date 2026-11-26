@@ -9,7 +9,11 @@ import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
 from dso_server.persistence.account_registry import AccountRegistryError
-from dso_server.services.admin import AdminError
+from dso_server.services.admin import (
+    ADMIN_REMEMBERED_SESSION_TTL_SECONDS,
+    ADMIN_SESSION_TTL_SECONDS,
+    AdminError,
+)
 
 
 ASSETS = Path(__file__).with_name("admin_static")
@@ -58,7 +62,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.wfile.write(body)
 
-    def _cookie(self, token, max_age=14400):
+    def _cookie(self, token, max_age=ADMIN_SESSION_TTL_SECONDS):
         return (f"{self.service.cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}"
                 + ("; Secure" if self.service.secure_cookie else ""))
 
@@ -89,12 +93,19 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
         return payload
 
     def _origin(self):
+        fetch_site = self.headers.get("Sec-Fetch-Site", "").casefold()
+        if fetch_site == "cross-site":
+            raise AdminError(403, "cross-site requests are not allowed")
+        # Browsers protect Sec-Fetch-Site from page JavaScript. When it confirms
+        # a same-origin request, honor the browser's external origin even if a
+        # reverse proxy rewrote Host before the request reached this service.
+        if fetch_site == "same-origin":
+            return
         origin = self.headers.get("Origin")
         scheme = "https" if self.service.secure_cookie else "http"
-        if origin and origin != f"{scheme}://{self.headers.get('Host', '')}":
+        host = self.headers.get("Host", "")
+        if origin and origin.casefold() != f"{scheme}://{host}".casefold():
             raise AdminError(403, "cross-origin requests are not allowed")
-        if self.headers.get("Sec-Fetch-Site") == "cross-site":
-            raise AdminError(403, "cross-site requests are not allowed")
 
     def _dispatch(self, write):
         try:
@@ -105,10 +116,12 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             for name in ("admin.js", "admin_ui.js", "admin_find.js", "admin_pages.js",
                          "admin_character.js", "admin_item_editor.js", "admin_booking.js",
                          "admin_live.js", "admin_events.js", "admin_shops.js",
-                         "admin_season_pass.js", "admin_loot.js", "admin_elites.js",
+                         "admin_loot.js", "admin_elites.js",
                          "admin_mystic_cube.js", "admin_bonus_codes.js", "admin_control.js",
                          "admin_starter_grants.js", "admin_monster_drops.js"):
                 assets["/" + name] = (name, "text/javascript")
+            if self.service.client_features().get("season_pass"):
+                assets["/admin_season_pass.js"] = ("admin_season_pass.js", "text/javascript")
             assets["/admin_legacy.css"] = ("admin_legacy.css", "text/css")
             if not write and path in assets:
                 name, kind = assets[path]
@@ -116,9 +129,21 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                 return
             if write and path == "/api/login":
                 payload = self._json()
-                token, document = self.service.login(payload.get("username"), payload.get("password"),
-                                                     self.client_address[0])
-                self._send(200, document, cookie=self._cookie(token))
+                remember = payload.get("remember") is True
+                token, document = self.service.login(
+                    payload.get("username"),
+                    payload.get("password"),
+                    self.client_address[0],
+                    remember=remember,
+                )
+                max_age = (
+                    ADMIN_REMEMBERED_SESSION_TTL_SECONDS
+                    if remember
+                    else ADMIN_SESSION_TTL_SECONDS
+                )
+                self._send(
+                    200, document, cookie=self._cookie(token, max_age=max_age)
+                )
                 return
             token = self._token()
             account, session = self.service.authenticate(token)

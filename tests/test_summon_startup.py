@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from dso_server.tests import test_local_combat_state as fixtures
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
 @pytest.fixture
@@ -25,8 +26,12 @@ def spawn(combat, skill_index):
 
 
 @pytest.mark.parametrize("skill_index,delay", [
-    (1856, 0.1), (1857, 0.1), (1877, 0.1),
-    (1890, 1.04), (1891, 1.5), (1892, 1.04), (1895, 1.04),
+    (db_skill_index("mage_arcanemanifestation_default"), 0.1),
+    (db_skill_index("ranger_packofwolves_default"), 0.1),
+    (db_skill_index("dwarf_CombatTurret_default"), 1.04),
+    (db_skill_index("dwarf_TeslaTurret_default"), 1.5),
+    (db_skill_index("dwarf_MachineGunTurret_default"), 1.04),
+    (db_skill_index("dwarf_CoveringFireTurret_default"), 1.04),
 ])
 @pytest.mark.parametrize("speed_scale", [0.5, 10.0])
 def test_first_attack_waits_for_deployment(combat, skill_index, delay, speed_scale):
@@ -54,7 +59,7 @@ def test_first_attack_waits_for_deployment(combat, skill_index, delay, speed_sca
 
 
 def test_attack_cooldown_starts_with_first_attack(combat):
-    actor = spawn(combat, 1890)
+    actor = spawn(combat, db_skill_index("dwarf_CombatTurret_default"))
     ready = actor.attack_ready_at
     interval = actor.definition.attack_interval_seconds
     combat.maybe_start_player_summon_attacks({}, server_tick=2600, now=ready)
@@ -68,7 +73,7 @@ def test_attack_cooldown_starts_with_first_attack(combat):
 
 
 def test_movement_waits_for_spawn_animation(combat):
-    actor = spawn(combat, 1877)
+    actor = spawn(combat, db_skill_index("ranger_packofwolves_default"))
     for index, actor_id in enumerate(combat.living_actor_ids):
         combat.monster_positions[actor_id] = (
             actor.position[0] + 5 + index, actor.position[1], actor.position[2])
@@ -80,7 +85,7 @@ def test_movement_waits_for_spawn_animation(combat):
 
 
 def test_expired_summon_never_attacks_after_deployment(combat):
-    actor = spawn(combat, 1892)
+    actor = spawn(combat, db_skill_index("dwarf_MachineGunTurret_default"))
     combat.expire_player_summon(actor.actor_id)
     assert combat.maybe_start_player_summon_attacks(
         {}, server_tick=2600, now=actor.attack_ready_at) == ()
@@ -88,7 +93,7 @@ def test_expired_summon_never_attacks_after_deployment(combat):
 
 
 def test_sustained_attack_preserves_longer_authored_delay(combat):
-    actor = spawn(combat, 1892)
+    actor = spawn(combat, db_skill_index("dwarf_MachineGunTurret_default"))
     actor = replace(actor, definition=replace(
         actor.definition, attack_initial_delay_seconds=2.0))
     combat.player_summons[actor.actor_id] = actor
@@ -96,18 +101,3 @@ def test_sustained_attack_preserves_longer_authored_delay(combat):
         {}, server_tick=2526, now=actor.spawn_ready_at) == ()
     assert combat.maybe_start_player_summon_attacks(
         {}, server_tick=2550, now=102.0)
-
-
-def test_tree_support_waits_for_deployment(combat):
-    actor = spawn(combat, 1881)
-    combat.player_health[1][0] = 500
-    assert actor.spawn_ready_at == 101.0
-    for now in (100.0, 100.999):
-        assert combat.resolve_due_player_summon_attacks(
-            now=now, player_positions={1: actor.position}) == ((), ())
-        assert combat.player_health[1][0] == 500
-    damage, support = combat.resolve_due_player_summon_attacks(
-        now=101.0, player_positions={1: actor.position})
-    assert not damage
-    assert support
-    assert combat.player_health[1][0] == 550

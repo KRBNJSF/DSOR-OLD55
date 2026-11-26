@@ -218,6 +218,7 @@ class AccountState:
     membership_type: int = DELUXE_MEMBERSHIP
     membership_expires_at: str = field(default_factory=default_deluxe_expiry)
     membership_active: bool = True
+    membership_premium_expires_at: str = ""
     game_currencies: dict[str, int] = field(
         default_factory=normalize_game_currency_balances
     )
@@ -726,6 +727,7 @@ def _state_to_document(state: AccountState) -> dict:
             "type": int(state.membership_type),
             "expires_at": str(state.membership_expires_at),
             "active": bool(state.membership_active),
+            "premium_expires_at": str(state.membership_premium_expires_at),
         },
         "recipe_book_resources": list(state.recipe_book_resources),
         "rune_trinket_unlocked_slots": list(state.rune_trinket_unlocked_slots),
@@ -983,6 +985,9 @@ def _state_from_document(document: dict) -> AccountState:
         membership_active=bool(
             membership_document.get("active", True)
         ),
+        membership_premium_expires_at=str(
+            membership_document.get("premium_expires_at", "")
+        ),
         game_currencies=normalize_game_currency_balances(
             currencies.get("game", {})
         ),
@@ -1025,6 +1030,8 @@ def _state_from_document(document: dict) -> AccountState:
     if state.membership_type not in (0, 1, 2):
         raise ValueError("persisted membership type is invalid")
     parse_membership_expiry(state.membership_expires_at)
+    if state.membership_premium_expires_at:
+        parse_membership_expiry(state.membership_premium_expires_at)
     return state
 
 

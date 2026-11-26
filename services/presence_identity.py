@@ -91,14 +91,105 @@ class PresenceIdentityService:
         group = store.group_for(s.gameplay_character.character_id) if store else None
         s.gameplay_instance_id = ''
         target = self._gameplay_instance_key(s)[:-1]
-        if group:
-            for peer in self._active_gameplay_sessions(map_id=s.gameplay_map, excluding=s):
-                other = store.group_for(peer.gameplay_character.character_id)
-                if (other and other.group_id == group.group_id
-                        and self._gameplay_instance_key(peer)[:-1] == target):
-                    s.gameplay_instance_id = getattr(peer, 'gameplay_instance_id', '')
-                    return
-        s.gameplay_instance_id = uuid4().hex
+        # Serialize selection and include sessions that are still initializing.
+        # Two group members can enter together before either is presence-ready;
+        # searching only active sessions gave each a different private run.
+        with self.gameplay_world_lock:
+            newest_peer = None
+            newest_created_at = 0.0
+            if group:
+                for peer in self._map_session_candidates(s.gameplay_map):
+                    if (
+                        peer is s
+                        or not peer.connected
+                        or not peer.gameplay_mode
+                        or peer.gameplay_presence_departed
+                        or peer.gameplay_character is None
+                        or self._gameplay_instance_key(peer)[:-1] != target
+                    ):
+                        continue
+                    other = store.group_for(
+                        peer.gameplay_character.character_id
+                    )
+                    peer_instance_id = str(
+                        getattr(peer, "gameplay_instance_id", "") or ""
+                    )
+                    if (
+                        other is None
+                        or other.group_id != group.group_id
+                        or not peer_instance_id
+                    ):
+                        continue
+                    runtime = getattr(
+                        peer, "gameplay_map_event_runtime", None
+                    )
+                    if (
+                        getattr(runtime, "run_completed", False)
+                        or getattr(runtime, "reentry_sealed", False)
+                    ):
+                        # Keep existing players in the run, but send later
+                        # arrivals into a fresh instance after its clear or
+                        # re-entry gate.
+                        continue
+                    created_at = float(
+                        getattr(runtime, "created_at", 0.0) or 0.0
+                    )
+                    if (
+                        newest_peer is None
+                        or created_at > newest_created_at
+                    ):
+                        newest_peer = peer
+                        newest_created_at = created_at
+            if newest_peer is not None:
+                s.gameplay_instance_id = str(
+                    getattr(newest_peer, "gameplay_instance_id", "") or ""
+                )
+            else:
+                s.gameplay_instance_id = uuid4().hex
+
+    def _group_peers_in_instance(self, source, peers=()):
+        """Nearby active sessions in the source character's current group."""
+
+        store = getattr(self, "social_store", None)
+        character = getattr(source, "gameplay_character", None)
+        group = (
+            store.group_for(character.character_id)
+            if store is not None and character is not None else None
+        )
+        if group is None:
+            return ()
+        source_move = getattr(source, "gameplay_last_move", None)
+        result = []
+        seen_characters = {int(character.character_id)}
+        for peer in tuple(peers):
+            peer_character = getattr(peer, "gameplay_character", None)
+            if (
+                peer is source
+                or peer_character is None
+                or not peer.connected
+                or not peer.gameplay_mode
+                or peer.gameplay_presence_departed
+                or self._gameplay_instance_key(peer)
+                != self._gameplay_instance_key(source)
+                or int(peer_character.character_id) in seen_characters
+            ):
+                continue
+            other = store.group_for(peer_character.character_id)
+            if other is None or other.group_id != group.group_id:
+                continue
+            peer_move = getattr(peer, "gameplay_last_move", None)
+            if source_move is not None and peer_move is not None:
+                distance = math.hypot(
+                    source_move.relative_position[0]
+                    - peer_move.relative_position[0],
+                    source_move.relative_position[2]
+                    - peer_move.relative_position[2],
+                )
+                if distance > PLAYER_ACTIVITY_VICINITY_RADIUS:
+                    continue
+            result.append(peer)
+            seen_characters.add(int(peer_character.character_id))
+        return tuple(result)
 
     def _active_gameplay_sessions(
             self, *, map_id: str | None = None,

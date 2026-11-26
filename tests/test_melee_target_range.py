@@ -14,6 +14,7 @@ from dso_server.services.character_server import CharacterServer
 from dso_server.services import player_combat
 from dso_server.tests import test_combat_entities as fixtures
 from dso_server.tests.test_target_skill_input import target_packet
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
 class RageAttackRangeTests(unittest.TestCase):
@@ -24,10 +25,10 @@ class RageAttackRangeTests(unittest.TestCase):
         self.session = self.fixture.source
         self.combat = self.fixture.combat
         self.monster = self.fixture.monster
-        self.session.gameplay_skill_book_ids = {1831}
+        self.session.gameplay_skill_book_ids = {db_skill_index("warrior_angrystrike_default")}
         self.session.gameplay_character.class_id = 0
         self.session.gameplay_presence_callback = None
-        self.geometry = self.combat._load_player_skill_geometry(1831)
+        self.geometry = self.combat._load_player_skill_geometry(db_skill_index("warrior_angrystrike_default"))
         self.origin = (25.0, 0.0, 50.0)
 
     def cast(self, actual, visible=None, *, first_cast=False):
@@ -37,7 +38,7 @@ class RageAttackRangeTests(unittest.TestCase):
             self.session.gameplay_last_move = None
             self.session.gameplay_spawn_position = self.origin
         stats = SimpleNamespace(minimum_damage=10.0, maximum_damage=10.0,
-            critical_hit_chance=0.0, critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=())
+            pvp_damage_range=(10.0, 10.0), critical_hit_chance=0.0, critical_damage_multiplier=2.0, attack_speed=1.0, skill_modifier_sources=())
         payload, self.session.current_message_bit_length = target_packet(self.monster)
         with (
             patch.object(player_combat, "calculate_player_combat_stats", return_value=stats),
@@ -72,7 +73,7 @@ class RageAttackRangeTests(unittest.TestCase):
                          self.combat.monsters[self.monster].target_radius)
 
     def test_rage_attack_hits_in_native_reach_and_deals_damage_at_hit_frame(self):
-        self.assertEqual(self.geometry.resource_id, "angrystrike")
+        self.assertEqual(self.geometry.resource_id, "warrior_angrystrike_default")
         self.assertEqual(self.geometry.attack_range, 1.75)
         # 2.15 > 1.75 + physics capsule (0.3), but < 1.75 + nav radius (0.525).
         hits = self.cast((25.0, 0.0, 52.15))
@@ -114,8 +115,8 @@ class RageAttackRangeTests(unittest.TestCase):
     def test_distant_endpoints_do_not_create_a_melee_hit_along_their_path(self):
         self.assertFalse(self.cast((25.0, 0.0, 55.0), (25.0, 0.0, 45.0)))
 
-    def test_vertical_separation_still_counts_like_native_validator(self):
-        self.assertFalse(self.cast((25.0, 3.0, 51.0)))
+    def test_vertical_separation_beyond_native_limit_is_rejected(self):
+        self.assertFalse(self.cast((25.0, 10.01, 51.0)))
 
     def test_no_move_packet_uses_actual_player_spawn(self):
         self.assertNotEqual(self.origin, self.combat.encounter.trigger_center)

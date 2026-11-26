@@ -1,5 +1,6 @@
 """Difficulty entry, level scaling, elite population, and status delivery."""
 from dataclasses import replace
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 import pytest
@@ -8,7 +9,9 @@ from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.gameplay.local_monster_state import _load_monster, load_local_monster_encounter
 from dso_server.gameplay.map_difficulty_state import resolve_map_access
 from dso_server.gameplay.local_map_state import load_local_spawn_position
-from dso_server.gameplay.local_combat_state import DamageResolution, VictimStatusEffectDefinition
+from dso_server.gameplay.local_combat_state import (
+    DamageResolution, LocalCombatState, VictimStatusEffectDefinition,
+)
 from dso_server.protocol.gameplay_protocol import NewMonsterServerCommand, StatusEffectEntry
 from dso_server.services.character_server import CharacterServer
 from dso_server.tests.test_pvp_matchmaking import _session
@@ -118,17 +121,92 @@ def test_counted_zero_template_has_explicit_client_expiry(monkeypatch):
         def __init__(self, delay, callback, args):
             self.delay, self.callback, self.args = delay, callback, args
             self.started = False
+            self.cancelled = False
         def start(self): self.started = True
-        def cancel(self): pass
+        def cancel(self): self.cancelled = True
     def timer(delay, callback, args):
         result = Timer(delay, callback, args); timers.append(result); return result
     s.gameplay_deadline_timer = timer
     monkeypatch.setattr(CharacterServer, '_refresh_player_combat_vitals', lambda *a, **k: None)
     for tick in (100,105):
         CharacterServer._send_player_skill_status_effects(s, (definition,), server_tick=tick, label='test')
-    entry = next(e for e, expiry in s.gameplay_runtime_status_effects.values())
+    entry, expiry = next(iter(s.gameplay_runtime_status_effects.values()))
     assert entry.field_26 and entry.field_39 and entry.field_10 == 125
-    assert len(timers) == 1 and timers[0].started and timers[0].delay == 5
-    timers[0].callback(*timers[0].args)
+    assert len(timers) == 2 and timers[0].cancelled
+    assert timers[1].started and timers[1].delay == pytest.approx(5, abs=0.001)
+    monkeypatch.setattr('dso_server.services.combat_resolution.time.perf_counter', lambda: expiry + 0.01)
+    timers[1].callback(*timers[1].args)
     assert not s.gameplay_runtime_status_effects
-    assert s.recorder.messages[-1][2] == 'runtime-counted-status-expired'
+    assert s.recorder.messages[-1][2] == 'runtime-status-expired'
+
+
+@pytest.mark.parametrize(
+    'resource',
+    ('ranger_increased_attack_speed', 'warrior_mightybash_increased_attack_speed'),
+)
+def test_stacked_attack_speed_skill_buff_caps_refresh_and_expires(monkeypatch, resource):
+    from dso_server.services.combat_resolution import CharacterService as CombatService
+
+    with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
+        definition = LocalCombatState._load_victim_status_effects(
+            database, resource,
+        )[0]
+    assert definition.duration_ticks == 25 and definition.max_stack_size == 3
+
+    s = _session(52015, 15, 'Ranger')
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, callback, args):
+            self.delay, self.callback, self.args = delay, callback, args
+            self.started = False
+            self.cancelled = False
+        def start(self): self.started = True
+        def cancel(self): self.cancelled = True
+
+    def timer(delay, callback, args):
+        value = Timer(delay, callback, args)
+        timers.append(value)
+        return value
+
+    s.gameplay_deadline_timer = timer
+    monkeypatch.setattr(CharacterServer, '_refresh_player_combat_vitals', lambda *a, **k: None)
+    for tick in (100, 105, 110):
+        CombatService._send_player_skill_status_effects(
+            s, (definition,), server_tick=tick, label='test-attack-speed-stack',
+        )
+
+    assert len(s.gameplay_runtime_status_effects) == 3
+    capped_instance_id, _ = min(
+        s.gameplay_runtime_status_effects.items(),
+        key=lambda item: item[1][1],
+    )
+    CombatService._send_player_skill_status_effects(
+        s, (definition,), server_tick=115, label='test-attack-speed-stack',
+    )
+
+    assert len(s.gameplay_runtime_status_effects) == 3
+    instance_id, (entry, expires_at) = s.gameplay_runtime_status_effects[
+        capped_instance_id
+    ]
+    assert entry.field_18 == 0 and entry.effect_id == definition.effect_id
+    assert instance_id == capped_instance_id
+    assert len(timers) == 4 and timers[0].cancelled
+    assert all(timer.started and not timer.cancelled for timer in timers[1:3])
+    assert timers[3].started and timers[3].delay == pytest.approx(1.0, abs=0.001)
+    from dso_server.protocol.gameplay_protocol import decode_status_effect_command_batch
+    payload, bits, label = s.recorder.messages[-1]
+    assert label == 'test-attack-speed-stack'
+    (refresh,) = decode_status_effect_command_batch(payload, bits).commands[0].value.entries
+    assert refresh.field_25 and not refresh.has_details and refresh.field_18 == 0
+
+    # The refreshed first stack survives its old deadline. Other stack timers
+    # continue to expire independently at their original deadlines.
+    monkeypatch.setattr('dso_server.services.combat_resolution.time.perf_counter', lambda: expires_at + 0.01)
+    timers[0].callback(*timers[0].args)
+    timers[1].callback(*timers[1].args)
+    timers[2].callback(*timers[2].args)
+    assert instance_id in s.gameplay_runtime_status_effects
+    timers[3].callback(*timers[3].args)
+    assert not s.gameplay_runtime_status_effects
+    assert s.recorder.messages[-1][2] == 'runtime-status-expired'

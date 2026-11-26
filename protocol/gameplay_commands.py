@@ -291,20 +291,29 @@ def encode_new_player(
             f"{level_base_xp}..{next_level_base_xp}"
         )
 
-    # R225's decoder consumes a leading word at +0x10c, followed by the
-    # serialized fields +0x110..+0x128. +0x11c is present on the wire even
-    # though it is a constructor-default field in newer layouts; +0x12c is
-    # not read by this client. HandleNewPlayer copies +0x110 into GamePlayer
-    # +0x68, so omitting +0x10c shifted the level into the wrong field and
-    # made the client look up level zero.
-    writer.write_uint32_le(0)                      # +0x10c
-    writer.write_uint32_le(player_level)           # +0x110, GamePlayer level
-    writer.write_uint32_le(current_xp)             # +0x114, current progression
-    writer.write_uint32_le(level_base_xp)          # +0x118, XP lower bound
-    writer.write_uint32_le(next_level_base_xp)     # +0x11c, XP upper bound
-    writer.write_uint32_le(next_level_base_xp)     # +0x120, XP upper bound
-    writer.write_uint32_le(level_base_xp)          # +0x124, XP lower bound
-    writer.write_uint32_le(max(0, int(fame_xp)))  # +0x128
+    # R225's decoder consumes a leading word at +0x10c, followed by seven
+    # serialized fields through +0x128. R261 starts the eight-word vector at
+    # +0x110 and carries both Knowledge and Fame XP at its end. Keeping the
+    # branches separate prevents R261 from shifting every later NewPlayer
+    # field by one word and silently dropping Knowledge XP.
+    if is_release225():
+        writer.write_uint32_le(0)                      # +0x10c
+        writer.write_uint32_le(player_level)           # +0x110
+        writer.write_uint32_le(current_xp)             # +0x114
+        writer.write_uint32_le(level_base_xp)          # +0x118
+        writer.write_uint32_le(next_level_base_xp)     # +0x11c
+        writer.write_uint32_le(next_level_base_xp)     # +0x120
+        writer.write_uint32_le(level_base_xp)          # +0x124
+        writer.write_uint32_le(max(0, int(fame_xp)))   # +0x128
+    else:
+        writer.write_uint32_le(player_level)           # +0x110
+        writer.write_uint32_le(current_xp)             # +0x114
+        writer.write_uint32_le(level_base_xp)          # +0x118
+        writer.write_uint32_le(next_level_base_xp)     # +0x11c
+        writer.write_uint32_le(next_level_base_xp)     # +0x120
+        writer.write_uint32_le(level_base_xp)          # +0x124
+        writer.write_uint32_le(max(0, int(knowledge_xp)))  # +0x128
+        writer.write_uint32_le(max(0, int(fame_xp)))   # +0x12c
 
     # R225 reads uint32 vectors at +0x130 and +0x150, followed by a string
     # vector at +0x170. Map access words occupy the first vector; the other
@@ -328,8 +337,9 @@ def encode_new_player(
         writer.write_uint64_le(0)
         writer.write_uint32_le(0)  # empty +0x1d0 record vector
     else:
-        writer.write_uint32_le(0)  # empty second list at +0x150
-        writer.write_uint32_le(0)  # empty string list at +0x170
+        # R261 uses the first uint32 vector for map access and then one
+        # string vector. The second uint32 vector exists only in R225.
+        writer.write_uint32_le(0)  # empty string list at +0x150
         # Inventory::Setup consumes these before InventoryInfo is handled.
         for value in LOCAL_INVENTORY_CAPACITIES:
             writer.write_uint32_le(value)
@@ -400,10 +410,14 @@ def encode_new_player(
     # count shifts the scalar/title tail by four bytes and makes the client
     # read the final vector count past the end of NewPlayerCommand.
     writer.write_uint32_le(0)  # empty bulk_records vector at +0x348
-    writer.write_uint32_le(0)  # +0x368 scalar
-    # These are the eight constructor-default fields at +0x38c. The team
-    # index is +0x388 and is applied to the decoded NewPlayerWire below;
-    # writing it here would corrupt the last field in this following block.
+    if is_release225():
+        writer.write_uint32_le(0)  # R225 +0x368 scalar
+    # R261 has a team index at +0x388 before the eight constructor-default
+    # fields at +0x38c. R225 has no team field in this layout, so retain its
+    # captured eight-word tail and let the compatibility decoder synthesize
+    # the no-team value.
+    if not is_release225():
+        writer.write_uint32_le(0)  # +0x388 team; assigned after decoding
     _write_zero_block(writer, 8)
     writer.write_uint8(max(0, min(2, int(title_type))))
     writer.write_string(str(achievement_title or ""))

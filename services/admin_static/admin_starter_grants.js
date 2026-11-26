@@ -177,7 +177,7 @@ function renderContent(data) {
       <!-- Section 4: Shared Starter Items -->
       <fieldset class="form-section">
         <legend>Shared Starter Items & Equipment</legend>
-        <p class="help">Items given to all classes: equipped rings, mount, pet, starter consumables, season passes and stones.</p>
+        <p class="help">Items given to all classes: equipped rings, mount, pet, starter consumables and stones.</p>
 
         <table class="data-table" id="shared-items-table">
           <thead>

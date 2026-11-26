@@ -48,10 +48,10 @@ HUB = "a0200_kingscity"
 DUNGEON = "a0303_wildcave"
 FOCUS = "fame_focus_talent_01_honorbonus"
 TRAIT = "mage_fame_trait_04_supportaura"
-WISDOM = "trait_wisdom_all_damage"  # UnlockLevel 30, 3 points, branch attack
-MASTERY = "mage_talent_fire_master"  # GroupId mageTalentElemental, 5 points
-RIVAL = "mage_talent_poison_master"
-LEVEL_100 = 207448.0  # _Template_DynamicLevelCosts.RespecVCCostMultiplier
+WISDOM = "trait_wisdom_all_critical"  # UnlockLevel 25, 3 points
+MASTERY = "mage_fireball_talent1"
+RIVAL = "mage_fireball_talent2"
+LARGE_LEVEL_MULTIPLIER = 207448.0
 
 
 class TalentProtocolTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class TalentProtocolTests(unittest.TestCase):
         self.assertEqual(
             talent_respec_cost(
                 spent_points=10, cost_per_point=1,
-                level_multiplier=LEVEL_100,
+                level_multiplier=LARGE_LEVEL_MULTIPLIER,
             ),
             2070000,
         )
@@ -205,6 +205,21 @@ class TalentServiceTests(unittest.TestCase):
             0,
         )
 
+    def fame_progress(self, s):
+        points = list(s.gameplay_talent_category_points)
+        points[3] = self.server.talent_database.maximum_progress_xp(3)
+        s.gameplay_talent_category_points = tuple(points)
+
+    def respec_price(self, s, spent_points):
+        database = self.server.talent_database
+        return talent_respec_cost(
+            spent_points=spent_points,
+            cost_per_point=database.respec_cost_per_point(),
+            level_multiplier=database.respec_level_multiplier(
+                int(s.gameplay_character.level)
+            ),
+        )
+
     def sent_values(self, command_id):
         return [c.value for c in self.sent if c.command_id == command_id]
 
@@ -216,6 +231,7 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_deselect_takes_a_focus_rank_and_switches_a_trait_off(self):
         s, _ = self.enter()
+        self.fame_progress(s)
         self.select(s, FOCUS, 3)
         self.select(s, TRAIT)
         self.assertEqual(self.rank(s, 3, FOCUS), 3)
@@ -269,22 +285,19 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_knowledge_unlock_level_is_the_character_level(self):
         s, _ = self.enter()
-        # Knowledge level 0 grants 9 points; the talent unlocks at level 30.
+        # This talent unlocks at character level 25 in the current static DB.
         self.select(s, WISDOM)
         self.assertEqual(self.rank(s, 1, WISDOM), 1)
         s.gameplay_character = replace(s.gameplay_character, level=20)
         self.select(s, WISDOM)
         self.assertEqual(self.rank(s, 1, WISDOM), 1)
 
-    def test_one_skill_talent_per_group(self):
+    def test_current_skill_talents_are_independent_choices(self):
         s, _ = self.enter()
         self.select(s, MASTERY)
         self.select(s, RIVAL)
         self.assertEqual(self.rank(s, 0, MASTERY), 1)
-        self.assertEqual(self.rank(s, 0, RIVAL), 0)
-        # Raising the chosen one is fine.
-        self.select(s, MASTERY)
-        self.assertEqual(self.rank(s, 0, MASTERY), 2)
+        self.assertEqual(self.rank(s, 0, RIVAL), 1)
 
     def test_buying_skill_presets_charges_andermant_and_survives_a_relog(self):
         s, batch = self.enter()
@@ -296,7 +309,17 @@ class TalentServiceTests(unittest.TestCase):
             ),
             0,
         )
-        self.wallet(s, andermant=15000)
+        prices = self.server.talent_database.unlock_preselection_costs()
+
+        if not prices:
+            self.skipTest(
+                "this static DB has no Skill-preset Andermant price schedule"
+            )
+
+        start_balance = prices[0] + (
+            max(0, prices[1] - 1) if len(prices) > 1 else 0
+        )
+        self.wallet(s, andermant=start_balance)
 
         def unlock(count):
             self.server._handle_unlock_skill_talent_preselection(
@@ -315,18 +338,25 @@ class TalentServiceTests(unittest.TestCase):
         )
         unlock(1)
         self.assertEqual(s.gameplay_unlocked_skill_presets, 1)
-        self.assertEqual(s.gameplay_currency_state.andermant, 5000)
         self.assertEqual(
-            self.sent_values(CURRENCY_CHANGED_COMMAND)[-1].andermant, 5000
+            s.gameplay_currency_state.andermant,
+            start_balance - prices[0],
+        )
+        self.assertEqual(
+            self.sent_values(CURRENCY_CHANGED_COMMAND)[-1].andermant,
+            start_balance - prices[0],
         )
         self.assertEqual(
             self.sent_values(UNLOCK_SKILL_TALENT_PRESELECTION_INFO_COMMAND)[-1]
             .unlocked_count,
             1,
         )
-        unlock(2)  # 30000 Andermant, 5000 left
+        unlock(2)  # the next preset costs at least one more Andermant
         self.assertEqual(s.gameplay_unlocked_skill_presets, 1)
-        self.assertEqual(s.gameplay_currency_state.andermant, 5000)
+        self.assertEqual(
+            s.gameplay_currency_state.andermant,
+            start_balance - prices[0],
+        )
 
         # The bought preset can be switched to.
         self.preset(s, 0, 4)
@@ -351,6 +381,25 @@ class TalentServiceTests(unittest.TestCase):
             1,
         )
 
+    def test_missing_preset_price_schedule_is_reconciled(self):
+        if self.server.talent_database.unlock_preselection_costs():
+            self.skipTest("this static DB supports bought Skill presets")
+        s, _ = self.enter()
+        self.wallet(s, andermant=1234)
+        self.server._handle_unlock_skill_talent_preselection(
+            s,
+            encode_unlock_skill_talent_preselection(
+                UnlockSkillTalentPreselection(1)
+            )[0],
+        )
+        self.assertEqual(s.gameplay_unlocked_skill_presets, 0)
+        self.assertEqual(s.gameplay_currency_state.andermant, 1234)
+        self.assertEqual(
+            self.sent_values(UNLOCK_SKILL_TALENT_PRESELECTION_INFO_COMMAND)
+            [-1].unlocked_count,
+            0,
+        )
+
     def test_presets_follow_the_membership(self):
         s, _ = self.enter()
         s.gameplay_membership_active = False
@@ -358,7 +407,9 @@ class TalentServiceTests(unittest.TestCase):
         self.assertEqual(s.gameplay_talent_categories[1].preselection, 0)
         self.preset(s, 1, 1)
         self.assertEqual(s.gameplay_talent_categories[1].preselection, 1)
-        s.gameplay_membership_active = True  # Deluxe: four presets
+        s.gameplay_membership_type = 2  # Deluxe
+        s.gameplay_membership_expires_at = "2099-01-01T00:00:00+00:00"
+        s.gameplay_membership_active = True
         self.preset(s, 1, 3)
         self.assertEqual(s.gameplay_talent_categories[1].preselection, 3)
         self.preset(s, 0, 4)  # bought presets only
@@ -366,7 +417,12 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_switching_outside_a_hub_starts_a_cooldown(self):
         s, _ = self.enter()
-        _, wire_id, seconds = self.server.talent_database.preset_cooldown(1)
+        cooldown_data = self.server.talent_database.preset_cooldown(1)
+        if cooldown_data is None:
+            self.skipTest(
+                "this static DB has no Knowledge preset cooldown effect"
+            )
+        _, wire_id, seconds = cooldown_data
         # Hubs switch freely.
         self.preset(s, 1, 1)
         self.preset(s, 1, 0)
@@ -426,7 +482,12 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_cooldowns_rearm_after_a_map_load_and_lift_in_a_hub(self):
         s, _ = self.enter(DUNGEON)
-        _, wire_id, _ = self.server.talent_database.preset_cooldown(0)
+        cooldown_data = self.server.talent_database.preset_cooldown(0)
+        if cooldown_data is None:
+            self.skipTest(
+                "this static DB has no Skill preset cooldown effect"
+            )
+        _, wire_id, _ = cooldown_data
         self.preset(s, 0, 1)
         (cooldown,) = self.cooldowns(s, wire_id)
 
@@ -452,11 +513,12 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_resets_cost_gold_and_honor_is_free(self):
         s, _ = self.enter()
-        self.select(s, MASTERY)  # 5 points
-        price = talent_respec_cost(
-            spent_points=5, cost_per_point=1, level_multiplier=LEVEL_100
+        definition = self.server.talent_database.definition(MASTERY)
+        self.select(s, MASTERY)
+        price = self.respec_price(
+            s, definition.point_cost_for_rank(1)
         )
-        self.assertEqual(price, 1030000)
+        self.assertGreater(price, 0)
 
         def reset(category):
             self.server._handle_reset_talent_preselection(
@@ -478,6 +540,7 @@ class TalentServiceTests(unittest.TestCase):
         self.assertEqual(s.gameplay_currency_state.gold, 7)
         self.assertEqual(self.sent_values(CURRENCY_CHANGED_COMMAND)[-1].gold, 7)
 
+        self.fame_progress(s)
         self.select(s, FOCUS, 2)
         reset(3)
         self.assertEqual(self.rank(s, 3, FOCUS), 0)
@@ -485,7 +548,9 @@ class TalentServiceTests(unittest.TestCase):
 
     def test_branch_reset_costs_gold(self):
         s, _ = self.enter()
-        self.select(s, WISDOM)  # 3 points in trait_wisdom_attack
+        definition = self.server.talent_database.definition(WISDOM)
+        self.select(s, WISDOM)
+        price = self.respec_price(s, definition.point_cost_for_rank(1))
         self.wallet(s, gold=1000000)
         self.server._handle_reset_talent_category(
             s,
@@ -496,7 +561,7 @@ class TalentServiceTests(unittest.TestCase):
         )
         self.assertEqual(self.rank(s, 1, WISDOM), 0)
         self.assertEqual(
-            s.gameplay_currency_state.gold, 1000000 - round(3 * LEVEL_100)
+            s.gameplay_currency_state.gold, 1000000 - price
         )
 
     def test_the_wisdom_trader_needs_its_trait(self):

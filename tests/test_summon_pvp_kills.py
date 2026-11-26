@@ -18,6 +18,10 @@ class SummonPVPKillTests(unittest.TestCase):
     commands = fixtures.PVPPlayerEffectTests.commands
 
     def spawn_attack(self, skill_resource="packofwolves"):
+        skill_resource = {
+            "packofwolves": "ranger_packofwolves_default",
+            "TurretCombat": "dwarf_CombatTurret_default",
+        }.get(skill_resource, skill_resource)
         with connect(DEFAULT_STATIC_DB_PATH) as database:
             skill_index = int(database.execute(
                 "SELECT rowid - 1 FROM _Template_Skill WHERE Id = ?",
@@ -101,7 +105,7 @@ class SummonPVPKillTests(unittest.TestCase):
             self.dispatch(resolutions)
         dot.assert_not_called()
         for session, victim in ((self.source, self.target.gameplay_remote_actor_id),
-                                 (self.target, 1)):
+                                 (self.target, self.target.gameplay_remote_actor_id)):
             kill = next(c for c in self.commands(session) if isinstance(c, KillServerCommand))
             self.assertEqual(kill.actor_id, victim)
             for actual, expected in zip(kill.value.position, self.positions[self.target.gameplay_remote_actor_id]):

@@ -606,20 +606,28 @@ class DifficultyAndLocationGatingTests(unittest.TestCase):
             DEFAULT_STATIC_DB_PATH, BALOR, include_spawn_areas=False,
         ))
         heredur = load_map_event_content(DEFAULT_STATIC_DB_PATH, "a0204_boss")
-        rows = self._runtime(heredur, 0).gated_spawn_rows({154})
-        self.assertEqual(len(rows), 11)
+        spawn_set = next(
+            row for row, definition in heredur.event_sets.items()
+            if "boss_spawn" in definition.events
+        )
+        rows = self._runtime(heredur, 0).gated_spawn_rows({spawn_set})
+        self.assertEqual(len(rows), 10)
         from dso_server.gameplay.boss_encounter_policy import select_boss_spawn_rows
         selected = select_boss_spawn_rows(
             DEFAULT_STATIC_DB_PATH, "a0204_boss",
             tuple((r.row_id, r.position, r.template_id, r.event_set_row) for r in rows),
             scaling_difficulty=0,
         )
-        # One phase survives: the selector keeps a single concrete boss per
-        # set instead of one per difficulty variant.
+        # The current map database stores ten duplicate staging rows; the
+        # selector resolves them to one concrete boss at the authored point.
         self.assertEqual(len(selected), 1)
+        self.assertEqual(
+            selected[0][2],
+            "a0203_normal_g_skeleton_warrior_q_HeredursSarcophagus01",
+        )
         scaling = select_boss_spawn_rows(
             DEFAULT_STATIC_DB_PATH, "a0204_boss",
             tuple((r.row_id, r.position, r.template_id, r.event_set_row) for r in rows),
             scaling_difficulty=3,
         )
-        self.assertEqual([r[2] for r in scaling], ["boss_heredur_scaling"])
+        self.assertEqual([r[2] for r in scaling], [selected[0][2]])

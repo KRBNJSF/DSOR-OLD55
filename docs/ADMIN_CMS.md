@@ -35,7 +35,8 @@ CMS roles do not change in-game character powers or name colors.
 | Characters | Full pages for overview, searchable inventory containers, item details, progression, structured state, live effects/map transfers, bookings and raw diagnostics |
 | Bookings | Full-page recipient selection, template search, equipment configuration and review; inspect delivery history/errors and cancel pending grants |
 | Events | Search global event templates, start new runs, deactivate or reactivate retained runs, inspect settings and audit history |
-| Season Pass | Start, reschedule, end or resume seasons; edit each level's experience and free/gold/red rewards; write rewards into client databases; list missions |
+| Loot rates | Tune supported monster and ingredient drop rates globally or by map/difficulty; add guaranteed loot for Guardian, Leader, Champion, Boss and Worldboss kills |
+| Monster drops | Edit guaranteed unique/set drops by map region, boss unique-drop rules and difficulty drop bonuses |
 | Item catalog | Search actual static database templates and start item bookings |
 | Sessions | Inspect issued game sessions and revoke all login sessions for an account |
 | Audit log | Search durable actor, action, target, reason and change history |
@@ -48,6 +49,20 @@ pages with browser back/forward navigation. Every audited action opens a
 confirmation dialog after you press its button; the dialog asks for the audit
 reason (3 to 500 characters; Enter confirms, Shift+Enter adds a line). Going back
 leaves the page as it was. There are no data-heavy popup editors.
+
+The Loot rates page also edits additional guaranteed item stacks by monster
+rank. Search the item catalog, add a template to one or more ranks, set a stack
+amount within that template's maximum, then save with an audit reason. These
+stacks are added on every matching kill alongside the existing rank and boss
+loot rules; they do not replace those rules. Changes apply to new monster kills.
+
+Rate values are multipliers of the server's base chance: 100% keeps it, 50%
+halves it and 0% disables that supported drop. The CMS exposes only categories
+that have a drop source in this client/server build.
+
+Season Pass administration is available only when the selected client build
+supports its protocol. Release 225 omits the page and rejects its read/write
+API routes.
 
 Character inspection shows the most recent saved snapshot, with online presence
 reported separately. Refresh pages to fetch current data. Lists are paginated.
@@ -217,6 +232,10 @@ map instances may need to be recreated for their authored world content to chang
 The CMS does not forcibly teleport players or discard a populated map instance.
 
 ## Season Pass
+
+This section applies only to client builds that include Season Pass protocol
+commands. Release 225 has no such commands, so the CMS hides this page and its
+API routes for that build.
 
 The client shows its Season Pass while the event named by
 `_Globals.SeasonPassEventId` (`event_season_ticket`) runs; each run is a season.

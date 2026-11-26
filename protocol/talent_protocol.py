@@ -11,7 +11,11 @@ import sqlite3
 
 from dso_server.persistence import readonly_db
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
-from dso_server.persistence.static_schema_compat import projection, table_exists
+from dso_server.persistence.static_schema_compat import (
+    has_columns,
+    projection,
+    table_exists,
+)
 from dso_server.protocol.character_selection import BitReader, BitWriter
 from dso_server.protocol.gameplay_protocol import StatusEffectEntry
 
@@ -29,9 +33,9 @@ TALENT_CATEGORY_PRESELECTION_COUNTS = (8, 4, 4, 1)
 SKILL_TALENT_PRESELECTION_COUNT = TALENT_CATEGORY_PRESELECTION_COUNTS[0]
 # Presets below the membership's NumTalentSets are free.  Skill presets 4..7
 # (4 = the most any privilege grants) are bought one after the other with
-# Andermant: UnlockSkillTalentPreselection, priced by
-# _Globals.UnlockPreselectionCost.  ClientTalentManager applies the same rule
-# to its preset buttons.
+# Andermant: UnlockSkillTalentPreselection. Some static DB revisions do not
+# ship the optional UnlockPreselectionCost schedule; those revisions cannot
+# sell additional presets.
 SKILL_TALENT_BOUGHT_PRESELECTION_FIRST = 4
 SKILL_TALENT_UNLOCKABLE_PRESELECTIONS = (
     SKILL_TALENT_PRESELECTION_COUNT - SKILL_TALENT_BOUGHT_PRESELECTION_FIRST
@@ -700,12 +704,19 @@ class TalentDatabase:
 
     def unlock_preselection_costs(self) -> tuple[int, ...]:
         """Andermant price of each bought Skill preset, in order."""
-
+        with self._connect() as connection:
+            if not has_columns(
+                connection, "_Globals", "UnlockPreselectionCost"
+            ):
+                return ()
+            row = connection.execute(
+                "SELECT [UnlockPreselectionCost] FROM [_Globals] LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return ()
         return tuple(
             int(part)
-            for part in str(
-                self._global("UnlockPreselectionCost") or ""
-            ).split(";")
+            for part in str(row[0] or "").split(";")
             if part.strip()
         )
 

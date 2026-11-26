@@ -213,7 +213,7 @@ class PresenceMovementService:
                 )
             for viewer, _actor_id, viewer_move, _relayed in entries:
                 sent += CharacterService._publish_viewer_movement(
-                    viewer, viewer_move, entries, tick
+                    self, viewer, viewer_move, entries, tick
                 )
         for actor_id in tuple(history):
             if actor_id not in seen:
@@ -222,7 +222,7 @@ class PresenceMovementService:
 
     @staticmethod
     def _publish_viewer_movement(
-            viewer: Session, viewer_move: Move, entries, tick: int) -> int:
+            server, viewer: Session, viewer_move: Move, entries, tick: int) -> int:
         state = viewer.gameplay_remote_move_relay
         if state is None:
             state = viewer.gameplay_remote_move_relay = {}
@@ -242,8 +242,34 @@ class PresenceMovementService:
             position = move.relative_position
             distance = math.hypot(position[0] - origin[0], position[2] - origin[2])
             if distance > REMOTE_PLAYER_RELAY_RADIUS:
+                state.pop(actor_id, None)
+                with viewer.flow_lock:
+                    was_registered = (
+                        actor_id in viewer.gameplay_remote_player_actor_ids
+                    )
+                    viewer.gameplay_remote_player_actor_ids.discard(actor_id)
+                if was_registered:
+                    CharacterService._forget_remote_visual_status(
+                        viewer, actor_id
+                    )
+                    viewer.send_reliable_ordered(
+                        encode_discard_player(actor_id),
+                        track=True,
+                        label=f"remote-player-out-of-range-{actor_id}",
+                    )
                 continue
             present.add(actor_id)
+            with viewer.flow_lock:
+                registered = (
+                    actor_id in viewer.gameplay_remote_player_actor_ids
+                )
+            if not registered:
+                # NewRemotePlayer carries the current transform. Let it land
+                # before sending unreliable movement for this actor.
+                CharacterService._register_remote_player_for(
+                    server, viewer, source,
+                )
+                continue
             moving_every, standing_every = _relay_intervals(distance)
             motion = (relayed.scalar_byte, relayed.yaw_byte, relayed.pitch_byte)
             last = state.get(actor_id)

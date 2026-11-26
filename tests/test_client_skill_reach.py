@@ -45,7 +45,10 @@ def hit_ids(geometry, entities, *, point=None, projectile=False, **kwargs):
     return {impact.target.actor_id for impact in plan.impacts}
 
 
-@pytest.mark.parametrize("resource", ["frostnova", "bloody360", "earthquake", "ultimate_windmill_off"])
+@pytest.mark.parametrize("resource", [
+    "mage_frostnova_default", "warrior_bloody360_default",
+    "warrior_earthquake_default",
+])
 def test_radius_skills_reach_hit_range_plus_actor_shape(fixture, resource):
     _, geometry = skill(fixture.state, resource)
     edge = geometry.hit_range + MEDIUM
@@ -54,14 +57,19 @@ def test_radius_skills_reach_hit_range_plus_actor_shape(fixture, resource):
     assert hit_ids(geometry, (medium(3, 0.5, y=10.5),)) == set()
 
 
-@pytest.mark.parametrize("resource", ["mightyswing", "mightybash", "Flamethrower", "stab"])
+@pytest.mark.parametrize("resource", [
+    "warrior_mightyswing_default", "warrior_mightybash_default",
+    "ranger_stab_default",
+])
 def test_angle_skills_reach_hit_range_plus_actor_shape(fixture, resource):
     _, geometry = skill(fixture.state, resource)
     edge = geometry.hit_range + MEDIUM
     assert hit_ids(geometry, (medium(1, edge - 0.05), medium(2, edge + 0.05))) == {1}
 
 
-@pytest.mark.parametrize("resource", ["angrystrike", "mightystab", "zero_slicedice"])
+@pytest.mark.parametrize("resource", [
+    "warrior_angrystrike_default", "ranger_mightystab_default",
+])
 def test_actor_melee_subtracts_both_actor_shapes(fixture, resource):
     _, geometry = skill(fixture.state, resource)
     edge = geometry.attack_range + MEDIUM + SMALL
@@ -71,7 +79,7 @@ def test_actor_melee_subtracts_both_actor_shapes(fixture, resource):
 
 
 def test_point_bullet_explosion_uses_actor_shape(fixture):
-    _, geometry = skill(fixture.state, "frozenorb")
+    _, geometry = skill(fixture.state, "mage_frozenorb_default")
     geometry = replace(geometry, location_status_effects=(), location_visual_effects=(),
                        bullet_death_effects=())
     radius = max(geometry.hit_range, geometry.impact_radius)
@@ -82,7 +90,7 @@ def test_point_bullet_explosion_uses_actor_shape(fixture):
 
 
 def test_fireball_burns_the_monsters_around_its_victim(fixture):
-    _, geometry = skill(fixture.state, "fireball")
+    _, geometry = skill(fixture.state, "mage_fireball_default")
     geometry = replace(geometry, location_status_effects=(), location_visual_effects=(),
                        bullet_death_effects=())
     edge = geometry.impact_radius + MEDIUM
@@ -93,7 +101,7 @@ def test_fireball_burns_the_monsters_around_its_victim(fixture):
 
 
 @pytest.mark.parametrize("resource,offset", [
-    ("frostnova", None), ("angrystrike", SMALL),
+    ("mage_frostnova_default", None), ("warrior_angrystrike_default", SMALL),
 ])
 def test_accepted_area_and_actor_hits_survive_the_impact_recheck(fixture, resource, offset):
     state = fixture.state

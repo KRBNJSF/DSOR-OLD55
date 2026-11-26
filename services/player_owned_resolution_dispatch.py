@@ -179,7 +179,9 @@ class PlayerOwnedResolutionDispatchService:
                                         lambda candidate, target_actor_id=int(
                                             resolution.target_actor_id
                                         ): combat.ground_loot_position(
-                                            target_actor_id, candidate
+                                            target_actor_id,
+                                            candidate,
+                                            max_horizontal_snap=4.0,
                                         )
                                     ),
                                 )

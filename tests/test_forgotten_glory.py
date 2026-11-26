@@ -43,9 +43,20 @@ def db():
 
 
 def skill(resource_id):
-    return db().execute(
+    row = db().execute(
         "SELECT rowid-1 FROM _Template_Skill WHERE Id=?", (resource_id,),
-    ).fetchone()[0]
+    ).fetchone()
+    if row is None:
+        for class_name in ("mage", "warrior", "ranger", "dwarf"):
+            row = db().execute(
+                "SELECT rowid-1 FROM _Template_Skill WHERE Id=?",
+                (f"{class_name}_{resource_id}_default",),
+            ).fetchone()
+            if row is not None:
+                break
+    if row is None:
+        raise AssertionError(f"skill {resource_id!r} is missing from this static DB")
+    return int(row[0])
 
 
 def effect_name(effect_id):
@@ -173,7 +184,7 @@ def test_warrior_jewel_trigger_grants_maximum_battle_frenzy(sets, sockets, quiet
 
 def test_dwarf_turret_damage_bonus_lasts_the_turret_shell(sets, sockets, quiet):
     s = wearer(sets, sockets, "dwarf")
-    effects = {d.resource_id: d for d in cast(s, "TurretCombat")}
+    effects = {d.resource_id: d for d in cast(s, "dwarf_CombatTurret_default")}
     assert effects["bgh_dwarf_bonus_heredur_dmg_aura"].duration_ticks == 250
     assert effects["bgh_dwarf_bonus_heredur_dmg"].duration_ticks == 250
     assert "bgh_dwarf_bonus_heredur_dmg_jewel2026" not in effects
@@ -181,7 +192,7 @@ def test_dwarf_turret_damage_bonus_lasts_the_turret_shell(sets, sockets, quiet):
 
 def test_dwarf_jewel_adds_its_own_damage_payload(sets, sockets, quiet):
     s = wearer(sets, sockets, "dwarf", jewel=True)
-    effects = {d.resource_id: d for d in cast(s, "TurretCombat")}
+    effects = {d.resource_id: d for d in cast(s, "dwarf_CombatTurret_default")}
     assert effects["bgh_dwarf_bonus_heredur_dmg_jewel2026"].duration_ticks == 250
 
 
@@ -247,7 +258,7 @@ def test_quick_shot_proc_unlocks_only_the_owners_turret_ice_shot(quiet):
             callback=callback, args=args, kwargs=kwargs or {},
         )
         combat = s.gameplay_combat_state
-        turret = turrets.cast(s, "TurretCombat", turrets.anchor(s), 7001)
+    turret = turrets.cast(s, "dwarf_CombatTurret_default", turrets.anchor(s), 7001)
         encoded = "item_pw_sigrismarr_dwarf_turret_bonus_aura_t2,C:1.0,D:1.0,DP:1.0,ON:Hit"
         aura = LocalCombatState._load_victim_status_effects(db(), encoded)
         receivers = LocalCombatState._load_location_aura_effects(db(), encoded)

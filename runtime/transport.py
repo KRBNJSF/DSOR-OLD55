@@ -750,8 +750,13 @@ class Session:
             self, addr, sock,
             gameplay_deadline_scheduler: GameplayDeadlineScheduler | None = None,
             gameplay_ingress_scheduler: GameplayDeadlineScheduler | None = None,
-            *, outbound_sender: BoundedOutboundSender | None = None):
+            *, outbound_sender: BoundedOutboundSender | None = None,
+            transport_addr=None):
         self.addr = addr
+        # A local UDP dispatcher can expose the real player endpoint to game
+        # logic while the socket still has to reply through the dispatcher's
+        # loopback tunnel. In ordinary mode both addresses are identical.
+        self.transport_addr = addr if transport_addr is None else transport_addr
         self.sock = sock
         self.outbound_sender = outbound_sender
         self.transport_failure_reason = None
@@ -873,6 +878,10 @@ class Session:
         # Tick-driven movement relay (services/presence_movement.py). Only the
         # movement thread writes these.
         self.gameplay_remote_move_relay = None
+        # Remote-player actors currently registered by this client. The
+        # movement tick discards actors that leave relay range and registers
+        # them again if they return, preventing stale nearby player ghosts.
+        self.gameplay_remote_player_actor_ids = set()
         self.gameplay_move_echo_deferred = False
         self.gameplay_move_echo_sent = None
         # (monster, map difficulty) kills awaiting one batched achievement and
@@ -1088,6 +1097,7 @@ class Session:
         self.gameplay_membership_type = DELUXE_MEMBERSHIP
         self.gameplay_membership_expires_at = default_deluxe_expiry()
         self.gameplay_membership_active = True
+        self.gameplay_membership_premium_expires_at = ""
         self.gameplay_membership_status_effect_ids = frozenset()
         self.gameplay_premium_bag_timer = None
         self.gameplay_premium_bag_deadline = None
@@ -1251,7 +1261,7 @@ class Session:
                 raise
             return backpressure_began, 0.0
         try:
-            self.sock.sendto(data, self.addr)
+            self.sock.sendto(data, self.transport_addr)
         except OSError:
             pass
         self._mark_send_attempt(data)
@@ -1401,7 +1411,7 @@ class Session:
                     self.fb.send_split(
                         body,
                         self.sock,
-                        self.addr,
+                        self.transport_addr,
                         send_callback=send_fragment,
                         label_prefix=label,
                         total_bit_length=bit_length,
@@ -1576,7 +1586,7 @@ class Session:
                 self.fb.send_split(
                     payload_or_parts,
                     self.sock,
-                    self.addr,
+                    self.transport_addr,
                     trailing_payloads=trailing_payloads,
                     pace_seconds=pace_seconds if self.outbound_sender is None else 0.0,
                     send_callback=send_fragment,
@@ -1588,7 +1598,7 @@ class Session:
                 self.fb.send_split_parts(
                     payload_or_parts,
                     self.sock,
-                    self.addr,
+                    self.transport_addr,
                     trailing_payloads=trailing_payloads,
                     pace_seconds=pace_seconds if self.outbound_sender is None else 0.0,
                     send_callback=send_fragment,
@@ -1874,7 +1884,7 @@ class Session:
     def _send_control(self, data: bytes) -> None:
         """Send unqueued control traffic using the bounded socket timeout."""
         try:
-            self.sock.sendto(data, self.addr)
+            self.sock.sendto(data, self.transport_addr)
         except OSError:
             pass
 
@@ -1928,6 +1938,10 @@ class RakNetServer:
         # handshake starts. ``None`` accepts every address, which is what the
         # local development setup and every existing test expect.
         self.connection_filter = None
+        # Optional callable mapping a dispatcher tunnel endpoint to the real
+        # client endpoint. Session.addr remains the client identity; replies
+        # use Session.transport_addr so they return through the tunnel.
+        self.client_address_resolver = None
         # When set, a hello that does not resolve to a live login session
         # ends the connection. Off, an unidentified client is served exactly
         # as it was before accounts existed: the whole configured roster.
@@ -2080,13 +2094,14 @@ class RakNetServer:
     def _detach_all_sessions(self) -> tuple[Session, ...]:
         return self.sessions.drain()
 
-    def _new_session(self, addr) -> Session:
+    def _new_session(self, addr, transport_addr=None) -> Session:
         return Session(
             addr,
             self.sock,
             self.gameplay_deadline_scheduler,
             self.gameplay_ingress_scheduler,
             outbound_sender=self._outbound_sender,
+            transport_addr=transport_addr,
         )
 
     def request_session_retirement(self, session: Session, reason: str) -> None:
@@ -2146,7 +2161,12 @@ class RakNetServer:
                 sock = self.sock
                 if sock is None:
                     return
-                data, addr = sock.recvfrom(4096)
+                data, transport_addr = sock.recvfrom(4096)
+                addr = (
+                    self.client_address_resolver(transport_addr)
+                    if self.client_address_resolver is not None
+                    else transport_addr
+                )
             except socket.timeout:
                 continue
             except ConnectionResetError as exc:
@@ -2179,7 +2199,9 @@ class RakNetServer:
                 # RakNet datagram and reliable-order indices are sequential.
                 # An unbounded thread per UDP packet both reordered handlers
                 # and allowed a movement burst to exhaust the process.
-                self._dispatch(data, addr)
+                self._dispatch(
+                    data, addr, transport_addr=transport_addr
+                )
             except Exception as exc:
                 print(
                     f"[{self.service_name}] packet handler failed for "
@@ -2537,23 +2559,25 @@ class RakNetServer:
         )
         return True
 
-    def _session(self, addr) -> Session:
+    def _session(self, addr, transport_addr=None) -> Session:
         return self.sessions.get_or_create(
-            addr, lambda: self._new_session(addr)
+            addr, lambda: self._new_session(addr, transport_addr)
         )
 
-    def _dispatch(self, data: bytes, addr):
+    def _dispatch(self, data: bytes, addr, *, transport_addr=None):
         if not data: return
+        if transport_addr is None:
+            transport_addr = addr
         pid = data[0]
         if pid in (0x01, 0x02):
-            self._reply_unconnected_ping(None, data, addr=addr)
+            self._reply_unconnected_ping(None, data, addr=transport_addr)
             return
         if pid in (0x05, 0x07):
             if not self._connection_is_authorized(addr[0]):
                 return
             if addr not in self.sessions and len(self.sessions) >= MAX_SESSIONS:
                 return
-            s = self._session(addr)
+            s = self._session(addr, transport_addr)
         else:
             # Only offline messages open a session. A frameset, ACK or NAK
             # from an endpoint without one belongs to a connection this server
@@ -2576,7 +2600,7 @@ class RakNetServer:
             if getattr(self, "_lifecycle_scheduler", None) is not None:
                 self._retire_session(s, reason='connection replaced', remove=True)
                 return
-            replacement = self._new_session(addr)
+            replacement = self._new_session(addr, transport_addr)
             replacement.last_received_at = time.perf_counter()
             if self._replace_session(s, replacement):
                 # Replacement is already visible before retirement callbacks;

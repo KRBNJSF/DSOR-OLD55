@@ -1282,9 +1282,10 @@ class CombatResolutionService:
         ``SetLight2026_dwarf_SimpleShot_trig``).  Minion hits already keep
         them on the minion (LocalCombatState._apply_summon_causer_effects).
         Only the caster's own session applies them -- every viewer runs this
-        transaction, but only one maps the source to itself -- once per
-        effect per transaction, like the caster's other impact effects.  The
-        skill column is their single roll; a set-named one (Quick Shot's
+        transaction, but only one maps the source to itself. Stackable
+        causer buffs are applied once for each qualifying hit; ordinary
+        effects remain deduplicated per transaction. The skill column is
+        their single roll; a set-named one (Quick Shot's
         Overload) runs as the set's program, see
         _send_player_skill_status_effects.
         """
@@ -1300,6 +1301,7 @@ class CombatResolutionService:
         }
         summons = getattr(combat, "player_summons", {}) if combat is not None else {}
         hosted = {}
+        hosted_stacks = []
         server_tick = 0
         for resolution in resolutions:
             source = (
@@ -1321,11 +1323,18 @@ class CombatResolutionService:
                     or float(definition.chance) <= 0.0
                 ):
                     continue
-                hosted.setdefault(int(definition.effect_id), definition)
+                if int(definition.max_stack_size) > 1:
+                    # Causer-hosted effects such as Battle Cry's attack-speed
+                    # buff are awarded once for each affected foe. Do not
+                    # collapse those separate stack events into one per batch.
+                    hosted_stacks.append(definition)
+                else:
+                    hosted.setdefault(int(definition.effect_id), definition)
                 server_tick = max(server_tick, int(resolution.server_tick))
-        if hosted:
+        definitions = (*hosted.values(), *hosted_stacks)
+        if definitions:
             CharacterService._send_player_skill_status_effects(
-                s, tuple(hosted.values()), server_tick=server_tick,
+                s, definitions, server_tick=server_tick,
                 label="player-hit-causer-status-effects",
             )
 
@@ -1362,6 +1371,30 @@ class CombatResolutionService:
             ):
                 running = (instance_id, entry)
         return running
+
+    @staticmethod
+    def _running_player_status_effect_stacks(
+            s: Session, effect_id: int, *, now: float):
+        """Return every live counted stack for this player effect.
+
+        Stackable effects are separate client instances, each with its own
+        expiry. Replacing the previous instance on every application made a
+        multi-stack buff look like a single refreshed stack and discarded its
+        original countdown.
+        """
+
+        effect_id = int(effect_id)
+        return sorted(
+            (
+                (int(instance_id), entry, expires_at)
+                for instance_id, (entry, expires_at)
+                in s.gameplay_runtime_status_effects.items()
+                if int(entry.effect_id) == effect_id
+                and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
+                and (expires_at is None or float(expires_at) > float(now))
+            ),
+            key=lambda item: (int(item[1].field_18), item[0]),
+        )
 
     @staticmethod
     def _send_attack_speed_bonus_stack(
@@ -1478,14 +1511,66 @@ class CombatResolutionService:
                 if int(definition.effect_id) in consumed_this_batch:
                     continue
                 start_tick = int(server_tick) & 0xFFFFFFFF
-                running = CharacterService._running_player_status_effect(
-                    s, definition.effect_id, now=applied_at
+                max_stack_size = max(1, int(definition.max_stack_size))
+                stacked_effect = (
+                    max_stack_size > 1
+                    and not definition.item_set_program
+                    and not definition.consume_on_max_stack
+                    and str(getattr(definition, "exclusivity_type", "")).casefold() != "deny"
                 )
-                previous_id, previous = (
-                    running if running is not None else (None, None)
+                active_stacks = (
+                    CharacterService._running_player_status_effect_stacks(
+                        s, definition.effect_id, now=applied_at
+                    )
+                    if stacked_effect else ()
                 )
-                if previous is not None and str(getattr(definition, "exclusivity_type", "")).casefold() == "deny":
-                    continue
+                if stacked_effect:
+                    if len(active_stacks) < max_stack_size:
+                        # Use a free authored stack slot. Its previous instance
+                        # keeps its own expiry and countdown until it ends.
+                        used_slots = {
+                            int(item[1].field_18) for item in active_stacks
+                        }
+                        stack_index = next(
+                            index for index in range(max_stack_size)
+                            if index not in used_slots
+                        )
+                        previous_id, previous = None, None
+                    else:
+                        # At the cap, refresh the stack that expires first.
+                        # Reusing its instance id keeps the client at the cap
+                        # without erasing the other stacks.
+                        previous_id, previous, _expiry = min(
+                            active_stacks,
+                            key=lambda item: (
+                                item[2] is None,
+                                float(item[2]) if item[2] is not None else float("inf"),
+                                int(item[1].field_18),
+                            ),
+                        )
+                        stack_index = int(previous.field_18)
+                else:
+                    running = CharacterService._running_player_status_effect(
+                        s, definition.effect_id, now=applied_at
+                    )
+                    previous_id, previous = (
+                        running if running is not None else (None, None)
+                    )
+                    if (
+                        previous is not None
+                        and str(getattr(
+                            definition, "exclusivity_type", ""
+                        )).casefold() == "deny"
+                    ):
+                        continue
+                    stack_index = (
+                        0
+                        if int(definition.effect_id) in force_fresh_effect_ids
+                        else (
+                            int(previous.field_18) + 1
+                            if previous is not None else 0
+                        )
+                    )
                 instance_id = int(
                     s.gameplay_next_status_effect_instance_id
                 )
@@ -1494,16 +1579,10 @@ class CombatResolutionService:
                 # must restart as a fresh effect. Reusing a counted occurrence
                 # makes the client rebuild it from the static template (10s),
                 # ignoring the server's refreshed 30s duration override.
-                stack_index = (
-                    0
-                    if int(definition.effect_id) in force_fresh_effect_ids
-                    else (
-                        int(previous.field_18) + 1
-                        if previous is not None else 0
-                    )
-                )
-                if (definition.item_set_program
-                        or definition.resource_id == "skill_mightystab_buff_attackspeed"):
+                if (
+                    not stacked_effect
+                    and (definition.item_set_program or max_stack_size > 1)
+                ):
                     stack_index = min(stack_index, max(0, definition.max_stack_size - 1))
                 start_tick = int(server_tick) & 0xFFFFFFFF
                 entry = StatusEffectEntry(
@@ -1530,13 +1609,8 @@ class CombatResolutionService:
                         values=definition.values,
                 )
                 capped_refresh = (
-                    previous is not None
-                    and definition.resource_id in {
-                        "skill_frostwind_buff_iceball_damage",
-                        "skill_frostwind_buff_frostnova_damage",
-                        "skill_mightystab_buff_attackspeed",
-                    }
-                    and previous.field_18 >= definition.max_stack_size - 1
+                    stacked_effect
+                    and len(active_stacks) >= max_stack_size
                 )
                 if capped_refresh:
                     # At the cap the client rejects another counted ADD with
@@ -1634,9 +1708,25 @@ class CombatResolutionService:
                     periodic_effects.append((instance_id, definition))
                 if definition.item_set_program:
                     set_programs.append((instance_id, definition))
-                stack_transitions.append((definition,
-                    min(int(previous.field_18) + 1, definition.max_stack_size) if previous else 0,
-                    min(stack_index + 1, definition.max_stack_size)))
+                before_stack_count = (
+                    len(active_stacks)
+                    if stacked_effect
+                    else (
+                        min(int(previous.field_18) + 1, max_stack_size)
+                        if previous else 0
+                    )
+                )
+                after_stack_count = (
+                    min(
+                        len(active_stacks) + (0 if capped_refresh else 1),
+                        max_stack_size,
+                    )
+                    if stacked_effect
+                    else min(stack_index + 1, max_stack_size)
+                )
+                stack_transitions.append((
+                    definition, before_stack_count, after_stack_count,
+                ))
             if removals:
                 commands.append(
                     StatusEffectServerCommand(
@@ -1719,8 +1809,10 @@ class CombatResolutionService:
             )
         for instance_id, definition in periodic_effects:
             runtime = s.gameplay_runtime_status_effects.get(instance_id)
-            if runtime is not None and runtime[0].field_39 and not definition.item_set_program:
-                CharacterService._schedule_counted_status_expiry(s, runtime[0], definition.duration_ticks)
+            if runtime is not None and runtime[1] is not None and not definition.item_set_program:
+                CharacterService._schedule_runtime_status_expiry(
+                    s, runtime[0], runtime[1],
+                )
             finish_effect_step(CharacterService._schedule_player_status_ticks,
                 s,
                 instance_id=instance_id,
@@ -1742,29 +1834,59 @@ class CombatResolutionService:
             raise output_error
 
     @staticmethod
-    def _schedule_counted_status_expiry(s, entry, duration_ticks):
-        # Counted effects authored with duration zero are client-permanent;
-        # send an explicit removal at the finite server-owned deadline.
+    def _schedule_runtime_status_expiry(s, entry, expires_at):
+        # Some stacked player effects remain visible on the client after its
+        # authored countdown. Send a matching REMOVE at the server deadline.
+        key = ('runtime-effect-expire', int(entry.field_04))
         with s.flow_lock:
-            key = ('runtime-effect-expire', entry.field_04)
+            generation = s.gameplay_chase_generation
             timer = s.gameplay_deadline_timer(
-                duration_ticks / float(SERVER_TICKS_PER_SECOND),
-                CharacterService._expire_counted_status,
-                args=(s, s.gameplay_chase_generation, entry))
+                max(0.0, float(expires_at) - time.perf_counter()),
+                CharacterService._expire_runtime_status_effect,
+                args=(s, generation, entry, float(expires_at)),
+            )
             s.gameplay_projectile_timers[key] = timer
         timer.start()
 
     @staticmethod
-    def _expire_counted_status(s, generation, entry):
+    def _expire_runtime_status_effect(s, generation, entry, expected_expiry):
+        reschedule = None
+        now = time.perf_counter()
+        instance_id = int(entry.field_04)
+        timer_key = ('runtime-effect-expire', instance_id)
         with s.flow_lock:
-            s.gameplay_projectile_timers.pop(('runtime-effect-expire', entry.field_04), None)
+            runtime = s.gameplay_runtime_status_effects.get(instance_id)
+            if runtime is not None:
+                current_entry, current_expiry = runtime
+                # A capped refresh reuses its instance id. An old deadline
+                # must never remove the refreshed occurrence.
+                if (
+                    current_expiry is None
+                    or abs(float(current_expiry) - float(expected_expiry)) > 1e-6
+                    or int(current_entry.effect_id) != int(entry.effect_id)
+                    or int(current_entry.field_18) != int(entry.field_18)
+                ):
+                    return
             if not s.connected or generation != s.gameplay_chase_generation:
+                s.gameplay_projectile_timers.pop(timer_key, None)
                 return
-            s.gameplay_runtime_status_effects.pop(entry.field_04, None)
+            if float(expected_expiry) > now:
+                reschedule = s.gameplay_deadline_timer(
+                    float(expected_expiry) - now,
+                    CharacterService._expire_runtime_status_effect,
+                    args=(s, generation, entry, float(expected_expiry)),
+                )
+                s.gameplay_projectile_timers[timer_key] = reschedule
+            else:
+                s.gameplay_projectile_timers.pop(timer_key, None)
+                s.gameplay_runtime_status_effects.pop(instance_id, None)
             removal = CharacterService._consumable_cleanup_entry(entry, server_tick=s.gameplay_chase_server_tick)
+        if reschedule is not None:
+            reschedule.start()
+            return
         value = StatusEffect(False, (removal,))
         s.send_reliable_ordered(encode_status_effect_batch(value, actor_id=_player_world_actor_id(s)),
-                               track=True, label='runtime-counted-status-expired')
+                               track=True, label='runtime-status-expired')
         if s.gameplay_presence_callback:
             s.gameplay_presence_callback(s, ('status_effects', (value,)))
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)

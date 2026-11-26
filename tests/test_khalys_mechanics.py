@@ -4,7 +4,8 @@ boss_khalys_base_andermight_flood_activate: Allies aura (6 m) wakes the wave
 spawner (94, 0, -4, turned -90 deg), whose add_khalys_base_andermight_flood
 lays Boss01FloodDamage OZ:2 at the arena's centre (92, 0, -4).
 boss_khalys_beam_aura: one 1.1 m star beam, 20.85 m, from -60 deg at 30 deg/s.
-boss_khalys_andermight_creature (DE 6): four adds 16 m around Khalys.
+boss_khalys_andermight_creature (DE 6): two adds at each of four offsets
+16 m around Khalys, for eight adds total.
 """
 
 from types import SimpleNamespace
@@ -52,7 +53,7 @@ def test_beam_sweeps_from_minus_sixty_degrees_and_strikes_what_it_touches():
     assert state.resolve_monster_location_auras(ahead, player_actor_id=1, now=4.5) == ()
 
 
-def test_summoning_flood_calls_four_adds_after_six_seconds():
+def test_summoning_flood_calls_eight_adds_after_six_seconds():
     state = _state()
     attack = SimpleNamespace(user_status_effects=(
         _effect(state, "boss_khalys_andermight_creature", 10, delay=6),))
@@ -62,5 +63,13 @@ def test_summoning_flood_calls_four_adds_after_six_seconds():
     state.release_due_monster_summons(now=6.1)
     (request,) = state.pending_monster_summons
     assert request.template_id == "pw015_boss_add_anderworld_creature"
-    assert sorted(request.positions) == sorted([
-        (0.0, 0.0, 16.0), (0.0, 0.0, -16.0), (16.0, 0.0, 0.0), (-16.0, 0.0, 0.0)])
+    assert request.amount == 8
+    assert {
+        tuple(round(coordinate, 3) for coordinate in position)
+        for position in request.positions
+    } == {
+        (1.25, 0.0, 16.0), (-1.25, 0.0, 16.0),
+        (1.25, 0.0, -16.0), (-1.25, 0.0, -16.0),
+        (17.25, 0.0, 0.0), (14.75, 0.0, 0.0),
+        (-14.75, 0.0, 0.0), (-17.25, 0.0, 0.0),
+    }

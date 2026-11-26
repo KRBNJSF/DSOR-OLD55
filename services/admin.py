@@ -12,7 +12,7 @@ from urllib.parse import unquote
 import secrets
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from dso_server.paths import DEFAULT_ACCOUNT_DATABASE_PATH, DEFAULT_QUESTS_PATH
 from dso_server.protocol.command_ids import is_release225, active_table_path
@@ -29,6 +29,7 @@ from dso_server.gameplay.stickerbook_state import missing_sticker_entries
 from dso_server.gameplay.monster_loot_settings import (
     DEFAULT_MONSTER_LOOT_CONFIG_PATH,
     _parse_boss_drops,
+    _parse_rank_guaranteed_drops,
     cms_region_catalog,
     read_monster_loot_config,
     region_equipment,
@@ -40,6 +41,13 @@ from dso_server.protocol.character_selection import CLASS_NAMES
 from dso_server.protocol.inventory_codec import (
     INVENTORY_INFO_COMMAND, clone_inventory_info, clone_item_info,
     free_inventory_location, owned_inventory_items,
+)
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP,
+    NO_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
+    membership_is_active,
+    parse_membership_expiry,
 )
 from dso_server.protocol.player_init_protocol import (
     CHAPTER_PROGRESS_COMMAND, ServerCommand, encode_server_command_batch,
@@ -74,6 +82,8 @@ from dso_server.services.base import CharacterService
 
 
 DEFAULT_ADMIN_PORT = 8081
+ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
+ADMIN_REMEMBERED_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 # The NewPlayer administrator flags stored on a character profile.
 GAME_PRIVILEGES = frozenset({"admin_privileges", "admin_name_color"})
 IDENTITY_FIELDS = frozenset({"name", "level"})
@@ -192,7 +202,7 @@ class AdminService:
 
         return {"season_pass": not is_release225()}
 
-    def login(self, username, password, address):
+    def login(self, username, password, address, *, remember=False):
         # Serialize credential checks so concurrent guesses cannot bypass the limit.
         with self._lock:
             if self.throttle.blocked(address):
@@ -212,8 +222,13 @@ class AdminService:
             if len(self._sessions) >= 2048:
                 raise AdminError(503, "admin session capacity reached")
             token = secrets.token_urlsafe(32)
+            session_ttl = (
+                ADMIN_REMEMBERED_SESSION_TTL_SECONDS
+                if remember is True
+                else ADMIN_SESSION_TTL_SECONDS
+            )
             session = {"account_id": account.account_id, "csrf": secrets.token_urlsafe(32),
-                       "expires_at": now + 4 * 3600,
+                       "expires_at": now + session_ttl,
                        "stamp": self.repository.credential_stamp(account.account_id)}
             self._sessions[token] = session
             self.repository.audit(account.username, "admin.login", account.account_id, {"address": address})
@@ -311,11 +326,174 @@ class AdminService:
     def character_summary(self, profile, *, owner=None, online=None):
         online = self.online_characters() if online is None else online
         state = self.store.get(profile.character_id)
+        membership = None if state is None else {
+            "type": int(state.membership_type),
+            "active": membership_is_active(
+                state.membership_type,
+                state.membership_active,
+                state.membership_expires_at,
+            ),
+            "expires_at": str(state.membership_expires_at),
+            "premium_expires_at": str(
+                state.membership_premium_expires_at
+            ),
+        }
         return {"character_id": profile.character_id, "name": profile.name,
                 "class_id": profile.class_id, "level": profile.level,
                 "map_id": online.get(profile.character_id, state.map_id if state else profile.map_id),
                 "online": profile.character_id in online, "owner": owner,
-                "saved_at": state.saved_at if state else None, "has_state": state is not None}
+                "saved_at": state.saved_at if state else None,
+                "has_state": state is not None, "membership": membership}
+
+    def change_account_membership(self, account_id, payload, account, reason):
+        target = self.registry.account_by_id(account_id)
+        character_ids = tuple(int(value) for value in target.character_ids)
+        if not character_ids:
+            raise ValueError("account has no characters")
+        if any(self.store.get_profile(cid) is None for cid in character_ids):
+            raise ValueError("every account character must have a saved profile")
+        online = self.online_characters()
+        if any(cid in online for cid in character_ids):
+            raise ValueError("all characters on the account must be offline")
+        states = [(cid, self.store.get(cid)) for cid in character_ids]
+        if any(state is None for _cid, state in states):
+            raise ValueError(
+                "every character must enter the game once before membership can be changed"
+            )
+
+        tier = payload.get("tier")
+        if type(tier) is not int or tier not in {
+            PREMIUM_MEMBERSHIP, DELUXE_MEMBERSHIP,
+        }:
+            raise ValueError("choose Premium or Deluxe")
+        action = payload.get("action")
+        if action not in {"grant", "remove"}:
+            raise ValueError("choose whether to grant or remove a plan")
+        days = payload.get("days")
+        if action == "grant" and (
+            type(days) is not int or not 1 <= days <= 3650
+        ):
+            raise ValueError("duration must be a whole number from 1 to 3650 days")
+
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+
+        def remaining_expiry(value):
+            if not value:
+                return None
+            try:
+                expiry = parse_membership_expiry(value)
+            except (TypeError, ValueError):
+                return None
+            return expiry if expiry > now else None
+
+        updates = []
+        matched = 0
+        for cid, state in states:
+            active = membership_is_active(
+                state.membership_type,
+                state.membership_active,
+                state.membership_expires_at,
+                now=now,
+            )
+            current_type = (
+                int(state.membership_type) if active else NO_MEMBERSHIP
+            )
+            current_expiry = remaining_expiry(state.membership_expires_at)
+            premium_expiry = remaining_expiry(
+                state.membership_premium_expires_at
+            )
+
+            if action == "grant":
+                duration = timedelta(days=days)
+                if tier == PREMIUM_MEMBERSHIP and current_type == DELUXE_MEMBERSHIP:
+                    # Keep Deluxe active and queue Premium to begin after it.
+                    base = premium_expiry or now
+                    updated = replace(
+                        state,
+                        membership_premium_expires_at=(base + duration).isoformat(),
+                    )
+                elif tier == PREMIUM_MEMBERSHIP:
+                    base = current_expiry if current_type == PREMIUM_MEMBERSHIP else premium_expiry
+                    updated = replace(
+                        state,
+                        membership_type=PREMIUM_MEMBERSHIP,
+                        membership_expires_at=((base or now) + duration).isoformat(),
+                        membership_active=True,
+                        membership_premium_expires_at="",
+                    )
+                else:
+                    if current_type == PREMIUM_MEMBERSHIP:
+                        premium_expiry = current_expiry
+                    base = current_expiry if current_type == DELUXE_MEMBERSHIP else now
+                    updated = replace(
+                        state,
+                        membership_type=DELUXE_MEMBERSHIP,
+                        membership_expires_at=(base + duration).isoformat(),
+                        membership_active=True,
+                        membership_premium_expires_at=(
+                            premium_expiry.isoformat() if premium_expiry else ""
+                        ),
+                    )
+                matched += 1
+            elif tier == PREMIUM_MEMBERSHIP:
+                if current_type == PREMIUM_MEMBERSHIP:
+                    updated = replace(
+                        state,
+                        membership_type=NO_MEMBERSHIP,
+                        membership_expires_at=now_iso,
+                        membership_active=False,
+                        membership_premium_expires_at="",
+                    )
+                    matched += 1
+                elif (
+                    int(state.membership_type) == DELUXE_MEMBERSHIP
+                    and premium_expiry
+                ):
+                    updated = replace(
+                        state, membership_premium_expires_at="",
+                    )
+                    matched += 1
+                else:
+                    updated = state
+            elif int(state.membership_type) == DELUXE_MEMBERSHIP:
+                if premium_expiry:
+                    updated = replace(
+                        state,
+                        membership_type=PREMIUM_MEMBERSHIP,
+                        membership_expires_at=premium_expiry.isoformat(),
+                        membership_active=True,
+                        membership_premium_expires_at="",
+                    )
+                else:
+                    updated = replace(
+                        state,
+                        membership_type=NO_MEMBERSHIP,
+                        membership_expires_at=now_iso,
+                        membership_active=False,
+                        membership_premium_expires_at="",
+                    )
+                matched += 1
+            else:
+                updated = state
+
+            if updated != state:
+                updates.append(updated)
+
+        if action == "remove" and not matched:
+            raise ValueError("none of the account characters has that plan")
+        if updates:
+            for updated in updates:
+                self.store.put(updated)
+            self.store.flush()
+        self.repository.audit(account.username, "account.membership", account_id, {
+            "action": action,
+            "tier": tier,
+            "days": days if action == "grant" else None,
+            "characters_updated": len(updates),
+            "reason": reason,
+        })
+        return {"ok": True, "characters_updated": len(updates)}
 
     def set_privileges(self, cid, changes, account, reason):
         """Grant or revoke the NewPlayer administrator flags for one character.
@@ -1468,9 +1646,40 @@ class AdminService:
         if path == "/api/status":
             return self.status()
         if path == "/api/loot-rates":
-            return self.loot_rates.overview(
+            overview = self.loot_rates.overview(
                 query=query.get("q", ""), access_id=query.get("access_id", ""),
             )
+            rank_drops = read_monster_loot_config(
+                DEFAULT_MONSTER_LOOT_CONFIG_PATH
+            ).get("rank_guaranteed_drops", {})
+            configured_ids = {
+                str(entry.get("template_id", ""))
+                for entries in rank_drops.values()
+                for entry in entries
+            }
+            catalog = {
+                row["template_id"]: row for row in item_catalog(self.static_database_path)
+                if row["template_id"] in configured_ids
+            } if configured_ids else {}
+            overview["rank_guaranteed_drops"] = {
+                rank: [
+                    {
+                        **entry,
+                        "name": catalog.get(entry["template_id"], {}).get(
+                            "name", entry["template_id"]
+                        ),
+                        "category": catalog.get(entry["template_id"], {}).get(
+                            "category", ""
+                        ),
+                        "max_stack_size": catalog.get(entry["template_id"], {}).get(
+                            "max_stack_size", 1
+                        ),
+                    }
+                    for entry in entries
+                ]
+                for rank, entries in rank_drops.items()
+            }
+            return overview
         if path == "/api/dungeon-elites":
             return self.dungeon_elites.overview(
                 query=query.get("q", ""), map_id=query.get("map_id", ""),
@@ -1701,6 +1910,28 @@ class AdminService:
             if "boss_drops" in payload:
                 config["boss_drops"] = _parse_boss_drops(payload["boss_drops"])
                 changed.append("boss_drops")
+            if "rank_guaranteed_drops" in payload:
+                rank_drops = _parse_rank_guaranteed_drops(
+                    payload["rank_guaranteed_drops"]
+                )
+                item_rows = {
+                    row["template_id"]: row
+                    for row in item_catalog(self.static_database_path)
+                }
+                for rank, entries in rank_drops.items():
+                    for entry in entries:
+                        item = item_rows.get(entry["template_id"])
+                        if item is None:
+                            raise ValueError(
+                                f"unknown guaranteed loot item {entry['template_id']!r}"
+                            )
+                        max_stack = max(1, int(item.get("max_stack_size") or 1))
+                        if entry["amount"] > max_stack:
+                            raise ValueError(
+                                f"{entry['template_id']} stack amount cannot exceed {max_stack}"
+                            )
+                config["rank_guaranteed_drops"] = rank_drops
+                changed.append("rank_guaranteed_drops")
             if "difficulty" in payload or "elite_population" in payload:
                 config["difficulty"] = payload.get("difficulty", config["difficulty"])
                 config["elite_population"] = payload.get("elite_population", config["elite_population"])
@@ -1728,9 +1959,14 @@ class AdminService:
             if not changed:
                 raise ValueError("no monster drop settings were provided")
             saved = save_monster_loot_config(config, DEFAULT_MONSTER_LOOT_CONFIG_PATH)
-            self.repository.audit(account.username, "monster_drops.update", 0, {
-                "changed": changed, "reason": reason,
-            })
+            audit_details = {"changed": changed, "reason": reason}
+            if "rank_guaranteed_drops" in changed:
+                audit_details["rank_guaranteed_drops"] = saved[
+                    "rank_guaranteed_drops"
+                ]
+            self.repository.audit(
+                account.username, "monster_drops.update", 0, audit_details
+            )
             return {"ok": True, "config": saved, "changed": changed}
         reason = reason_from(payload)
         if path == "/api/loot-rates":
@@ -1862,6 +2098,13 @@ class AdminService:
             if len(parts) not in {3, 4}:
                 raise AdminError(404, "action not found")
             account_id = int(parts[2])
+            if len(parts) == 4 and parts[3] == "membership":
+                return self.change_account_membership(
+                    account_id,
+                    payload,
+                    account,
+                    reason,
+                )
             if len(parts) == 4 and parts[3] == "revoke":
                 self.repository.revoke_sessions(account.username, account_id, reason)
             elif len(parts) == 3:

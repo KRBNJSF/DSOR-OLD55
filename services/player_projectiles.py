@@ -329,13 +329,13 @@ class PlayerProjectileService:
             source_actor_id is not None
             and CharacterService._player_is_low_health(s)
         )
-        # Caster-side effects are cast transactions, not target
-        # transactions.  A multi-projectile/AOE cast may resolve dozens of
-        # targets at one authored deadline; sending the same user effect once
-        # per target flooded RakNet's ordered stream and made Hit delivery
-        # visibly stall behind duplicate status commands.
+        # Caster-side effects are generally cast transactions, not target
+        # transactions. A multi-projectile/AOE cast may resolve dozens of
+        # targets at one authored deadline; sending ordinary user effects once
+        # per target flooded RakNet's ordered stream. Event-triggered stack
+        # effects are kept per impact below.
         batched_user_effects = {}
-        per_target_speed_effects = []
+        per_event_stack_effects = []
         batched_user_effect_tick = 0
         killed_monsters = []
         effective_pairs = tuple(
@@ -410,6 +410,7 @@ class PlayerProjectileService:
                                 combat.ground_loot_position(
                                     resolution.target_actor_id,
                                     candidate,
+                                    max_horizontal_snap=4.0,
                                 )
                             ),
                         )
@@ -423,7 +424,17 @@ class PlayerProjectileService:
                             socket_evaluation = (
                                 s.gameplay_socket_effect_evaluation
                             )
-                        from dso_server.gameplay.monster_loot_settings import configured_boss_drops, read_monster_loot_config
+                            mystic_cube_eligible = (
+                                bool(s.gameplay_membership_active)
+                                and int(getattr(
+                                    s, "gameplay_membership_type", 0
+                                ) or 0) in (1, 2)
+                            )
+                        from dso_server.gameplay.monster_loot_settings import (
+                            configured_boss_drops,
+                            read_monster_loot_config,
+                        )
+                        monster_loot_config = read_monster_loot_config()
                         monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
                         is_boss_mob = bool(
                             str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
@@ -468,12 +479,20 @@ class PlayerProjectileService:
                                 )
                             ),
                             monster_rank=monster_rank_val,
+                            map_access_id=str(
+                                getattr(s, "gameplay_map_access_id", None) or ""
+                            ),
                             additional_boss_loot=boss_drops,
-                            boss_drop_settings=read_monster_loot_config().get("boss_drops"),
+                            boss_drop_settings=monster_loot_config.get("boss_drops"),
+                            mystic_cube_eligible=mystic_cube_eligible,
+                            rank_guaranteed_drops=monster_loot_config.get(
+                                "rank_guaranteed_drops", {}
+                            ),
                             position_projector=lambda candidate: (
                                 combat.ground_loot_position(
                                     resolution.target_actor_id,
                                     candidate,
+                                    max_horizontal_snap=4.0,
                                 )
                             ),
                         )
@@ -544,12 +563,12 @@ class PlayerProjectileService:
                         in (
                             {
                                 "", "hit", "kill", "hitcritical",
-                                "hitlowhealth", "hitfrost",
+                                "hitlowhealth", "hitfrost", "hitblocked",
                             }
                             if resolution.killed
                             else {
                                 "", "hit", "hitcritical",
-                                "hitlowhealth", "hitfrost",
+                                "hitlowhealth", "hitfrost", "hitblocked",
                             }
                         )
                         and combat._effect_applies(
@@ -563,10 +582,25 @@ class PlayerProjectileService:
                             critical_hit=bool(resolution.critical_hit),
                             low_health=wearer_low_health,
                             frost_hit=frost_hit,
+                            blocked=bool(getattr(resolution, "blocked", False)),
                         )
                     ):
-                        if definition.resource_id == "skill_mightystab_buff_attackspeed":
-                            per_target_speed_effects.append((definition, resolution.server_tick))
+                        event_trigger = normalize_socket_trigger(
+                            definition.trigger
+                        )
+                        if (
+                            int(definition.max_stack_size) > 1
+                            and event_trigger in {
+                                "hit", "hitcritical", "hitlowhealth",
+                                "hitfrost", "hitblocked", "kill",
+                            }
+                        ) or definition.resource_id == "skill_mightystab_buff_attackspeed":
+                            # The generic batch deduplicates by effect id.
+                            # Preserve each qualifying impact for stackable
+                            # skill buffs and other event-driven stack effects.
+                            per_event_stack_effects.append(
+                                (definition, resolution.server_tick)
+                            )
                         else:
                             batched_user_effects.setdefault(
                                 int(definition.effect_id), definition
@@ -638,10 +672,20 @@ class PlayerProjectileService:
             CharacterService._dispatch_socket_event_batch(
                 s, tuple(socket_events)
             )
-        for definition, tick in per_target_speed_effects:
+        for definition, tick in per_event_stack_effects:
+            effect_label = (
+                "smash-tit-for-tat-hit-stack"
+                if definition.resource_id.casefold()
+                == "warrior_mightybash_increased_attack_speed"
+                else (
+                    "player-event-stack-effect"
+                    if int(definition.max_stack_size) > 1
+                    else "mightystab-hit-speed-stack"
+                )
+            )
             CharacterService._send_player_skill_status_effects(
                 s, (definition,), server_tick=tick,
-                label="mightystab-hit-speed-stack",
+                label=effect_label,
             )
         if batched_user_effects:
             CharacterService._send_player_skill_status_effects(

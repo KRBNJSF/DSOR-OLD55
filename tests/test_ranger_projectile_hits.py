@@ -21,6 +21,11 @@ ARROWS = ("markshot", "mightyshot", "explosiveshot", "thorntrail")
 
 @lru_cache(maxsize=None)
 def skill_id(resource):
+    resource = str(resource)
+    if not resource.casefold().startswith("ranger_"):
+        resource = f"ranger_{resource}"
+    if not resource.casefold().endswith("_default"):
+        resource = f"{resource}_default"
     with sqlite3.connect(f"{DEFAULT_STATIC_DB_PATH.as_uri()}?mode=ro", uri=True) as database:
         return database.execute(
             "SELECT rowid-1 FROM _Template_Skill WHERE Id=?", (resource,),

@@ -67,7 +67,7 @@
       }
     },
     "6": {
-      "item_find_bonus_percent": 1.0,
+      "item_find_bonus_percent": 10.0,
       "currency_stack_multiplier": 5.0,
       "rarity_weights": {
         "common": 0.0,
@@ -82,6 +82,13 @@
     "guaranteed_unique": true,
     "max_uniques_per_kill": 1,
     "default_chance_percent": 15.0
+  },
+  "rank_guaranteed_drops": {
+    "guardian": [],
+    "leader": [],
+    "champion": [],
+    "boss": [],
+    "worldboss": []
   },
   "region_drops": {},
   "elite_population": {

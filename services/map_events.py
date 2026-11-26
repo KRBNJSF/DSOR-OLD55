@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from dso_server.runtime import progression_queue, resident_content
-from dso_server.protocol.command_ids import is_release225
+from dso_server.protocol.command_ids import command_id, is_release225
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.services.endless_tower_buffs import start_tower_buffs, tower_kills
@@ -48,12 +48,15 @@ from dso_server.gameplay.local_map_state import (
 )
 from dso_server.gameplay.boss_encounter_policy import (
     APPROACH_BOSS_MAPS,
+    is_boss_rank,
     is_boss_spawn_template,
+    load_map_close_signals,
     load_map_encounter_policy,
     select_boss_spawn_rows,
 )
 from dso_server.gameplay.event_spawn_areas import event_area_spawn_rows
 from dso_server.gameplay.local_monster_state import (
+    MonsterRespawnProfile,
     _grounded_spawn_position,
     _load_monster,
     _load_runtime_definition,
@@ -102,6 +105,7 @@ from dso_server.protocol.gameplay_protocol import (
     MessageArgument,
     NPCBatch,
     NewNPC,
+    NewMonsterServerCommand,
     PropInfo,
     PropInfoEntry,
     encode_actors_enter_vicinity_batch,
@@ -110,12 +114,14 @@ from dso_server.protocol.gameplay_protocol import (
     encode_screen_message,
 )
 from dso_server.protocol.player_init_protocol import (
+    CLEAR_DUNGEON_INFO_COMMAND,
     EXIT_INFO_COMMAND,
     KICK_OUT_TO_HUB_LIMIT_TIME_LEFT_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
     VARIATION_INFO_COMMAND,
     EventUpdate,
     EventUpdateEntry,
+    ClearDungeonInfo,
     ExitInfo,
     ExitInfoEntry,
     KickOutToHubLimitTimeLeft,
@@ -132,6 +138,7 @@ from dso_server.protocol.player_init_protocol import (
     KILL_MONSTER_GET_TOTAL_SCORES_COMMAND,
     encode_server_command_batch,
 )
+from dso_server.protocol.pvp_match_protocol import battleground_ruleset
 from dso_server.protocol.prop_protocol import (
     PROP_INTERACTION_COMMAND,
     PROP_STATE_ACTIVE,
@@ -221,6 +228,28 @@ def _monster_kill_score(static_database_path: str, template_id: str) -> int:
         _log(f"kill-score template {template_id!r} is missing from static data")
         return 0
     return max(0, int(row[0] or 0))
+
+
+MAP_ACCESS_UNLOCK_KILLS = 5
+MAP_ACCESS_LOCKED_COMMAND = command_id(
+    "Commands::MapAccessLockedCommand", 0x013B,
+)
+
+
+@lru_cache(maxsize=512)
+def _is_dungeon_instance_map(static_database_path: str, map_id: str) -> bool:
+    """Return whether a map is a closed dungeon or boss instance."""
+
+    if battleground_ruleset(map_id) is not None:
+        return False
+    # R225 stores map routes in _Template_MapConfig and exposes no AreaType;
+    # load_map_encounter_policy applies the legacy CloseSignal/name fallback
+    # that classifies those same private maps for both instance selection and
+    # the MapAccessLocked re-entry signal.
+    policy = load_map_encounter_policy(static_database_path, map_id)
+    return str(policy.area_type or "").casefold() in {
+        "closedpve", "boss",
+    }
 
 
 @lru_cache(maxsize=128)
@@ -1056,7 +1085,7 @@ class MapEventService:
                         combat.encounter.static_database_path, runtime.map_id,
                         monster.template_id,
                     )
-                    if not monster.rank_id.casefold().startswith("rank_boss")
+                    if not is_boss_rank(monster.rank_id)
                     if any(volume.contains((
                         monster.position[0], volume.matrix[13], monster.position[2],
                     )) for volume in volumes)
@@ -1098,7 +1127,7 @@ class MapEventService:
 
     def _schedule_monster_death_despawn(
             self, s: Session, combat, dispatches, viewers) -> None:
-        """Remove map monsters when their authored death clips finish."""
+        """Schedule authored corpse cleanup and wilderness mob respawns."""
 
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         scheduler = getattr(runtime, "scheduler", None)
@@ -1120,19 +1149,31 @@ class MapEventService:
                 template_id = str(
                     getattr(monster, "template_id", "") or ""
                 )
+                respawn_profile = getattr(
+                    combat, "monster_respawn_profiles", {},
+                ).get(actor_id)
             timing = _monster_death_despawn_timing(
                 str(combat.encounter.static_database_path), template_id,
             )
-            if timing is None:
+            death_duration = max(0.0, float(timing or 0.0))
+            if respawn_profile is not None:
+                self._schedule_wilderness_monster_respawn(
+                    runtime, combat, actor_id, respawn_profile,
+                    delay=max(
+                        float(respawn_profile.delay_seconds),
+                        death_duration + 0.05,
+                    ),
+                )
+            if death_duration <= 0.0 and respawn_profile is None:
                 continue
-            death_duration = timing
             interested = tuple(
                 viewer
                 for viewer in visible_viewers
                 if actor_id in viewer.gameplay_spawned_monster_actor_ids
             )
-            if not interested:
+            if not interested and respawn_profile is None:
                 continue
+            death_timer_delay = max(0.05, death_duration)
             with runtime.lock:
                 timers = getattr(
                     runtime, "monster_despawn_timers", None,
@@ -1143,7 +1184,7 @@ class MapEventService:
                 if actor_id in timers:
                     continue
                 timer = scheduler.timer(
-                    max(0.05, death_duration),
+                    death_timer_delay,
                     self._begin_monster_despawn,
                     args=(
                         runtime, combat, actor_id,
@@ -1153,6 +1194,116 @@ class MapEventService:
                 )
                 timers[actor_id] = timer
             timer.start()
+
+    def _schedule_wilderness_monster_respawn(
+            self, runtime, combat, actor_id: int,
+            profile: MonsterRespawnProfile, *, delay: float) -> None:
+        scheduler = getattr(runtime, "scheduler", None)
+        if scheduler is None or float(profile.delay_seconds) <= 0.0:
+            return
+        with runtime.lock:
+            timers = runtime.monster_respawn_timers
+            if int(actor_id) in timers:
+                return
+            timer = scheduler.timer(
+                max(0.05, float(delay)),
+                self._respawn_wilderness_monster,
+                args=(runtime, combat, int(actor_id)),
+            )
+            timers[int(actor_id)] = timer
+        timer.start()
+
+    def _respawn_wilderness_monster(
+            self, runtime, combat, dead_actor_id: int) -> None:
+        """Create a fresh actor in the authored mob's original spawn slot."""
+
+        with runtime.transition_lock:
+            if not self._map_event_runtime_is_live(runtime):
+                return
+            with runtime.lock:
+                runtime.monster_respawn_timers.pop(
+                    int(dead_actor_id), None,
+                )
+            with combat.lock:
+                profile = getattr(
+                    combat, "monster_respawn_profiles", {},
+                ).get(int(dead_actor_id))
+                if (
+                    profile is None
+                    or combat.monster_health.get(int(dead_actor_id), 0) > 0
+                ):
+                    return
+                old_group = combat.group_for_actor(int(dead_actor_id))
+                old_runtime = combat._runtime_definitions.get(
+                    int(dead_actor_id)
+                ) or combat.encounter.runtime_for_actor(int(dead_actor_id))
+                original = None
+                if old_group is not None:
+                    original = next((
+                        command.value
+                        for command in old_group.spawn_batch.commands
+                        if isinstance(command, NewMonsterServerCommand)
+                        and int(command.value.actor_id) == int(dead_actor_id)
+                    ), None)
+                if original is None:
+                    return
+                new_actor_id, = combat.allocate_runtime_actor_ids(1)
+
+            if int(profile.event_set_row) >= 0:
+                with runtime.lock:
+                    if int(profile.event_set_row) not in runtime.enabled_event_sets:
+                        return
+            sessions = self._map_event_sessions(runtime)
+            server_tick = max((
+                int(getattr(viewer, "gameplay_chase_server_tick", 0) or 0)
+                for viewer in sessions
+            ), default=0) & 0xFFFFFFFF
+            monster = replace(
+                original,
+                actor_id=int(new_actor_id),
+                field_c4=server_tick,
+            )
+            group = _spawn_group(
+                combat.encounter.static_database_path,
+                (monster,),
+                use_monster_spawn_tick=True,
+            )
+            runtime_definition = replace(
+                old_runtime, actor_id=int(new_actor_id),
+            )
+            ammo = combat.load_ammo_vulnerabilities(
+                combat.encounter.static_database_path,
+                group.spawn_batch.commands,
+            )
+            with combat.lock:
+                # Event transitions and map teardown can race the content load.
+                # Recheck the dead source and profile before registering a new
+                # actor so a completed wave cannot leak a replacement mob.
+                if (
+                    combat.monster_health.get(int(dead_actor_id), 0) > 0
+                    or combat.monster_respawn_profiles.get(
+                        int(dead_actor_id)
+                    ) != profile
+                ):
+                    return
+                added = combat.add_runtime_monsters(
+                    group, (runtime_definition,),
+                    ammo_vulnerabilities=ammo,
+                )
+                if not added:
+                    return
+                combat.monster_respawn_profiles[int(new_actor_id)] = profile
+            if int(profile.event_set_row) >= 0:
+                with runtime.lock:
+                    runtime.event_set_actor_ids.setdefault(
+                        int(profile.event_set_row), set(),
+                    ).add(int(new_actor_id))
+            for viewer in sessions:
+                self._announce_runtime_group(viewer, combat, group)
+        _log(
+            f"respawned wilderness monster {original.template_id!r} "
+            f"on {runtime.map_id} as actor {new_actor_id}"
+        )
 
     def _begin_monster_despawn(
             self, runtime, combat, actor_id, position, viewers) -> None:
@@ -1193,6 +1344,25 @@ class MapEventService:
                 and getattr(viewer, "gameplay_map_event_runtime", None)
                 is runtime
             ):
+                with viewer.flow_lock:
+                    viewer.gameplay_spawned_monster_actor_ids.discard(
+                        int(actor_id)
+                    )
+                    viewer.gameplay_announced_monster_actor_ids.discard(
+                        int(actor_id)
+                    )
+                    viewer.gameplay_requested_actor_ids.discard(
+                        int(actor_id)
+                    )
+                    viewer.gameplay_delivered_monster_positions.pop(
+                        int(actor_id), None
+                    )
+                    viewer.gameplay_monsters_spawned = bool(
+                        viewer.gameplay_spawned_monster_actor_ids
+                    )
+                    CharacterService._forget_published_monsters(
+                        viewer, (int(actor_id),),
+                    )
                 CharacterService._send_world_loot_state_batch(
                     viewer, packet, packet_bits,
                     label="monster-death-discard",
@@ -1323,7 +1493,7 @@ class MapEventService:
                 combat.encounter.static_database_path, runtime.map_id,
                 monster.template_id,
             )
-            if not monster.rank_id.casefold().startswith("rank_boss")
+            if not is_boss_rank(monster.rank_id)
         }
         self._release_fractured_planes_hazards(
             s, runtime, combat,
@@ -1354,7 +1524,7 @@ class MapEventService:
                 return
             boss_ids = {
                 actor_id for actor_id, monster in population
-                if monster.rank_id.casefold().startswith("rank_boss")
+                if is_boss_rank(monster.rank_id)
             }
             if not boss_ids or boss_ids & alive or living:
                 return
@@ -1362,7 +1532,7 @@ class MapEventService:
             boss_ids = {
                 actor_id for actor_id, monster in population
                 if actor_id in phase_actor_ids
-                and monster.rank_id.casefold().startswith("rank_boss")
+                and is_boss_rank(monster.rank_id)
             }
             killed_ids = {int(monster.actor_id) for monster in monsters}
             if not boss_ids & killed_ids or boss_ids & alive:
@@ -2462,7 +2632,7 @@ class MapEventService:
             floor_mobs = tuple(
                 actor_id
                 for actor_id, monster in combat.monsters.items()
-                if not monster.rank_id.casefold().startswith("rank_boss")
+                if not is_boss_rank(monster.rank_id)
                 and not is_tower_mechanism(
                     static_path, runtime.map_id, monster.template_id,
                 )
@@ -2589,6 +2759,32 @@ class MapEventService:
         if mortis is not None:
             mortis.killed(monsters)
         if runtime is not None:
+            is_dungeon_map = _is_dungeon_instance_map(
+                self.static_database_path, runtime.map_id,
+            )
+            if is_dungeon_map:
+                with runtime.lock:
+                    runtime.map_access_kill_count += len(monsters)
+                    seal_now = (
+                        runtime.map_access_kill_count
+                        >= MAP_ACCESS_UNLOCK_KILLS
+                        and not runtime.reentry_sealed
+                    )
+                    if seal_now:
+                        runtime.reentry_sealed = True
+                    unlock_now = (
+                        seal_now and not runtime.map_access_unlock_sent
+                    )
+                    if unlock_now:
+                        runtime.map_access_unlock_sent = True
+                    kill_count = runtime.map_access_kill_count
+                if seal_now:
+                    if unlock_now:
+                        self._announce_map_access_locked(runtime)
+                    _log(
+                        f"map-access unlocked after {kill_count} monster "
+                        f"kills on {runtime.map_id}"
+                    )
             if CharacterService._is_fractured_planes_run(self, s):
                 with runtime.lock:
                     runtime.fractured_planes_kill_seen = True
@@ -2864,6 +3060,17 @@ class MapEventService:
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         if runtime is None:
             return
+        if (
+            _is_dungeon_instance_map(self.static_database_path, runtime.map_id)
+            and (
+                runtime.map_access_unlock_sent
+                or runtime.reentry_sealed
+                or runtime.run_completed
+            )
+        ):
+            # Re-send the dungeon access state to a character joining an
+            # already-opened/cleared run so the client's Enter button updates.
+            self._send_map_access_locked_to(s)
         if CharacterService._is_fractured_planes_run(self, s):
             s.gameplay_fractured_planes_run = True
             with runtime.lock:
@@ -3421,6 +3628,13 @@ class MapEventService:
         """Roll ingredient items (ores/herbs) scaled by map difficulty."""
 
         template_id = str(getattr(definition, "template_id", "") or "").strip()
+        from dso_server.protocol.world_loot_protocol import possible_reward_rates
+
+        access_id = str(getattr(s, "gameplay_map_access_id", "") or "")
+        rate = possible_reward_rates(access_id)["ingredient"]
+        rng = random.SystemRandom()
+        if rng.random() >= rate:
+            return []
         difficulty = selected_map_difficulty(s)
         # Map difficulty to ingredient rarity tier (1, 2, or 3):
         # Difficulty <= 1: tier 1 (Normal / Painful) -> rarity_01
@@ -3435,7 +3649,7 @@ class MapEventService:
         item_id = self._ingredient_item_id_for_prop(template_id, tier)
         if not item_id:
             return []
-        amount = random.SystemRandom().randint(1, 2)
+        amount = rng.randint(1, 2)
         return [(item_id, amount)]
 
     @staticmethod
@@ -4942,6 +5156,13 @@ class MapEventService:
             f"enabled sets {transition.enabled_sets}, "
             f"disabled sets {transition.disabled_sets}"
         )
+        if (
+            str(definition.key).casefold() == "boss_spawn"
+            and _is_dungeon_instance_map(
+                self.static_database_path, runtime.map_id,
+            )
+        ):
+            self._announce_map_access_locked(runtime)
         self._apply_map_event_transition(runtime, transition)
         # if definition.wave_label is not None:
         #     self._broadcast_wave_message(
@@ -4979,6 +5200,15 @@ class MapEventService:
 
     def _apply_map_event_transition(self, runtime: MapEventRuntime,
                                     transition) -> None:
+        if (
+            transition.active
+            and transition.event.key.startswith("boss_death")
+        ):
+            with runtime.lock:
+                completed_now = not runtime.run_completed
+                runtime.run_completed = True
+            if completed_now:
+                self._announce_cleared_dungeon(runtime)
         sessions = self._map_event_sessions(runtime)
         if transition.enabled_sets:
             # Cache newly gated exits without activating them. The event-set
@@ -5024,6 +5254,78 @@ class MapEventService:
         if mortis is not None:
             mortis.transition(transition)
 
+    def _announce_map_access_locked(self, runtime) -> None:
+        """Refresh the client's dungeon access state after its gate opens."""
+
+        with runtime.lock:
+            runtime.map_access_unlock_sent = True
+        sessions = self._map_event_sessions(runtime)
+        for session in sessions:
+            self._send_map_access_locked_to(session)
+        _log(
+            f"sent MapAccessLocked command 0x{MAP_ACCESS_LOCKED_COMMAND:04x} "
+            f"to {len(sessions)} session(s) on {runtime.map_id}"
+        )
+
+    @staticmethod
+    def _send_map_access_locked_to(session) -> None:
+        # MapAccessLocked's captured empty-command body marks this dungeon
+        # instance as complete on the client and enables its Enter control.
+        packet = (
+            bytes((0x85,))
+            + MAP_ACCESS_LOCKED_COMMAND.to_bytes(2, "little")
+            + (0).to_bytes(4, "little")
+            + b"\xff"
+        )
+        try:
+            session.send_reliable_ordered(
+                (packet, len(packet) * 8),
+                track=True,
+                label="map-access-locked",
+            )
+        except Exception as exc:
+            _log(f"map-access-locked delivery failed: {exc}")
+
+    def _announce_cleared_dungeon(self, runtime) -> None:
+        """Tell the client a boss run ended and fire its authored close signal."""
+
+        seconds = max(1, int(time.perf_counter() - runtime.created_at))
+        try:
+            packet, packet_bits = encode_server_command_batch((
+                ServerCommand(
+                    CLEAR_DUNGEON_INFO_COMMAND,
+                    ClearDungeonInfo(seconds, runtime.map_id),
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+            ), include_terminator=True)
+        except (KeyError, ValueError) as exc:
+            _log(f"could not encode dungeon clear info: {exc}")
+            return
+        sessions = self._map_event_sessions(runtime)
+        for session in sessions:
+            try:
+                session.send_reliable_ordered(
+                    (packet, packet_bits),
+                    track=True,
+                    label="dungeon-clear-info",
+                )
+            except Exception as exc:
+                _log(f"dungeon clear info delivery failed: {exc}")
+        if not sessions:
+            return
+        for signal_id in load_map_close_signals(
+            self.static_database_path, runtime.map_id,
+        ):
+            if not signal_id.casefold().startswith("close_map"):
+                continue
+            try:
+                self._emit_map_signal(sessions[0], runtime, signal_id)
+            except Exception as exc:
+                _log(
+                    f"close signal {signal_id!r} failed on "
+                    f"{runtime.map_id}: {exc}"
+                )
+
     def _silence_arena_hazards(self, runtime, sessions) -> None:
         """Stop the statue turrets guarding a boss once it is defeated.
 
@@ -5038,7 +5340,7 @@ class MapEventService:
             arenas = tuple(
                 combat.monster_positions[actor_id]
                 for actor_id, monster in combat.monsters.items()
-                if str(monster.rank_id).casefold().startswith("rank_boss")
+                if is_boss_rank(monster.rank_id)
                 and combat.monster_health.get(actor_id, 0) <= 0
             )
             silenced = set()
@@ -5062,7 +5364,7 @@ class MapEventService:
         with combat.lock:
             boss_ids = tuple(
                 actor_id for actor_id, monster in combat.monsters.items()
-                if monster.rank_id.casefold().startswith("rank_boss")
+                if is_boss_rank(monster.rank_id)
                 and combat.monster_health.get(actor_id, 0) > 0
             )
         for viewer in sessions:
@@ -6391,8 +6693,9 @@ class MapEventService:
                                 combat.encounter.static_database_path,
                                 combat.encounter.map_id,
                             ).is_boss_room
-                            and combat.monsters[actor_id].rank_id.casefold()
-                            .startswith("rank_boss")
+                            and is_boss_rank(
+                                combat.monsters[actor_id].rank_id
+                            )
                         )
                         or is_tower_hardware(
                             combat.encounter.static_database_path,
@@ -6401,8 +6704,8 @@ class MapEventService:
                         )
                         or (
                             fractured_run
-                            and combat.monsters[actor_id].rank_id.casefold()
-                            == "rank_boss_endlesstower"
+                            and combat.monsters[actor_id].template_id.casefold()
+                            == "fp_boss_01_lythira"
                         )
                     )
                 )

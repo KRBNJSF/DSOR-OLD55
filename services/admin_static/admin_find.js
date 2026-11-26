@@ -12,13 +12,17 @@ const sources = [
 
 // Results are plain links in a modal dialog: Tab, Enter, new-tab clicks and
 // screen reader link lists all work, and the arrow keys are only a shortcut.
-export function bindQuickFind() {
+export function bindQuickFind(getFeatures = () => ({})) {
   const dialog = $("#quick-find"), input = $("#quick-find-input"), results = $("#quick-find-results"), summary = $("#quick-find-status");
   let generation = 0;
-  const named = (selector, text) => [...document.querySelectorAll(selector)].map(a => [a.textContent, a.getAttribute("href")])
+  const named = (selector, text) => [...document.querySelectorAll(selector)]
+    .filter(a => !a.hidden && !a.closest("[hidden]"))
+    .map(a => [a.textContent, a.getAttribute("href")])
     .filter(([label]) => label.toLowerCase().includes(text));
   const local = text => [["On this page", named("#content .tabs a, #content .section-nav a", text)],
-    ["Pages", [...named(".sidebar nav a", text), ...shortcuts.filter(([label]) => label.toLowerCase().includes(text))]]];
+    ["Pages", [...named(".sidebar nav a", text), ...shortcuts.filter(([label, target]) =>
+      label.toLowerCase().includes(text)
+      && (!target.startsWith("#season-pass") || getFeatures().season_pass === true))]]];
   function draw(groups, done) {
     const filled = groups.filter(([, rows]) => rows.length), total = filled.reduce((sum, [, rows]) => sum + rows.length, 0);
     results.innerHTML = filled.map(([title, rows]) => `<section><h3>${esc(title)}</h3><ul>${rows.map(([label, target, detail]) =>

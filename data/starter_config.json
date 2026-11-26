@@ -5,8 +5,8 @@
     "active": false
   },
   "currencies": {
-    "andermant": 100000000,
-    "gold": 100000000,
+    "andermant": 600,
+    "gold": 1,
     "silver": 0,
     "copper": 0,
     "badge_of_honor": 0,

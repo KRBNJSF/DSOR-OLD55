@@ -82,7 +82,8 @@ class PlayerSummonService:
             position: tuple[float, float, float], yaw: float,
             level: int, server_tick: int,
             player_damage_range: tuple[float, float],
-            modifier_sources: tuple[object, ...], *, round_token=None) -> None:
+            modifier_sources: tuple[object, ...], *, round_token=None,
+            pvp_damage_range: tuple[float, float] | None = None) -> None:
         """Materialize a delayed friendly construction from a ShiftedSkill."""
 
         now = time.perf_counter()
@@ -125,6 +126,7 @@ class PlayerSummonService:
                 server_tick=spawn_server_tick,
                 cast_id=int(timer_key[2] if len(timer_key) > 2 else timer_key[-1]),
                 player_damage_range=player_damage_range,
+                pvp_damage_range=pvp_damage_range,
                 modifier_sources=modifier_sources,
                 now=now,
             )
@@ -300,7 +302,10 @@ class PlayerSummonService:
                         (stats.minimum_damage, stats.maximum_damage),
                         modifier_sources,
                     ),
-                    kwargs={"round_token": CharacterService._pvp_round_token(s)},
+                    kwargs={
+                        "round_token": CharacterService._pvp_round_token(s),
+                        "pvp_damage_range": stats.pvp_damage_range,
+                    },
                 )
                 timer.daemon = True
                 s.gameplay_projectile_timers[timer_key] = timer

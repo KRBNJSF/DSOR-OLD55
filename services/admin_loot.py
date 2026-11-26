@@ -12,6 +12,7 @@ import tempfile
 import threading
 
 from dso_server.paths import DEFAULT_LOOT_RATES_CONFIG_PATH
+from dso_server.persistence import static_schema_compat as static_compat
 from dso_server.protocol.world_loot_protocol import (
     DEFAULT_POSSIBLE_REWARD_RATES,
     POSSIBLE_REWARD_RATE_KEYS,
@@ -22,10 +23,7 @@ RATE_LABELS = {
     "map_reward": "Listed map items",
     "unique_set": "Map and region Unique/Set items",
     "gem": "Gem",
-    "rune": "Rune (elite mobs)",
     "ingredient": "Basic ingredients",
-    "elite_ingredient": "Elite ingredients",
-    "jewel": "Normal Jewel (Parallel World chest)",
 }
 
 
@@ -117,37 +115,63 @@ class LootRateAdministration:
                 uri=True,
             )) as db:
                 db.row_factory = sqlite3.Row
+                if static_compat.table_exists(db, "_Template_MapAccessGroup"):
+                    return [dict(row) for row in db.execute(
+                        """
+                        SELECT CAST(access.Id AS TEXT) AS access_id,
+                               access.AccessGroup AS access_group,
+                               access.Difficulty AS difficulty,
+                               COALESCE(map.MapTemplate, access.AccessGroup) AS map_id,
+                               map.MapName AS map_name,
+                               map.Region AS region
+                        FROM _Template_MapAccessGroup AS access
+                        LEFT JOIN _Template_MapTemplate AS map
+                          ON map.AccessGroup=access.AccessGroup
+                        GROUP BY access.Id
+                        ORDER BY map.MapName, access.AccessGroup,
+                                 access.Difficulty, access.Id
+                        """)]
+
+                # OLD55 keeps every map/difficulty route in MapConfig. The
+                # CMS must expose those rows directly instead of treating the
+                # missing R261 access-group table as an empty map catalog.
+                columns = static_compat.columns(db, "_Template_MapConfig")
+                if not {"Id", "MapTemplate", "Difficulty"}.issubset(columns):
+                    return []
+                access_group = (
+                    "COALESCE(NULLIF(AccessGroup, ''), MapTemplate)"
+                    if "AccessGroup" in columns else "MapTemplate"
+                )
+                map_name = (
+                    "COALESCE(NULLIF(MapName, ''), MapTemplate)"
+                    if "MapName" in columns else "MapTemplate"
+                )
+                region = "Region" if "Region" in columns else "NULL"
                 return [dict(row) for row in db.execute(
-                    """
-                    SELECT access.Id AS access_id,
-                           access.AccessGroup AS access_group,
-                           access.Difficulty AS difficulty,
-                           map.MapTemplate AS map_id,
-                           map.MapName AS map_name,
-                           map.Region AS region,
-                           access.RewardItems AS reward_items
-                    FROM _Template_MapAccessGroup AS access
-                    LEFT JOIN _Template_MapTemplate AS map
-                      ON map.AccessGroup=access.AccessGroup
-                    WHERE COALESCE(access.RewardItems, '') <> ''
-                    GROUP BY access.Id
-                    ORDER BY map.MapName, access.AccessGroup, access.Difficulty, access.Id
+                    f"""
+                    SELECT CAST(Id AS TEXT) AS access_id,
+                           {access_group} AS access_group,
+                           Difficulty AS difficulty,
+                           MapTemplate AS map_id,
+                           {map_name} AS map_name,
+                           {region} AS region
+                    FROM _Template_MapConfig
+                    ORDER BY map_name, access_group, Difficulty, Id
                     """)]
         except sqlite3.Error:
-            # OLD55's static.db4 has _Template_MapConfig, not the access-group
-            # table, so per-map loot-rate overrides are unavailable; the global
-            # default rates still apply and remain editable.
+            # Keep global rates editable when a static database has no usable
+            # map-access schema.
             return []
 
     def overview(self, query="", access_id=""):
         with self._lock:
             document, revision = self._read_config()
         defaults = dict(DEFAULT_POSSIBLE_REWARD_RATES)
-        defaults.update(self._validate_rates(document.get("defaults", {})))
+        defaults.update(self._stored_rates(document.get("defaults", {})))
         overrides = document.get("overrides", {})
-        selected_overrides = overrides.get(access_id, {}) if access_id else {}
-        if not isinstance(selected_overrides, dict):
-            selected_overrides = {}
+        selected_overrides = self._stored_rates(
+            overrides.get(access_id, {}) if access_id else {}
+        )
         maps = []
         total = 0
         needle = str(query or "").strip().casefold()
@@ -182,6 +206,18 @@ class LootRateAdministration:
             "selected_overrides": selected_overrides,
         }
 
+    @classmethod
+    def _stored_rates(cls, values):
+        """Read supported rates while tolerating legacy, now-unused keys."""
+
+        if not isinstance(values, dict):
+            return {}
+        supported = {
+            key: value for key, value in values.items()
+            if key in POSSIBLE_REWARD_RATE_KEYS
+        }
+        return cls._validate_rates(supported)
+
     def update(self, actor, reason, payload):
         defaults = self._validate_rates(payload.get("defaults"))
         if set(defaults) != set(POSSIBLE_REWARD_RATE_KEYS):
@@ -206,6 +242,12 @@ class LootRateAdministration:
             overrides = document.get("overrides", {})
             if not isinstance(overrides, dict):
                 overrides = {}
+            overrides = {
+                str(key): self._stored_rates(values)
+                for key, values in overrides.items()
+                if isinstance(values, dict)
+            }
+            overrides = {key: values for key, values in overrides.items() if values}
             if access_id:
                 current = dict(overrides.get(access_id, {}))
                 for key, value in access_rates.items():

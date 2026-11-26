@@ -155,10 +155,21 @@ def encode_character_generation(
 
 
 def character_generation_editor_response(
-    *, locale: str, preview_id: int
+    *, locale: str, preview_id: int, andermant: int | None = None
 ) -> CharacterGeneration:
-    """Build retail operation 2, which opens and initializes the editor."""
+    """Build retail operation 2, which opens and initializes the editor.
 
+    ``fields_84[3]`` is the Andermant the editor shows. It must be the
+    account's actual balance: the retail serializer only wrote a constant
+    there, which is why the screen showed 1362 to everyone. ``None`` keeps
+    that legacy constant for callers that have no balance to offer.
+    """
+
+    balance = (
+        DEFAULT_GENERATION_REVISION
+        if andermant is None
+        else max(0, int(andermant))
+    )
     return CharacterGeneration(
         operation=2,
         class_id=0,
@@ -166,7 +177,7 @@ def character_generation_editor_response(
         field_7c=max(1, int(preview_id)),
         hair_style=18,
         beard_style=8,
-        fields_84=(0, 0, 0, DEFAULT_GENERATION_REVISION),
+        fields_84=(0, 0, 0, balance),
         transform=IDENTITY_CAPTURE_TRANSFORM,
         locale=str(locale),
         tail_bits=48,

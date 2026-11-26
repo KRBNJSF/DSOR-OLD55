@@ -31,6 +31,12 @@ import sqlite3
 
 from dso_server.persistence import static_schema_compat as compat
 from dso_server.protocol.character_selection import BitReader, BitWriter
+from dso_server.protocol.currency_protocol import (
+    GAME_CURRENCY_CHANGED_COMMAND,
+    GameCurrencyChanged,
+    read_game_currency_changed_body,
+    write_game_currency_changed_body,
+)
 from dso_server.protocol.inventory_codec import (
     INVENTORY_INFO_COMMAND,
     InventoryInfo,
@@ -57,12 +63,17 @@ LOOT_RECEIVED_MESSAGE = 0x19
 GOLD_ITEM_TEMPLATES = frozenset(("money_vc", "money_vc_gold"))
 ANDERMANT_ITEM_TEMPLATE = "money_rc"
 WISDOM_ITEM_TEMPLATE = "money_gc"
+REALM_FRAGMENT_ITEM_TEMPLATE = "e_item_teleport_change_01"
 ANDERMANT_BASE_DROP_MULTIPLIER = 50
-# Healing spheres: the authored rank lists drop them at 1% (monster), 5%
-# (add), 20% (guardian), 35% (champion) and 50% (leader), so a fight almost
-# never produced one. Server policy floors every globe roll: a normal monster
-# drops one at least this often, any higher rank always does. Ranks without
-# a health list (minions, companions, group chests) still drop none.
+CUSTOM_ELITE_REWARD_RANKS = frozenset(("guardian", "champion", "leader"))
+GENERIC_BONUS_DROP_CHANCE = 0.01
+INFERNAL_III_BOSS_WISDOM_AMOUNT = 200
+# Minor healing spheres use a flat mob drop rate; full-heal spheres keep the
+# authored/rank-based floor below. Ranks without a health list (minions,
+# companions, group chests) still drop none.
+MINOR_HEALING_SPHERE_DROP_CHANCE = max(0.0, min(1.0, float(
+    os.getenv("DSO_MINOR_HEALING_SPHERE_DROP_CHANCE", "0.15")
+)))
 HEALTH_GLOBE_MINIMUM_DROP_CHANCE = max(0.0, min(1.0, float(
     os.getenv("DSO_HEALTH_GLOBE_DROP_CHANCE", "0.6")
 )))
@@ -123,10 +134,7 @@ POSSIBLE_REWARD_RATE_KEYS = (
     "map_reward",
     "unique_set",
     "gem",
-    "rune",
     "ingredient",
-    "elite_ingredient",
-    "jewel",
 )
 DEFAULT_POSSIBLE_REWARD_RATES = {
     key: 100.0 for key in POSSIBLE_REWARD_RATE_KEYS
@@ -335,6 +343,7 @@ class WorldPickupResponse:
     currency: CurrencyChanged | None
     inventory_states: tuple[InventoryInfo, ...]
     state_actor_ids: tuple[int, ...]
+    game_currency: GameCurrencyChanged | None = None
 
 
 @dataclass(frozen=True)
@@ -402,6 +411,49 @@ def _tokens(value: object) -> tuple[str, ...]:
         for token in re.split(r"[,;]", str(value or ""))
         if token.strip()
     )
+
+
+_CLASS_ALIASES = {
+    "dragonknight": frozenset({"dragonknight", "warrior"}),
+    "warrior": frozenset({"dragonknight", "warrior"}),
+    "spellweaver": frozenset({"spellweaver", "mage"}),
+    "mage": frozenset({"spellweaver", "mage"}),
+    "ranger": frozenset({"ranger"}),
+    "steammechanic": frozenset({"steammechanic", "dwarf"}),
+    "dwarf": frozenset({"steammechanic", "dwarf"}),
+    "niwalk": frozenset({"niwalk"}),
+}
+_CLASS_ID_MARKERS = frozenset(
+    alias
+    for aliases in _CLASS_ALIASES.values()
+    for alias in aliases
+)
+
+
+def _class_aliases(class_name: str) -> frozenset[str]:
+    canonical = str(class_name).casefold()
+    return _CLASS_ALIASES.get(canonical, frozenset({canonical}))
+
+
+def item_matches_character_class(row: dict, class_name: str) -> bool:
+    """Reject equipment tagged for another class, including ID-only tags."""
+
+    aliases = _class_aliases(class_name)
+    declared_classes = {
+        value.casefold() for value in _tokens(row.get("CharClass"))
+    }
+    if declared_classes and not declared_classes.intersection(aliases):
+        return False
+    if str(row.get("SlotType") or "").strip():
+        template_class_markers = set(
+            re.split(r"[^a-z0-9]+", str(row.get("Id") or "").casefold())
+        ).intersection(_CLASS_ID_MARKERS)
+        if (
+            template_class_markers
+            and not template_class_markers.intersection(aliases)
+        ):
+            return False
+    return True
 
 
 def _resource_ids(value: object) -> tuple[str, ...]:
@@ -904,13 +956,7 @@ def _loot_cache_key(
 def _eligible_equipment_uncached(
     database: StaticLootCache, class_name: str, item_level: int
 ) -> tuple[LootItemDefinition, ...]:
-    canonical_class = str(class_name).casefold()
-    class_aliases = {
-        "dragonknight": {"dragonknight", "warrior"},
-        "spellweaver": {"spellweaver", "mage"},
-        "ranger": {"ranger"},
-        "steammechanic": {"steammechanic", "dwarf"},
-    }.get(canonical_class, {canonical_class})
+    class_aliases = _class_aliases(class_name)
     prefixes = tuple(
         [f"{a}_base_" for a in class_aliases]
         + [f"{a}_basic_" for a in class_aliases]
@@ -933,10 +979,7 @@ def _eligible_equipment_uncached(
             and int(row["MinDropLevel"]) <= item_level
             and row.get("MaxDropLevel") is not None
             and int(row["MaxDropLevel"]) >= item_level
-            and (
-                not str(row.get("CharClass") or "").strip()
-                or str(row.get("CharClass") or "").casefold() in class_aliases
-            )
+            and item_matches_character_class(row, class_name)
             and any(str(row.get("Id") or "").casefold().startswith(p) for p in prefixes)
             and not str(row.get("Id") or "").endswith("_crafted")
         ),
@@ -993,13 +1036,7 @@ def _eligible_fixed_rarity_equipment_uncached(
 
     if rarity not in FIXED_EQUIPMENT_RARITIES:
         raise ValueError(f"{rarity!r} is not a fixed equipment rarity")
-    canonical_class = str(class_name).casefold()
-    class_aliases = {
-        "dragonknight": {"dragonknight", "warrior"},
-        "spellweaver": {"spellweaver", "mage"},
-        "ranger": {"ranger"},
-        "steammechanic": {"steammechanic", "dwarf"},
-    }.get(canonical_class, {canonical_class})
+    class_aliases = _class_aliases(class_name)
     rows = sorted(
         (
             row for row in database.item_rows
@@ -1021,10 +1058,7 @@ def _eligible_fixed_rarity_equipment_uncached(
             and int(row["MinDropLevel"]) <= item_level
             and row.get("MaxDropLevel") is not None
             and int(row["MaxDropLevel"]) >= item_level
-            and (
-                not str(row.get("CharClass") or "").strip()
-                or str(row.get("CharClass") or "").casefold() in class_aliases
-            )
+            and item_matches_character_class(row, class_name)
         ),
         key=lambda row: str(row["Id"]),
     )
@@ -1854,11 +1888,14 @@ def _health_drops(
         if not separator or not loot_list_id:
             continue
         template_id, chance = _health_template_chance(loot_list_id.strip())
-        chance = max(chance, (
-            HEALTH_GLOBE_ELITE_DROP_CHANCE
-            if profile.rank_kind in HEALTH_GLOBE_ELITE_RANKS
-            else HEALTH_GLOBE_MINIMUM_DROP_CHANCE
-        ))
+        if template_id == "healthglobe_singleTarget":
+            chance = MINOR_HEALING_SPHERE_DROP_CHANCE
+        else:
+            chance = max(chance, (
+                HEALTH_GLOBE_ELITE_DROP_CHANCE
+                if profile.rank_kind in HEALTH_GLOBE_ELITE_RANKS
+                else HEALTH_GLOBE_MINIMUM_DROP_CHANCE
+            ))
         if force_drops or rng.random() <= chance:
             result.append(template_id)
     return result
@@ -1899,23 +1936,182 @@ def _scatter_positions(
         | None
     ) = None,
 ) -> tuple[tuple[float, float, float], ...]:
+    """Arrange one mob's drops in a compact, evenly spaced ground grid.
+
+    If navigation projection collapses a cell onto an occupied point, try
+    nearby unused cells before falling back to the original grid.
+    """
+
     if count <= 0:
         return ()
+    # Keep the RNG parameter for the shared loot-generation signature; grid
+    # positions are intentionally stable rather than randomized.
+    del rng
+    spacing = 0.9
+    minimum_separation = 0.68
+    columns = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / columns)
+    center_x = (columns - 1) / 2.0
+    center_z = (rows - 1) / 2.0
+    base_cells = [
+        (column - center_x, row - center_z)
+        for row in range(rows)
+        for column in range(columns)
+    ][:count]
+    base_cell_set = set(base_cells)
+
+    # Projection can move an invalid cell back onto the monster. If that
+    # happens, try additional points on the same grid around the main layout.
+    cell_limit = math.ceil(4.0 / spacing) + max(columns, rows)
+    extra_cells = (
+        [
+            (column - center_x, row - center_z)
+            for row in range(-cell_limit, rows + cell_limit)
+            for column in range(-cell_limit, columns + cell_limit)
+            if (
+                (column - center_x, row - center_z) not in base_cell_set
+                and math.hypot(
+                    (column - center_x) * spacing,
+                    (row - center_z) * spacing,
+                ) <= 4.0
+            )
+        ]
+        if position_projector is not None else []
+    )
+    extra_cells.sort(
+        key=lambda cell: (cell[0] ** 2 + cell[1] ** 2, cell[1], cell[0])
+    )
+
     positions = []
-    for index in range(count):
-        angle = 2.0 * math.pi * index / count + rng.uniform(-0.18, 0.18)
-        radius = 0.65 + 0.22 * (index % 3)
+    projected_candidates = []
+    for cell_x, cell_z in (*base_cells, *extra_cells):
         candidate = (
-            float(origin[0]) + math.cos(angle) * radius,
+            float(origin[0]) + cell_x * spacing,
             float(origin[1]),
-            float(origin[2]) + math.sin(angle) * radius,
+            float(origin[2]) + cell_z * spacing,
         )
         if position_projector is not None:
             candidate = tuple(
                 float(value) for value in position_projector(candidate)
             )
+        projected_candidates.append(candidate)
+        if any(
+            math.hypot(
+                candidate[0] - existing[0],
+                candidate[2] - existing[2],
+            ) < minimum_separation
+            for existing in positions
+        ):
+            continue
         positions.append(candidate)
-    return tuple(positions)
+        if len(positions) == count:
+            return tuple(positions)
+
+    # Preserve all awarded loot even when a cramped navigation island has no
+    # further unique cells to use.
+    if len(positions) < count:
+        positions.extend(projected_candidates[:count - len(positions)])
+    return tuple(positions[:count])
+
+
+def _gem_rank_for_map_difficulty(map_difficulty: int) -> str:
+    """Map Normal..Infernal III (0..6) to Flawed..Radiant (a..f)."""
+
+    return "abcdef"[min(5, max(0, int(map_difficulty)))]
+
+
+def _append_difficulty_gems(
+    specifications,
+    database: StaticLootCache,
+    map_difficulty: int,
+    count: int,
+    generator: random.Random,
+) -> None:
+    pool = database.gems_for_rank(
+        _gem_rank_for_map_difficulty(map_difficulty)
+    )
+    for _ in range(max(0, int(count))):
+        if not pool:
+            return
+        specifications.append((generator.choice(pool), 1, 1, "", 0))
+
+
+def _append_difficulty_equipment(
+    specifications,
+    database: StaticLootCache,
+    *,
+    class_name: str,
+    item_level: int,
+    map_difficulty: int,
+    count: int,
+    generator: random.Random,
+    rarity_weights: tuple[float, float, float, float, float] | None,
+) -> None:
+    """Add separate class/level-eligible equipment rolls for a map tier."""
+
+    candidates = list(_eligible_equipment(database, class_name, item_level))
+    if not candidates or count <= 0:
+        return
+    generator.shuffle(candidates)
+    chosen = []
+    categories = set()
+    for candidate in candidates:
+        if candidate.item_category in categories:
+            continue
+        chosen.append(candidate)
+        categories.add(candidate.item_category)
+        if len(chosen) >= count:
+            break
+    while len(chosen) < count:
+        chosen.append(generator.choice(candidates))
+    for definition in chosen:
+        rarity = _roll_equipment_rarity(
+            database, map_difficulty, generator, rarity_weights
+        )
+        rarity_name = EQUIPMENT_RARITIES[rarity]
+        specifications.append((
+            definition,
+            1,
+            item_level,
+            _appearance(
+                database,
+                definition.appearance_collection,
+                item_level,
+                generator,
+                rarity=rarity_name,
+            ),
+            rarity,
+        ))
+
+
+def _append_mystic_cubes(
+    specifications,
+    database: StaticLootCache,
+    map_difficulty: int,
+    count: int,
+) -> None:
+    """Add one world item per cube, using the map's authored cube tier."""
+
+    cube_tier = min(10, max(0, int(map_difficulty)))
+    template_id = f"mystic_cube_diff_{cube_tier:02d}"
+    row = database.items_by_id.get(template_id)
+    if row is None:
+        return
+    definition = LootItemDefinition(
+        template_id,
+        str(row.get("ItemCategory") or "LootGenItem"),
+        str(row.get("AutoPickUp") or "None"),
+        "0",
+        "0",
+        "",
+    )
+    rarity_name = str(row.get("DefaultRarity") or "Common")
+    rarity = (
+        EQUIPMENT_RARITIES.index(rarity_name)
+        if rarity_name in EQUIPMENT_RARITIES else 0
+    )
+    for _ in range(max(0, int(count))):
+        specifications.append((definition, 1, 1, "", rarity))
 
 
 def generate_monster_loot(
@@ -1947,6 +2143,9 @@ def generate_monster_loot(
     currency_stack_multiplier: float | None = None,
     rarity_weights: tuple[float, float, float, float, float] | None = None,
     monster_rank: str | None = None,
+    map_access_id: str = "",
+    rank_guaranteed_drops: dict[str, list[dict[str, object]]] | None = None,
+    mystic_cube_eligible: bool = False,
     gem_drop_chance: float | None = None,
     max_gem_rank: str = "e",
     elite_min_gems: int = 1,
@@ -1974,7 +2173,7 @@ def generate_monster_loot(
 
     generator = rng if rng is not None else random.Random()
     # CMS "Possible Rewards" global multipliers (1.0 each by default).
-    reward_rates = possible_reward_rates()
+    reward_rates = possible_reward_rates(map_access_id)
     database = prime_world_loot_cache(static_database_path)
     try:
         profile = database.monster_profiles[str(template_id)]
@@ -2040,9 +2239,15 @@ def generate_monster_loot(
             "_empty"
         )
         item_find_multiplier = 1.0 + max(0.0, float(item_find_bonus_percent)) / 100.0
-        if force_drops or (
-            main_enabled
-            and generator.random() <= min(1.0, profile.drop_chance * item_find_multiplier * reward_rates["map_reward"])
+        if profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS and (
+            force_drops or (
+                main_enabled
+                and generator.random() <= min(
+                    1.0,
+                    profile.drop_chance * item_find_multiplier
+                    * reward_rates["map_reward"],
+                )
+            )
         ):
             gold_amount = max(
                 1,
@@ -2174,7 +2379,7 @@ def generate_monster_loot(
                     )
                 )
 
-        if wisdom_eligible and (
+        if profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS and wisdom_eligible and (
             force_drops or generator.random() <= BASE_WISDOM_DROP_CHANCE
         ):
             specifications.append(
@@ -2194,18 +2399,20 @@ def generate_monster_loot(
                 )
             )
 
-        # Standard Gem Drops:
-        # - Normal mobs: ~1% chance to drop 1 gem, max rank 'e' (Cilal?/Polished).
-        # - Champions, Leaders, Bosses, WorldBosses, Guardians, Sentinels:
-        #   100% chance to drop between 1 and 4 gems, max rank 'e' (Cilal?/Polished).
-        # Explicit encounter rewards (guaranteed_gem_templates) bypass standard random gem drops.
+        # Keep the existing generic gem policy for normal mobs, Sentinels and
+        # bosses. Guardian/Champion/Leader use the rank reward table below.
+        # Explicit encounter rewards bypass standard random gem drops.
         is_elite_or_boss = profile.rank_kind in {
             "champion", "leader", "boss", "worldboss", "guardian", "sentinel"
         }
         gem_count = 0
-        if not guaranteed_gem_templates:
+        if (
+            not guaranteed_gem_templates
+            and profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS
+        ):
             if is_elite_or_boss:
-                gem_count = generator.randint(max(1, int(elite_min_gems)), max(1, int(elite_max_gems)))
+                if force_drops or generator.random() < reward_rates["gem"]:
+                    gem_count = generator.randint(max(1, int(elite_min_gems)), max(1, int(elite_max_gems)))
             else:
                 normal_chance = float(0.01 if gem_drop_chance is None else gem_drop_chance) * reward_rates["gem"]
                 if generator.random() < normal_chance:
@@ -2229,6 +2436,127 @@ def generate_monster_loot(
                     specifications.append(
                         (generator.choice(g_pool), 1, 1, "", 0)
                     )
+
+        # Guardians, Champions and Leaders use one rank-specific primary
+        # reward roll instead of the old generic equipment/wisdom/gem rolls.
+        # Other existing drops (health, Andermant, configured extra loot,
+        # rank guarantees and the global Mystic Cube roll) remain independent.
+        if profile.rank_kind in CUSTOM_ELITE_REWARD_RANKS:
+            reward_roll = generator.random()
+            if reward_roll < 0.25:
+                specifications.append((
+                    LootItemDefinition(
+                        WISDOM_ITEM_TEMPLATE, "Currency", "All", "0", "0", ""
+                    ),
+                    15,
+                    1,
+                    "",
+                    0,
+                ))
+            elif reward_roll < 0.40:
+                gem_ranges = {
+                    "guardian": (1, 1),
+                    "champion": (1, 2),
+                    "leader": (1, 3),
+                }
+                minimum, maximum = gem_ranges[profile.rank_kind]
+                if force_drops or generator.random() < reward_rates["gem"]:
+                    _append_difficulty_gems(
+                        specifications,
+                        database,
+                        map_difficulty,
+                        generator.randint(minimum, maximum),
+                        generator,
+                    )
+            else:
+                item_counts = {"guardian": 2, "champion": 2, "leader": 3}
+                if force_drops or generator.random() < reward_rates["map_reward"]:
+                    _append_difficulty_equipment(
+                        specifications,
+                        database,
+                        class_name=class_name,
+                        item_level=equipment_item_level,
+                        map_difficulty=map_difficulty,
+                        count=item_counts[profile.rank_kind],
+                        generator=generator,
+                        rarity_weights=rarity_weights,
+                    )
+        # Boss and Worldboss kills receive their guaranteed high-rank bundle
+        # in addition to the existing boss loot rules. Wisdom scales linearly
+        # across the seven Normal..Infernal III map difficulties (29..200).
+        elif profile.rank_kind in {"boss", "worldboss"}:
+            difficulty_tier = min(6, max(0, int(map_difficulty)))
+            wisdom_amount = max(
+                1,
+                round(
+                    INFERNAL_III_BOSS_WISDOM_AMOUNT
+                    * (difficulty_tier + 1) / 7
+                ),
+            )
+            specifications.append((
+                LootItemDefinition(
+                    WISDOM_ITEM_TEMPLATE, "Currency", "All", "0", "0", ""
+                ),
+                wisdom_amount,
+                1,
+                "",
+                0,
+            ))
+            _append_difficulty_gems(
+                specifications,
+                database,
+                map_difficulty,
+                generator.randint(3, 4),
+                generator,
+            )
+            _append_difficulty_equipment(
+                specifications,
+                database,
+                class_name=class_name,
+                item_level=equipment_item_level,
+                map_difficulty=map_difficulty,
+                count=generator.randint(3, 5),
+                generator=generator,
+                rarity_weights=rarity_weights,
+            )
+            if mystic_cube_eligible:
+                _append_mystic_cubes(
+                    specifications,
+                    database,
+                    map_difficulty,
+                    generator.randint(3, 4),
+                )
+
+        # Small independent bonus rolls are available from every monster rank.
+        if force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE:
+            specifications.append((
+                LootItemDefinition(
+                    WISDOM_ITEM_TEMPLATE, "Currency", "All", "0", "0", ""
+                ),
+                generator.randint(1, 3),
+                1,
+                "",
+                0,
+            ))
+        if force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE:
+            fragment_row = database.items_by_id.get(
+                REALM_FRAGMENT_ITEM_TEMPLATE
+            )
+            if fragment_row is not None:
+                specifications.append((
+                    LootItemDefinition(
+                        REALM_FRAGMENT_ITEM_TEMPLATE,
+                        str(fragment_row.get("ItemCategory") or "ItemCurrency"),
+                        str(fragment_row.get("AutoPickUp") or "None"),
+                        "0",
+                        "0",
+                        "",
+                    ),
+                    generator.randint(1, 3),
+                    1,
+                    "",
+                    0,
+                ))
 
         # Jewel of Gem Fortune (extra_boss_gems)
         if (
@@ -2303,6 +2631,11 @@ def generate_monster_loot(
         # Event Loot-list rolls (christmas sugar beets) are ordinary items of
         # any category; the event already sized them per monster rank.
         for template_id, amount in additional_event_loot:
+            if (
+                str(template_id).casefold().startswith("mystic_cube_diff_")
+                and not mystic_cube_eligible
+            ):
+                continue
             row = database.items_by_id.get(str(template_id))
             if row is None:
                 raise ValueError(f"event loot {template_id!r} is not an item")
@@ -2413,6 +2746,81 @@ def generate_monster_loot(
             for definition, amount, item_level, appearance, rarity
             in specifications
         ]
+
+        guarantee_rank = profile.rank_kind
+        if guarantee_rank == "monster" or guarantee_rank.startswith((
+            "monster_", "monster ",
+        )):
+            # Legacy content uses many normal-mob rank IDs (for example
+            # monster_event and monster_scalingDungeon). One CMS "monster"
+            # guarantee applies to all of them.
+            guarantee_rank = "monster"
+        guaranteed_entries = (rank_guaranteed_drops or {}).get(
+            guarantee_rank, ()
+        )
+        for entry in guaranteed_entries:
+            if not isinstance(entry, dict):
+                continue
+            guaranteed_template = str(entry.get("template_id", ""))
+            if (
+                guaranteed_template.casefold().startswith("mystic_cube_diff_")
+                and not mystic_cube_eligible
+            ):
+                continue
+            item_row = database.items_by_id.get(guaranteed_template)
+            if item_row is None:
+                continue
+            try:
+                remaining = int(entry.get("amount", 1))
+            except (TypeError, ValueError):
+                continue
+            if remaining <= 0:
+                continue
+            item_category = str(item_row.get("ItemCategory") or "General")
+            rarity_name = str(item_row.get("DefaultRarity") or "Common")
+            rarity = (
+                EQUIPMENT_RARITIES.index(rarity_name)
+                if rarity_name in EQUIPMENT_RARITIES else 0
+            )
+            definition = LootItemDefinition(
+                guaranteed_template,
+                item_category,
+                str(item_row.get("AutoPickUp") or "None"),
+                str(item_row.get("MinSocketCount") or "0"),
+                str(item_row.get("MaxSocketCount") or "0"),
+                str(item_row.get("AppearanceCollection") or ""),
+                slot_types=_tokens(item_row.get("SlotType")),
+                char_classes=_tokens(item_row.get("CharClass")),
+                base_enchantments=_resource_ids(item_row.get("BaseEnchantments")),
+                enchantment_specification=str(item_row.get("Enchantments") or ""),
+            )
+            is_equipment = (
+                item_category in EQUIPMENT_ITEM_CATEGORIES
+                or _is_equipment_row(item_row)
+            )
+            try:
+                item_level = (
+                    equipment_item_level if is_equipment
+                    else max(1, int(item_row.get("CharLevel") or 1))
+                )
+            except (TypeError, ValueError):
+                item_level = equipment_item_level if is_equipment else 1
+            appearance = ""
+            if definition.appearance_collection:
+                appearance = _appearance(
+                    database,
+                    definition.appearance_collection,
+                    item_level,
+                    generator,
+                    rarity=rarity_name,
+                )
+            max_stack = max(1, int(item_row.get("MaxStackSize") or 1))
+            while remaining > 0:
+                stack_amount = min(remaining, max_stack)
+                specifications.append((
+                    definition, stack_amount, item_level, appearance, rarity,
+                ))
+                remaining -= stack_amount
 
         positions = _scatter_positions(
             position,
@@ -2651,6 +3059,10 @@ def _loot_received_currency_type(drop: WorldLootDrop) -> int:
         # The client's loot-received case shows types 3 and 5 as GrindCurrency
         # (the violet text); its currency names put Ancient Wisdom at 3.
         return 3
+    if drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE:
+        # The client renders type 5 as GrindCurrency, the realm-fragment
+        # wallet category.
+        return 5
     raise ValueError(
         f"item {drop.item.template_id!r} is not a direct currency"
     )
@@ -2714,6 +3126,7 @@ def encode_world_pickup_response(
     *,
     actor_id: int,
     currency: CurrencyChanged | None = None,
+    game_currency: GameCurrencyChanged | None = None,
     inventory: InventoryLootMutation | None = None,
     loot_text_type: int | None = None,
 ) -> tuple[bytes, int]:
@@ -2726,18 +3139,21 @@ def encode_world_pickup_response(
     item does too when ``loot_text_type`` names its text kind.
     """
 
-    if drop.item_category == "Currency":
+    if game_currency is not None:
+        if currency is not None or inventory is not None:
+            raise ValueError("game-currency pickup requires only wallet state")
+    elif drop.item_category == "Currency":
         if currency is None or inventory is not None:
             raise ValueError("currency pickup requires only currency state")
     elif drop.item_category == "InstantConsumable":
-        if currency is not None or inventory is not None:
+        if currency is not None or game_currency is not None or inventory is not None:
             raise ValueError("instant pickup has no persistent state")
     elif inventory is None or currency is not None:
         raise ValueError("inventory pickup requires only inventory mutation")
 
     writer = BitWriter()
     writer.write_uint8(0x85)
-    if currency is not None:
+    if currency is not None or game_currency is not None:
         _write_loot_received(writer, drop, actor_id)
     elif inventory is not None and loot_text_type is not None:
         _write_loot_received(writer, drop, actor_id, loot_text_type)
@@ -2754,6 +3170,11 @@ def encode_world_pickup_response(
         writer.write_uint8(0xFF)
         writer.write_bytes(CURRENCY_CHANGED_COMMAND.to_bytes(2, "little"))
         _write_currency_changed_body(writer, currency)
+        writer.write_uint32_le(int(actor_id))
+    elif game_currency is not None:
+        writer.write_uint8(0xFF)
+        writer.write_bytes(GAME_CURRENCY_CHANGED_COMMAND.to_bytes(2, "little"))
+        write_game_currency_changed_body(writer, game_currency)
         writer.write_uint32_le(int(actor_id))
     elif inventory is not None:
         is_ingredient = (
@@ -2848,6 +3269,7 @@ def decode_world_pickup_response(
     pickup_actor_id = reader.read_uint32_le()
 
     currency = None
+    game_currency = None
     inventory_states = []
     state_actor_ids = []
     while True:
@@ -2857,12 +3279,17 @@ def decode_world_pickup_response(
             break
         command_id = int.from_bytes(reader.read_bytes(2), "little")
         if command_id == CURRENCY_CHANGED_COMMAND:
-            if currency is not None or inventory_states:
+            if currency is not None or game_currency is not None or inventory_states:
                 raise ValueError("duplicate or mixed pickup destination state")
             currency = _read_currency_changed_body(reader)
             state_actor_ids.append(reader.read_uint32_le())
+        elif command_id == GAME_CURRENCY_CHANGED_COMMAND:
+            if currency is not None or game_currency is not None or inventory_states:
+                raise ValueError("duplicate or mixed pickup destination state")
+            game_currency = read_game_currency_changed_body(reader)
+            state_actor_ids.append(reader.read_uint32_le())
         elif command_id == INVENTORY_INFO_COMMAND:
-            if currency is not None:
+            if currency is not None or game_currency is not None:
                 raise ValueError("mixed currency and inventory pickup state")
             inventory_states.append(read_inventory_info_body(reader))
             state_actor_ids.append(reader.read_uint32_le())
@@ -2886,6 +3313,7 @@ def decode_world_pickup_response(
         currency,
         tuple(inventory_states),
         tuple(state_actor_ids),
+        game_currency,
     )
 
 

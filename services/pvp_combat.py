@@ -27,6 +27,25 @@ class PVPCombatService:
         return (id(match), match.round_index) if match is not None else None
 
     @staticmethod
+    def _pvp_player_actor_id(s: Session) -> int:
+        """Actor id used for this player's effects in PvP sessions.
+
+        PvP hit resolutions and their status-effect cache entries use the
+        server-assigned remote actor id. PvE's local encounter still uses
+        ``LOCAL_PLAYER_ACTOR_ID``; using that local id for PvP victim effects
+        made control locks, cleanse checks, and debuff modifiers invisible.
+        """
+
+        if getattr(s, "gameplay_pvp_enabled", False):
+            actor_id = int(getattr(s, "gameplay_remote_actor_id", 0) or 0)
+            if actor_id:
+                return actor_id
+            character = getattr(s, "gameplay_character", None)
+            if character is not None:
+                return int(CharacterService._remote_actor_id(character.character_id))
+        return LOCAL_PLAYER_ACTOR_ID
+
+    @staticmethod
     def _pvp_target_is_hostile(source: Session, target: Session) -> bool:
         """Return whether two current map players may harm one another."""
 
@@ -267,7 +286,8 @@ class PVPCombatService:
             s.gameplay_remote_actor_id
             or CharacterService._remote_actor_id(character.character_id)
         )
-        viewers = [(LOCAL_PLAYER_ACTOR_ID, s)]
+        player_actor_id = CharacterService._pvp_player_actor_id(s)
+        viewers = [(player_actor_id, s)]
         callback = s.gameplay_presence_callback
         if callback is not None:
             viewers.extend(
@@ -502,8 +522,11 @@ class PVPCombatService:
 
     @staticmethod
     def _active_pvp_victim_modifier_sources(
-            target: Session, *, actor_id=LOCAL_PLAYER_ACTOR_ID) -> tuple[object, ...]:
+            target: Session, *, actor_id=None) -> tuple[object, ...]:
         """Return live debuffs installed on the target player's actor."""
+
+        if actor_id is None:
+            actor_id = CharacterService._pvp_player_actor_id(target)
 
         # Modifier reads also run inside the caller's session lock. As with
         # runtime/item/socket sources, snapshot immutable entries without
@@ -566,7 +589,7 @@ class PVPCombatService:
             if geometry is not None:
                 victim = CharacterService._active_pvp_victim_modifier_sources(
                     owner, actor_id=actor_id if CharacterService._pvp_actor_is_summon(owner, actor_id)
-                    else LOCAL_PLAYER_ACTOR_ID)
+                    else CharacterService._pvp_player_actor_id(owner))
                 if victim:
                     impact_count = getattr(combat._modified_player_skill_geometry(geometry, victim), "impact_count", 1)
             accepted.append((actor_id, tuple(position), owner))
@@ -630,7 +653,8 @@ class PVPCombatService:
             target_is_summon = CharacterService._pvp_actor_is_summon(target_session, actor_id)
             victim_sources = (
                 CharacterService._active_pvp_victim_modifier_sources(
-                    target_session, actor_id=actor_id if target_is_summon else LOCAL_PLAYER_ACTOR_ID
+                    target_session, actor_id=actor_id if target_is_summon
+                    else CharacterService._pvp_player_actor_id(target_session)
                 )
             )
             target_geometry = (
@@ -1023,7 +1047,8 @@ class PVPCombatService:
             with pending.target_session.flow_lock:
                 running = pending.target_session.gameplay_victim_status_effect_instances.get(
                     (pending.target_actor_id if CharacterService._pvp_actor_is_summon(
-                        pending.target_session, pending.target_actor_id) else LOCAL_PLAYER_ACTOR_ID,
+                        pending.target_session, pending.target_actor_id)
+                     else CharacterService._pvp_player_actor_id(pending.target_session),
                      int(definition.effect_id))
                 )
             if running is None:
@@ -1104,7 +1129,8 @@ class PVPCombatService:
             return
         target_is_summon = CharacterService._pvp_actor_is_summon(target, state.target_actor_id)
         victim_sources = CharacterService._active_pvp_victim_modifier_sources(
-            target, actor_id=state.target_actor_id if target_is_summon else LOCAL_PLAYER_ACTOR_ID
+            target, actor_id=state.target_actor_id if target_is_summon
+            else CharacterService._pvp_player_actor_id(target)
         )
         if not any(
             int(entry.effect_id) == int(state.definition.effect_id)

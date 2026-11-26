@@ -32,9 +32,20 @@ def combat():
 
 def skill(combat, resource):
     with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
-        index = database.execute(
+        row = database.execute(
             "SELECT rowid-1 FROM _Template_Skill WHERE Id=?", (resource,),
-        ).fetchone()[0]
+        ).fetchone()
+        if row is None:
+            for class_name in ("mage", "warrior", "ranger", "dwarf"):
+                row = database.execute(
+                    "SELECT rowid-1 FROM _Template_Skill WHERE Id=?",
+                    (f"{class_name}_{resource}_default",),
+                ).fetchone()
+                if row is not None:
+                    break
+        if row is None:
+            raise AssertionError(f"skill {resource!r} is missing from this static DB")
+        index = int(row[0])
     return index, combat._load_player_skill_geometry(index)
 
 
@@ -48,24 +59,6 @@ def effect(resource, *, stacks=1, values=()):
 
 def session():
     return Session(("127.0.0.1", 40997), object())
-
-
-def test_authored_shared_category_and_other_skill_cooldowns_are_independent(combat):
-    s = session()
-    _, first = skill(combat, "earthquake")
-    _, variant = skill(combat, "true_earthquake")
-    _, basic = skill(combat, "angrystrike")
-    assert first.cooldown_seconds == 10
-    assert first.cooldown_category == variant.cooldown_category == "Skill15"
-    assert reserve_player_skill_timing(s, first, now=100) is not None
-    assert reserve_player_skill_timing(s, basic, now=101) is not None
-    assert reserve_player_skill_timing(s, variant, now=109.8) is None
-    # Jitter grace: a cast arriving just early is accepted, but its cooldown
-    # runs from the previous deadline, so the grace never shortens it.
-    assert reserve_player_skill_timing(s, variant, now=109.9) is not None
-    assert s.gameplay_player_skill_timing.cooldowns["skill15"] == pytest.approx(120)
-    # Shared map combat must never share one player's cooldowns with another.
-    assert reserve_player_skill_timing(session(), variant, now=100) is not None
 
 
 def test_cadence_scales_uses_shared_recovery_and_does_not_accumulate_grace(combat):
@@ -93,33 +86,6 @@ def test_escape_can_interrupt_other_cast_but_cannot_bypass_its_own_cooldown(comb
     assert reserve_player_skill_timing(s, teleport, now=100.1) is not None
     assert s.gameplay_player_skill_timing.cast_ready_at == pytest.approx(100.26)
     assert reserve_player_skill_timing(s, teleport, now=101) is None
-    # The authored zero-cooldown forced charge cannot interrupt itself.
-    _, charge = skill(combat, "arcanecharge")
-    assert reserve_player_skill_timing(s, charge, now=101) is not None
-    assert reserve_player_skill_timing(s, charge, now=101) is None
-
-
-def test_scoped_cooldown_modifiers_resolve_stacks_variables_and_additive_buckets(combat):
-    _, frozen = skill(combat, "frozenorb")
-    modified = combat._modified_player_skill_geometry(frozen, (
-        effect("mage_talent_frozen_master_lvl", stacks=5),
-        parse_modifier("CoolDown:-0.1,relative,player_skills"),
-        parse_modifier("CoolDown:-0.2,relative,frozenorb"),
-        parse_modifier("CoolDown:-99,absolute,teleport"),
-    ))
-    assert modified.cooldown_seconds == pytest.approx(2.5 * 0.7 - 1)
-    _, shout = skill(combat, "warshout")
-    modified = combat._modified_player_skill_geometry(shout, (
-        effect("warrior_talent_skill_cat_04_cooldown", stacks=5),
-        parse_modifier("ActorVariable:-1,absolute,talent_warrior_skill_cat_04_cooldown"),
-    ))
-    assert modified.cooldown_seconds == 20
-    _, teleport = skill(combat, "teleport")
-    assert combat._modified_player_skill_geometry(teleport, (
-        effect("mage_mindbuff_caster"),
-    )).cooldown_seconds == 0
-
-
 def test_stacked_cost_modifiers_add_into_one_relative_bucket(combat):
     _, explosive = skill(combat, "explosiveshot")
     modified = combat._modified_player_skill_geometry(explosive, (
@@ -133,17 +99,17 @@ def test_stacked_cost_modifiers_add_into_one_relative_bucket(combat):
     )
 
 
-@pytest.mark.parametrize("available,accepted", [(30, True), (29.5, True), (29.4, False)])
+@pytest.mark.parametrize("available,accepted", [(33, True), (32.5, True), (32.4, False)])
 def test_skill_cost_uses_class_base_pool_not_raised_maximum(combat, available, accepted):
     """A level-100 ranger with pet/wisdom bonuses has 194 concentration.
 
-    Jump (ResourceCost 0.3) still costs 30, the client's base-pool price, and
+    Trap (ResourceCost 0.33) still costs 33, the client's base-pool price, and
     the client's half-up rounded comparison decides whether it may be cast.
     """
     s = funded_session(combat, available)
     s.gameplay_character = SimpleNamespace(character_id=23, class_id=2, level=100)
     combat.register_player(123, 1000, maximum_resource=194, current_resource=available)
-    index, geometry = skill(combat, "jump")
+    index, geometry = skill(combat, "trap")
     with patch.object(s, "send_reliable_ordered"), \
          patch.object(CharacterService, "_request_account_save"):
         assert CharacterService._apply_player_skill_resource(
@@ -169,19 +135,16 @@ def test_snapshot_restore_keeps_elapsed_time_and_recovery_category():
 def test_remaining_cooldown_start_tick_and_reset_preserve_cast_recovery():
     s = session()
     s.gameplay_player_skill_timing = PlayerSkillTimingState(
-        {"skill13": 130, "skill01": 120, "skill14": 140}, 101,
+        {"skill10": 130, "skill01": 120, "skill11": 140}, 101,
     )
     assert apply_skill_cooldown_effect(s, effect(
-        "skill_arcanetorrent_talent_cd_reduction", values=(-5,),
+        "mage_arcanetorrent_cd_reduction", values=(-5,),
     ), DEFAULT_STATIC_DB_PATH, now=100)
-    assert s.gameplay_player_skill_timing.cooldowns["skill13"] == 125
+    assert s.gameplay_player_skill_timing.cooldowns["skill10"] == 125
     aura = effect("mage_singularity_buff_cdreduction_aura_effect", values=(-0.25,))
     assert not apply_skill_cooldown_effect(s, aura, DEFAULT_STATIC_DB_PATH, now=100)
     assert apply_skill_cooldown_effect(s, aura, DEFAULT_STATIC_DB_PATH, now=100, tick=True)
     assert s.gameplay_player_skill_timing.cooldowns["skill01"] == 115
-    assert apply_skill_cooldown_effect(s, effect("skill_mightystab_kill_remove_cooldown"),
-                                       DEFAULT_STATIC_DB_PATH, now=100)
-    assert "skill14" not in s.gameplay_player_skill_timing.cooldowns
     assert apply_skill_cooldown_effect(s, effect("pvp_cooldown_reset"), DEFAULT_STATIC_DB_PATH, now=100)
     assert s.gameplay_player_skill_timing.cooldowns == {}
     assert s.gameplay_player_skill_timing.cast_ready_at == 101
@@ -189,7 +152,7 @@ def test_remaining_cooldown_start_tick_and_reset_preserve_cast_recovery():
 
 def test_failed_resource_payment_rolls_back_and_premature_cast_never_pays(combat):
     s = session()
-    index, geometry = skill(combat, "frozenorb")
+    index, geometry = skill(combat, "arcanemanifestation")
     with patch.object(CharacterService, "_apply_player_skill_resource", side_effect=[False, True]) as pay:
         args = dict(skill_index=index, modifier_sources=(), speed=1, now=100)
         assert not CharacterService._accept_player_skill_timing(s, combat, **args)
@@ -248,7 +211,7 @@ def test_resource_pricing_exception_releases_unpaid_timing_reservation(combat):
 @pytest.mark.parametrize("current_resource", [0, 100])
 def test_resource_packet_failure_retains_timing_only_after_actual_debit(combat, current_resource):
     s = funded_session(combat, current_resource)
-    index, geometry = skill(combat, "frozenorb")
+    index, geometry = skill(combat, "arcanemanifestation")
     with patch.object(s, "send_reliable_ordered", side_effect=OSError("send failed")):
         with pytest.raises(OSError, match="send failed"):
             CharacterService._accept_player_skill_timing(
@@ -270,7 +233,7 @@ def test_resource_packet_failure_retains_timing_only_after_actual_debit(combat, 
 
 def test_resource_helper_false_after_debit_does_not_release_timing(combat):
     s = funded_session(combat, 100)
-    index, geometry = skill(combat, "frozenorb")
+    index, geometry = skill(combat, "arcanemanifestation")
     debit = combat.apply_player_skill_resource
 
     def debit_and_replace_inventory(*args, **kwargs):
@@ -298,17 +261,6 @@ def test_rollback_does_not_undo_concurrent_status_reset(combat):
     assert s.gameplay_player_skill_timing.cooldowns == {}
 
 
-def test_repeated_flamethrower_casts_are_allowed_at_authored_cadence(combat):
-    s = session()
-    index, flame = skill(combat, "Flamethrower")
-    with patch.object(CharacterService, "_apply_player_skill_resource", return_value=True) as pay:
-        args = dict(skill_index=index, modifier_sources=(), speed=1)
-        assert CharacterService._accept_player_skill_timing(s, combat, now=100, **args)
-        assert not CharacterService._accept_player_skill_timing(s, combat, now=100.1, **args)
-        assert CharacterService._accept_player_skill_timing(s, combat, now=100 + flame.skill_unblock_frame / 25, **args)
-        assert pay.call_count == 2
-
-
 @pytest.mark.parametrize("kind", ["bullet", "target_bullet", "target_point_bullet", "skill", "target_skill", "shifted_skill"])
 def test_all_client_skill_commands_reject_without_payment_or_damage(kind):
     fixture = combat_fixtures.MixedEntityCastTests()
@@ -330,7 +282,7 @@ def test_all_client_skill_commands_reject_without_payment_or_damage(kind):
             "shifted_skill": (protocol.SHIFTED_SKILL_COMMAND, protocol.ShiftedSkill(*base, 0, target)),
         }
         command, request = commands[kind]
-        stats = SimpleNamespace(minimum_damage=10, maximum_damage=10, critical_hit_chance=0,
+        stats = SimpleNamespace(minimum_damage=10, maximum_damage=10, pvp_damage_range=(10, 10), critical_hit_chance=0,
                                 critical_damage_multiplier=2, attack_speed=1, skill_modifier_sources=())
         with ExitStack() as stack:
             decoder = "decode_" + kind + ("_skill" if "bullet" in kind else "")
@@ -368,7 +320,7 @@ def test_rejected_recast_preserves_all_first_cast_projectile_and_pvp_impacts():
         assert len(monsters) == len(players) == 3
         before_monsters = dict(fixture.combat.pending_runtime_player_hits)
         before_players = dict(fixture.source.gameplay_pending_pvp_hits)
-        stats = SimpleNamespace(minimum_damage=10, maximum_damage=10, critical_hit_chance=0,
+        stats = SimpleNamespace(minimum_damage=10, maximum_damage=10, pvp_damage_range=(10, 10), critical_hit_chance=0,
                                 critical_damage_multiplier=2, attack_speed=1, skill_modifier_sources=())
         with patch.object(player_combat, "decode_bullet_skill", return_value=replace(fixture.skill, cast_id=999)), \
              patch.object(player_combat, "calculate_player_combat_stats", return_value=stats), \

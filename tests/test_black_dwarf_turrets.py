@@ -50,9 +50,20 @@ def db():
 
 
 def skill_index(resource_id):
-    return db().execute(
+    row = db().execute(
         "SELECT rowid-1 FROM _Template_Skill WHERE Id=?", (resource_id,),
-    ).fetchone()[0]
+    ).fetchone()
+    if row is None:
+        for class_name in ("mage", "warrior", "ranger", "dwarf"):
+            row = db().execute(
+                "SELECT rowid-1 FROM _Template_Skill WHERE Id=?",
+                (f"{class_name}_{resource_id}_default",),
+            ).fetchone()
+            if row is not None:
+                break
+    if row is None:
+        raise AssertionError(f"skill {resource_id!r} is missing from this static DB")
+    return int(row[0])
 
 
 def effect(resource):

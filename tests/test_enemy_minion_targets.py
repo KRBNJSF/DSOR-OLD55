@@ -17,6 +17,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 from dso_server.services.base import CharacterService
 from dso_server.tests import test_pvp_player_effects as fixtures
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
 class EnemyMinionTargetTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class EnemyMinionTargetTests(unittest.TestCase):
     def spawn(self, *, owner=None, amount=1):
         owner = owner or self.target
         owner.gameplay_deadline_timer = self.source.gameplay_deadline_timer
-        definition = replace(self.combat.player_summon_definition(1877), amount=amount)
+        definition = replace(self.combat.player_summon_definition(db_skill_index("ranger_packofwolves_default")), amount=amount)
         spawn = self.combat.spawn_player_summon(
             definition, owner_actor_id=owner.gameplay_remote_actor_id,
             position=(25.0, 0.0, 53.0), yaw=0.0, level=100,
@@ -44,7 +45,7 @@ class EnemyMinionTargetTests(unittest.TestCase):
 
     def cast(self, *, target_ids=(), damage=100.0, effects=(), area=False, execute=True, projectile=False):
         geometry = replace(
-            self.combat._load_player_skill_geometry(1848),
+            self.combat._load_player_skill_geometry(db_skill_index("mage_fireball_default")),
             scale_skill_timing=False, hit_frame=0, bullet_emit_delay=0.0,
             targeting_type="Radius" if area else "Actor", hit_range=6.0, impact_radius=6.0,
             attack_range=20.0, projectile_range=0.0, projectile_velocity=0.0,
@@ -52,10 +53,10 @@ class EnemyMinionTargetTests(unittest.TestCase):
             victim_status_effects=effects, location_status_effects=(),
             bullet_location_effects=(), bullet_death_effects=(),
         )
-        skill = (TargetBulletSkill(0, 1848, 0.0, 200, len(self.timers) + 1,
+        skill = (TargetBulletSkill(0, db_skill_index("mage_fireball_default"), 0.0, 200, len(self.timers) + 1,
                                   (0.0, 0.0, 1.0, 0.0), 0, target_ids[0],
                                   target_positions=((25.0, 0.0, 53.0),))
-                 if projectile else SkillCast(0, 1848, 0.0, 200, len(self.timers) + 1))
+                 if projectile else SkillCast(0, db_skill_index("mage_fireball_default"), 0.0, 200, len(self.timers) + 1))
         with patch.object(self.combat, "_load_player_skill_geometry", return_value=geometry), \
                 patch.object(self.combat, "_modified_player_skill_geometry", side_effect=lambda g, _: g), \
                 patch.object(self.combat, "player_skill_impact_delay_seconds", return_value=0.1):

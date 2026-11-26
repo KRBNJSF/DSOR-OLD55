@@ -552,8 +552,10 @@ class InventoryMapService:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] upgraded item "
                 f"{action.item_id} from level {mutation.old_level} to "
-                f"{mutation.new_level}; debited {mutation.cost} Andermant "
-                f"at {mutation.price_kind}"
+                f"{mutation.new_level}; consumed {mutation.glyph_cost} Glyphs "
+                f"of Power; bought {mutation.glyphs_purchased} missing "
+                f"Glyphs for {mutation.andermant_cost} Andermant at "
+                f"{mutation.price_kind}"
             )
             return
 

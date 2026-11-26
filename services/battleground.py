@@ -17,6 +17,7 @@ from dso_server.runtime.transport import Session
 from dso_server.protocol.respawn_protocol import encode_revive
 from functools import lru_cache, partial
 from dso_server.persistence.readonly_db import connect
+from dso_server.persistence.static_schema_compat import columns
 from dso_server.protocol.gameplay_protocol import Message, MessageArgument
 from dso_server.protocol.player_init_protocol import MESSAGE_COMMAND
 from dso_server.protocol.pvp_match_protocol import (
@@ -55,10 +56,20 @@ def _round_effects(database_path: str, start: bool = False):
 @lru_cache(maxsize=8)
 def _arena_debuff_ids(database_path: str):
     with connect(database_path) as database:
-        return frozenset(int(row[0]) for row in database.execute(
-            "SELECT rowid - 1 FROM _Template_StatusEffect "
-            "WHERE IconConfiguration = 'statuseffect_debuff'"
-        ))
+        status_columns = columns(database, "_Template_StatusEffect")
+        if "IconConfiguration" in status_columns:
+            query = (
+                "SELECT rowid - 1 FROM _Template_StatusEffect "
+                "WHERE IconConfiguration = 'statuseffect_debuff'"
+            )
+        elif "Groups" in status_columns:
+            query = (
+                "SELECT rowid - 1 FROM _Template_StatusEffect "
+                "WHERE instr(lower(coalesce(Groups, '')), 'debuff') > 0"
+            )
+        else:
+            return frozenset()
+        return frozenset(int(row[0]) for row in database.execute(query))
 
 
 class BattlegroundService(BattlegroundObjectiveService):
@@ -494,13 +505,14 @@ class BattlegroundService(BattlegroundObjectiveService):
     def _clear_battleground_round_effects(server, s):
         """Remove the previous round's transient effects from both clients."""
         debuffs = _arena_debuff_ids(str(server.static_database_path))
+        player_actor_id = CharacterService._pvp_player_actor_id(s)
         removed = []
         timers = []
         with s.flow_lock:
             removed.extend(entry for entry, _ in s.gameplay_runtime_status_effects.values())
             s.gameplay_runtime_status_effects.clear()
             for key, (entry, _expiry) in tuple(s.gameplay_victim_status_effect_instances.items()):
-                if int(key[0]) == LOCAL_PLAYER_ACTOR_ID:
+                if int(key[0]) == player_actor_id:
                     removed.append(entry)
                     s.gameplay_victim_status_effect_instances.pop(key)
             for key, entry in tuple(s.gameplay_persistent_status_effects.items()):

@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
+
 from dso_server.persistence.social_state import SocialStateStore
 from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.protocol.gameplay_protocol import Move, decode_move_batch
@@ -585,15 +587,16 @@ class _Roll:
         return self.value
 
 
-def test_health_globes_drop_from_most_kills_and_always_from_elites():
+def test_minor_health_globes_drop_at_fifteen_percent_for_all_mob_ranks():
     from dso_server.protocol.world_loot_protocol import _health_drops
 
     monster = SimpleNamespace(rank_kind="monster", health_event_loot_lists="0.0,healthglobe_01")
     guardian = SimpleNamespace(rank_kind="guardian", health_event_loot_lists="0.0,healthglobe_20")
     minion = SimpleNamespace(rank_kind="monster", health_event_loot_lists="")
-    assert _health_drops(monster, _Roll(0.59)) == ["healthglobe_singleTarget"]
-    assert _health_drops(monster, _Roll(0.61)) == []
-    assert _health_drops(guardian, _Roll(0.999)) == ["healthglobe_singleTarget"]
+    assert _health_drops(monster, _Roll(0.14)) == ["healthglobe_singleTarget"]
+    assert _health_drops(monster, _Roll(0.16)) == []
+    assert _health_drops(guardian, _Roll(0.14)) == ["healthglobe_singleTarget"]
+    assert _health_drops(guardian, _Roll(0.16)) == []
     assert _health_drops(minion, _Roll(0.0)) == []
 
 
@@ -647,7 +650,7 @@ def test_skill_geometry_is_reused_for_frozen_sources_but_not_mutable_ones():
     fixture.setUp()
     try:
         state = fixture.state
-        geometry = state._load_player_skill_geometry(1849)
+        geometry = state._load_player_skill_geometry(db_skill_index("mage_iceball_default"))
         scope = geometry.resource_id
         near = (CombatModifier("SkillRange", ("2.0", "absolute", scope)),)
         far = (CombatModifier("SkillRange", ("4.0", "absolute", scope)),)
@@ -719,7 +722,7 @@ def geometry_state():
                              field_04=next(instances), field_18=stack_index)
 
     stack, buff = _load_attack_speed_bonus_effects(str(DEFAULT_STATIC_DB_PATH))
-    yield SimpleNamespace(state=state, geometry=state._load_player_skill_geometry(1849),
+    yield SimpleNamespace(state=state, geometry=state._load_player_skill_geometry(db_skill_index("mage_iceball_default")),
                           entry=entry, stack=stack.effect_id, buff=buff.effect_id)
     fixture.doCleanups()
 

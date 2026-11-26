@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import sqlite3
+import struct
 from dso_server.persistence import static_schema_compat as compat
 
 from dso_server.gameplay.map_hazards import is_map_hazard
@@ -33,6 +34,19 @@ _BOSS_SELECTOR_MAPS = {"e_bgh_boss_all"}
 
 # These arenas reveal their boss only when the player reaches its entrance.
 APPROACH_BOSS_MAPS = frozenset({"a0407_boss", "c2310_boss", "a0404_culttower03"})
+
+
+def is_boss_rank(rank: str) -> bool:
+    """Recognize the rank spellings used by both client and server data.
+
+    The release-225 static database stores rank *ids* such as ``boss`` and
+    ``worldboss_scalingDungeon``.  Newer encounter code also sees wire values
+    such as ``Rank_boss``.  Comparing only against the latter silently treated
+    static bosses as ordinary monsters.
+    """
+
+    value = str(rank or "").strip().casefold().removeprefix("rank_")
+    return value.startswith(("boss", "worldboss"))
 
 
 @lru_cache(maxsize=32)
@@ -72,6 +86,12 @@ class MapEncounterPolicy:
         return self.area_type.casefold() == "boss"
 
     @property
+    def is_wilderness(self) -> bool:
+        """Whether ordinary outdoor mobs use authored respawn timers."""
+
+        return self.area_type.casefold() == "openpve"
+
+    @property
     def permits_density_population(self) -> bool:
         # Boss-map SpawnArea rows drive encounter staging and arena bounds.
         # Treating them as ordinary density areas duplicates the authored boss
@@ -87,18 +107,77 @@ def load_map_encounter_policy(
     """Resolve a map's encounter policy from ``_Template_MapTemplate``."""
 
     path = Path(static_database_path)
-    with sqlite3.connect(
+    with compat.connect_with_legacy_maps(
         f"file:{path.as_posix()}?mode=ro", uri=True
     ) as database:
         row = database.execute(
-            compat.map_template_row_query(database, ("AreaType", "MapType")),
+            "SELECT AreaType, MapType, MapAccess, CloseSignal "
+            "FROM _Template_MapTemplate WHERE MapTemplate=? LIMIT 1",
             (str(map_id),),
         ).fetchone()
+    if str(map_id).casefold() in APPROACH_BOSS_MAPS:
+        # These encounter entrances have an empty AreaType in the legacy map
+        # template row. Treat them as boss rooms so map-entry population and
+        # the later BOSS_spawn EventSet select the same normal/scaling boss.
+        area_type = str(row[0] or "Boss") if row is not None else "Boss"
+    elif row is not None:
+        area_type = str(row[0] or "")
+        map_type = str(row[1] or "")
+        map_access = str(row[2] or "")
+        close_signal = str(row[3] or "")
+        map_key = str(map_id).casefold()
+        # R225 stores the route in MapConfig and has no AreaType column. Its
+        # private dungeons are still identifiable by their authored close
+        # signal; the legacy encounter loader previously returned an empty
+        # area type for these maps, so they never received a per-run instance.
+        if not area_type:
+            if "boss" in map_key:
+                area_type = "Boss"
+            elif (
+                close_signal
+                or map_type.casefold() == "heroic"
+                or map_access.casefold() == "mapaccesswindow"
+                and any(token in map_key for token in ("_dun", "_miniboss"))
+            ):
+                area_type = "ClosedPVE"
+    else:
+        area_type = "Boss" if "boss" in str(map_id).casefold() else ""
     if row is None:
-        if "boss" in str(map_id).casefold():
-            return MapEncounterPolicy("Boss", "Standard")
-        return MapEncounterPolicy()
-    return MapEncounterPolicy(str(row[0] or ("Boss" if "boss" in str(map_id).casefold() else "")), str(row[1] or ""))
+        return MapEncounterPolicy(area_type, "Standard" if area_type else "")
+    return MapEncounterPolicy(area_type, str(row[1] or ""))
+
+
+@lru_cache(maxsize=512)
+def load_map_close_signals(
+    static_database_path: str | Path,
+    map_id: str,
+) -> tuple[str, ...]:
+    """Return the map's authored CloseSignal values."""
+
+    path = Path(static_database_path)
+    try:
+        with sqlite3.connect(
+            f"file:{path.as_posix()}?mode=ro", uri=True
+        ) as database:
+            row = database.execute(
+                """
+                SELECT COALESCE(CloseSignal, '')
+                FROM _Template_MapTemplate
+                WHERE LOWER(MapTemplate)=LOWER(?)
+                ORDER BY rowid
+                LIMIT 1
+                """,
+                (str(map_id),),
+            ).fetchone()
+    except (OSError, sqlite3.Error):
+        return ()
+    if row is None:
+        return ()
+    return tuple(
+        token.strip()
+        for token in str(row[0] or "").replace(",", ";").split(";")
+        if token.strip()
+    )
 
 
 def _skill_ids(raw: str) -> tuple[str, ...]:
@@ -133,10 +212,26 @@ def _is_concrete_boss(
     template_id: str,
 ) -> bool:
     profile = _monster_profile(static_database_path, template_id)
-    return bool(
-        profile is not None
-        and profile[0].casefold().startswith("rank_boss")
-        and profile[1].strip()
+    if profile is None or not profile[1].strip():
+        return False
+    # These are scene actors that trigger the real boss when they die, or
+    # emit a boss projectile. Their rank is boss-like so they stay out of
+    # density pools, but they are not the encounter's concrete boss actor.
+    template = str(template_id).casefold()
+    if any(marker in template for marker in (
+        "spawner", "bullet_spawn", "bulletspawn",
+    )):
+        return False
+    if is_boss_rank(profile[0]):
+        return True
+
+    # Some quest bosses are authored with a champion rank because the client
+    # presents them as story characters. Their boss-specific combat skill
+    # resources are the reliable marker when a staging actor's death effect
+    # points at the concrete actor (for example, the Fortress Grimmag).
+    return any(
+        skill_id.casefold().startswith("boss_")
+        for skill_id in _skill_ids(profile[1])
     )
 
 
@@ -259,7 +354,7 @@ def resolve_boss_template_id(
     if profile is None:
         return ""
     rank, skills, summoned = profile
-    if rank.casefold().startswith("rank_boss") and skills.strip():
+    if _is_concrete_boss(path, template_id):
         return template_id
 
     for candidate in _skill_ids(summoned):
@@ -294,7 +389,14 @@ def is_boss_spawn_template(
     return bool(
         profile is not None
         and (
-            profile[0].casefold().startswith("rank_boss")
+            is_boss_rank(profile[0])
+            # Several quest/event actors are authored as champion or leader
+            # rank even though they are suicide spawners for a boss. Their
+            # concrete child can use a quest-specific template whose rank is
+            # also non-boss, so resolving only by child rank misses the
+            # staging actor. Keep explicit spawner actors out of every
+            # density source regardless of their authored rank.
+            or "spawner" in str(template_id).casefold()
             or resolve_boss_template_id(static_database_path, template_id)
         )
     )
@@ -314,6 +416,172 @@ def density_spawn_templates(
         if not is_boss_spawn_template(static_database_path, template_id)
         and not is_map_hazard(static_database_path, template_id)
     )
+
+
+@lru_cache(maxsize=4096)
+def _boss_skill_difficulty_variant(
+    static_database_path: str | Path,
+    template_id: str,
+) -> int | None:
+    """Read a uniform ``_diff_N`` variant encoded in the boss skill refs."""
+
+    profile = _monster_profile(static_database_path, template_id)
+    if profile is None:
+        return None
+    variants = set()
+    for raw_skill in profile[1].replace(";", ",").split(","):
+        skill_id = raw_skill.strip().partition(":")[0].casefold()
+        marker = "_diff_"
+        if marker not in skill_id:
+            continue
+        suffix = skill_id.partition(marker)[2]
+        digits = "".join(char for char in suffix if char.isdigit())
+        if digits:
+            variants.add(int(digits))
+    return next(iter(variants)) if len(variants) == 1 else None
+
+
+@lru_cache(maxsize=4096)
+def _boss_spawn_signature(
+    static_database_path: str | Path,
+    template_id: str,
+) -> tuple[str, ...] | None:
+    """Return authored combat fields used to recognize identical boss copies."""
+
+    path = Path(static_database_path)
+    with sqlite3.connect(
+        f"file:{path.as_posix()}?mode=ro", uri=True
+    ) as database:
+        row = database.execute(
+            "SELECT COALESCE(Rank, ''), COALESCE(CharacterSet, ''), "
+            "COALESCE(Skills, ''), COALESCE(IncidentActorStatusEffects, ''), "
+            "COALESCE(PermanentStatusEffect, ''), "
+            "COALESCE(SummonMonsterId, ''), COALESCE(HitPoints, 0), "
+            "COALESCE(MinDamage, 0), COALESCE(MaxDamage, 0), "
+            "COALESCE(Resistances, '') "
+            "FROM _Template_Monster WHERE Id=? LIMIT 1",
+            (str(template_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    return tuple(str(value).strip().casefold() for value in row)
+
+
+def _hard_boss_variant(template_id: str) -> tuple[str, bool]:
+    value = str(template_id).casefold()
+    if "_hard_" in value:
+        return value.replace("_hard_", "_", 1), True
+    if value.endswith("_hard"):
+        return value[:-5], True
+    return value, False
+
+
+def _co_located_boss_variants(
+    static_database_path: str | Path,
+    rows: list[tuple],
+    *,
+    scaling_difficulty: int,
+) -> list[tuple]:
+    """Choose one tier from difficulty-specific bosses sharing one spawnpoint.
+
+    The Zahir encounter authors three horseman templates at the same position
+    and event set. Sargon also has overlapping normal/hard template pairs.
+    Choose the tier represented by the instance and collapse identical copies.
+    """
+
+    by_event_set: dict[
+        int, list[tuple[tuple[float, float, float], list[tuple[int, tuple, int | None]]]]
+    ] = {}
+    for index, row in enumerate(rows):
+        template_id = str(row[2]) if len(row) > 2 else ""
+        if not _is_concrete_boss(static_database_path, template_id):
+            continue
+        transform = row[1] if len(row) > 1 else None
+        if isinstance(transform, (bytes, bytearray, memoryview)):
+            if len(transform) != 64:
+                continue
+            position = struct.unpack("<16f", bytes(transform))[12:15]
+        elif isinstance(transform, (tuple, list)) and len(transform) >= 3:
+            # Event publication passes an already-decoded XYZ tuple; map
+            # population passes the original 4x4 transform blob.
+            position = transform[:3]
+        else:
+            continue
+        event_set = int(row[3]) if len(row) > 3 else -1
+        point = tuple(float(value) for value in position)
+        variant = _boss_skill_difficulty_variant(
+            static_database_path, str(row[2]),
+        )
+        clusters = by_event_set.setdefault(event_set, [])
+        cluster = next(
+            (
+                members for anchor, members in clusters
+                if sum(
+                    (point[axis] - anchor[axis]) ** 2
+                    for axis in range(3)
+                ) <= 0.15 ** 2
+            ),
+            None,
+        )
+        if cluster is None:
+            clusters.append((point, [(index, row, variant)]))
+        else:
+            cluster.append((index, row, variant))
+
+    replacements: dict[int, int] = {}
+    for clusters in by_event_set.values():
+        for _anchor, members in clusters:
+            if len(members) < 2:
+                continue
+            variants = [
+                int(variant) for _, _, variant in members
+                if variant is not None
+            ]
+            if all(variant is not None for _, _, variant in members) and len(
+                set(variants)
+            ) == len(members):
+                target = max(0, int(scaling_difficulty))
+                selected_index, _selected_row, _variant = min(
+                    members,
+                    key=lambda item: (
+                        abs(int(item[2]) - target),
+                        int(item[2]),
+                        item[0],
+                    ),
+                )
+            else:
+                hard_families = [
+                    _hard_boss_variant(str(row[2]))
+                    for _index, row, _variant in members
+                ]
+                if (
+                    len({family for family, _hard in hard_families}) == 1
+                    and len({hard for _family, hard in hard_families}) > 1
+                ):
+                    want_hard = int(scaling_difficulty) > 0
+                    matching = [
+                        members[index] for index, (_family, hard)
+                        in enumerate(hard_families) if hard == want_hard
+                    ]
+                    selected_index = min(matching, key=lambda item: item[0])[0]
+                else:
+                    signatures = [
+                        _boss_spawn_signature(static_database_path, str(row[2]))
+                        for _index, row, _variant in members
+                    ]
+                    if signatures[0] is None or any(
+                        signature != signatures[0] for signature in signatures[1:]
+                    ):
+                        continue
+                    selected_index = members[0][0]
+            for index, _row, _variant in members:
+                if index != selected_index:
+                    replacements[index] = selected_index
+
+    return [
+        row for index, row in enumerate(rows)
+        if index not in replacements
+    ]
 
 
 def _select_boss_spawn_candidates(
@@ -341,11 +609,15 @@ def _select_boss_spawn_candidates(
         # Story dungeons also place staging actors whose death status creates
         # the real boss. Preserve every row and event gate; only resolve the
         # actor template, just as in dedicated boss rooms.
-        return tuple(
+        resolved_rows = tuple(
             (*row[:2], resolve_boss_template_id(static_database_path, str(row[2]))
              or row[2], *row[3:])
             for row in rows
         )
+        return tuple(_co_located_boss_variants(
+            static_database_path, list(resolved_rows),
+            scaling_difficulty=scaling_difficulty,
+        ))
     if str(map_id).casefold() in _BOSS_SELECTOR_MAPS:
         return ()
 
@@ -494,7 +766,11 @@ def select_boss_spawn_rows(
                 )) or resolved.casefold() not in alternatives
                 or resolved.casefold() in preferred
             )
-    return _select_boss_spawn_candidates(
+    selected = _select_boss_spawn_candidates(
         static_database_path, map_id, rows,
         scaling_difficulty=scaling_difficulty,
     )
+    return tuple(_co_located_boss_variants(
+        static_database_path, list(selected),
+        scaling_difficulty=scaling_difficulty,
+    ))

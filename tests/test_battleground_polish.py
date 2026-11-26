@@ -32,6 +32,7 @@ class BattlegroundPolishTests(unittest.TestCase):
     def _initial_player(self, session, map_id="b1102_dm"):
         state = SimpleNamespace(
             character=session.gameplay_character, persisted_state=None,
+            local_actor_id=1,
             template_row_index=0, spawn_position=(0.0, 0.0, 0.0),
             travel_map_unlocks=(0, 0, 0, 0), talent_category_points=(0, 0, 0, 0),
             inventory=SimpleNamespace(equipment_slots={}), player_xp_state={},

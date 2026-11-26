@@ -1,0 +1,311 @@
+"""Standalone per-map CharacterServer worker used by optional MP mode."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import signal
+import sys
+import threading
+import time
+import traceback
+from multiprocessing.connection import Client, Listener
+from pathlib import Path
+
+
+def _load_local_package() -> None:
+    """Make ``dso_server.*`` imports work when launched from this checkout."""
+
+    if "dso_server" in sys.modules:
+        return
+    root = Path(__file__).resolve().parent
+    spec = importlib.util.spec_from_file_location(
+        "dso_server",
+        root / "__init__.py",
+        submodule_search_locations=[str(root)],
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not load local server package from {root}")
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = package
+    spec.loader.exec_module(package)
+
+
+def _parse_args():
+    parser = argparse.ArgumentParser(description="DSO gameplay map worker")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--map-id", required=True)
+    parser.add_argument("--control-port", type=int, required=True)
+    parser.add_argument("--control-authkey", required=True)
+    parser.add_argument("--parent-control-port", type=int, required=True)
+    parser.add_argument("--parent-control-authkey", required=True)
+    parser.add_argument("--player-db", required=True)
+    parser.add_argument("--social-db", required=True)
+    parser.add_argument("--static-db", required=True)
+    parser.add_argument("--account-registry")
+    parser.add_argument("--public-host", default="127.0.0.1")
+    parser.add_argument("--require-login", choices=("0", "1"), default="0")
+    parser.add_argument("--server-clock-origin-ns", type=int, required=True)
+    return parser.parse_args()
+
+
+class WorkerLoginRouter:
+    """Bridge a worker's map handoffs into the parent login service."""
+
+    port = 2190
+
+    def __init__(self, control_port: int, authkey: bytes) -> None:
+        self.control_address = ("127.0.0.1", int(control_port))
+        self.authkey = bytes(authkey)
+
+    def arm_gameplay_handoff(
+        self, client_ip, map_name, character=None, template_row_index=None,
+        mount_ride=None, spawn_position=None,
+    ):
+        deadline = time.monotonic() + 5.0
+        last_error = None
+        while time.monotonic() < deadline:
+            connection = None
+            try:
+                connection = Client(
+                    self.control_address,
+                    family="AF_INET",
+                    authkey=self.authkey,
+                )
+                connection.send({
+                    "op": "arm_login_handoff",
+                    "client_ip": str(client_ip),
+                    "map_name": str(map_name),
+                    "character": character,
+                    "template_row_index": template_row_index,
+                    "mount_ride": mount_ride,
+                    "spawn_position": spawn_position,
+                })
+                response = connection.recv()
+                if isinstance(response, dict) and response.get("ok"):
+                    return response
+                raise RuntimeError(
+                    str(response.get("error", "login handoff rejected"))
+                    if isinstance(response, dict) else "invalid login response"
+                )
+            except (OSError, EOFError, ConnectionError) as exc:
+                last_error = exc
+                time.sleep(0.05)
+            finally:
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except OSError:
+                        pass
+        raise RuntimeError(
+            f"could not arm map handoff on login service: {last_error}"
+        )
+
+    arm_gameplay = arm_gameplay_handoff
+
+
+def main() -> int:
+    args = _parse_args()
+    os.environ["DSO_SERVER_CLOCK_ORIGIN_NS"] = str(
+        args.server_clock_origin_ns
+    )
+    _load_local_package()
+
+    from dso_server.paths import DEFAULT_QUESTS_PATH
+    from dso_server.runtime.context import (
+        CHEST_CONTENTS_MAP_PATH,
+        EVENT_SCHEDULE_PATH,
+        AccountStateStore,
+        SocialStateStore,
+    )
+    from dso_server.runtime.resident_content import install as install_resident_content
+    from dso_server.runtime.timer_resolution import raise_timer_resolution
+
+    # This process advances the same 25 Hz game clock as the main server; the
+    # Windows wait period therefore has to be raised in each child process.
+    raise_timer_resolution()
+    install_resident_content(
+        args.static_db,
+        extra_files=(
+            DEFAULT_QUESTS_PATH, EVENT_SCHEDULE_PATH, CHEST_CONTENTS_MAP_PATH,
+        ),
+    )
+
+    from dso_server.persistence.account_registry import AccountRegistry
+    from dso_server.services.character_server import CharacterServer
+    from dso_server.app import PeriodicAccountSaver
+    from dso_server.runtime.context import ACCOUNT_STATE_SAVE_INTERVAL_SECONDS
+
+    pid = os.getpid()
+    print(
+        f"[MapWorker PID {pid}] starting {args.map_id} on "
+        f"{args.host}:{args.port}"
+    )
+    account_store = AccountStateStore(
+        args.player_db, static_database_path=args.static_db,
+    )
+    social_store = SocialStateStore(args.social_db)
+    registry = (
+        AccountRegistry(args.account_registry)
+        if args.account_registry else None
+    )
+    account_store.account_registry = registry
+    server = CharacterServer(
+        host=args.host,
+        port=args.port,
+        account_store=account_store,
+        social_store=social_store,
+        static_database=args.static_db,
+    )
+    server.gameplay_router = WorkerLoginRouter(
+        args.parent_control_port,
+        bytes.fromhex(args.parent_control_authkey),
+    )
+    server.advertised_host = args.public_host
+    server.account_registry = registry
+    server.require_account_identity = (
+        args.require_login == "1" and registry is not None
+    )
+    if server.require_account_identity:
+        server.connection_filter = registry.authorized_ip
+    client_addresses: dict[int, tuple[str, int]] = {}
+    client_addresses_lock = threading.Lock()
+
+    def resolve_client_address(transport_addr):
+        with client_addresses_lock:
+            return client_addresses.get(
+                int(transport_addr[1]), transport_addr
+            )
+
+    server.client_address_resolver = resolve_client_address
+
+    stop_event = threading.Event()
+    control_listener = None
+
+    def stop_from_signal(_signum, _frame):
+        stop_event.set()
+
+    def control_loop():
+        nonlocal control_listener
+        try:
+            control_listener = Listener(
+                ("127.0.0.1", args.control_port),
+                family="AF_INET",
+                authkey=bytes.fromhex(args.control_authkey),
+            )
+            # Listener.accept is blocking by default; a bounded wait lets the
+            # loop release the socket promptly during normal worker shutdown.
+            control_listener._listener._socket.settimeout(0.5)
+        except Exception:
+            traceback.print_exc()
+            stop_event.set()
+            return
+        while not stop_event.is_set():
+            connection = None
+            try:
+                connection = control_listener.accept()
+                request = connection.recv()
+                operation = request.get("op") if isinstance(request, dict) else None
+                if operation == "ready":
+                    response = {"ok": True}
+                elif operation == "arm":
+                    server.arm_gameplay(
+                        str(request["client_ip"]),
+                        str(request["map_name"]),
+                        request.get("character"),
+                        request.get("template_row_index"),
+                        request.get("mount_ride"),
+                        request.get("spawn_position"),
+                    )
+                    response = {"ok": True}
+                elif operation == "register_tunnel":
+                    with client_addresses_lock:
+                        client_addresses[int(request["tunnel_port"])] = (
+                            str(request["client_ip"]),
+                            int(request["client_port"]),
+                        )
+                    response = {"ok": True}
+                elif operation == "unregister_tunnel":
+                    with client_addresses_lock:
+                        client_addresses.pop(int(request["tunnel_port"]), None)
+                    response = {"ok": True}
+                elif operation == "shutdown":
+                    response = {"ok": True}
+                    stop_event.set()
+                else:
+                    response = {"ok": False, "error": "unknown operation"}
+                connection.send(response)
+            except (TimeoutError, OSError):
+                continue
+            except Exception as exc:
+                response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                if connection is not None:
+                    try:
+                        connection.send(response)
+                    except Exception:
+                        pass
+            finally:
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except OSError:
+                        pass
+
+    signal.signal(signal.SIGINT, stop_from_signal)
+    signal.signal(signal.SIGTERM, stop_from_signal)
+    control_thread = threading.Thread(
+        target=control_loop,
+        name=f"map-worker-control-{args.port}",
+        daemon=True,
+    )
+    saver = PeriodicAccountSaver(
+        account_store, (server,), ACCOUNT_STATE_SAVE_INTERVAL_SECONDS,
+    )
+    try:
+        server.start()
+        saver.start()
+        control_thread.start()
+        print(
+            f"[MapWorker PID {pid}] ready for {args.map_id}; "
+            f"game tick 25 Hz"
+        )
+        while not stop_event.wait(0.5):
+            if not control_thread.is_alive():
+                break
+    except Exception as exc:
+        print(f"[MapWorker PID {pid}] failed: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return 1
+    finally:
+        stop_event.set()
+        saver.stop()
+        try:
+            server.stop()
+        except Exception:
+            traceback.print_exc()
+        try:
+            social_store.close()
+        except Exception:
+            traceback.print_exc()
+        if control_listener is not None:
+            try:
+                control_listener.close()
+            except OSError:
+                pass
+        try:
+            account_store.close()
+        except Exception:
+            traceback.print_exc()
+        if registry is not None:
+            try:
+                registry.close()
+            except Exception:
+                traceback.print_exc()
+        print(f"[MapWorker PID {pid}] stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

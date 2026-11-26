@@ -23,6 +23,7 @@ from dso_server.gameplay.player_combat_stats import (
     prime_player_combat_database,
 )
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
+from dso_server.gameplay.boss_encounter_policy import is_boss_rank
 from dso_server.gameplay.pathengine_navigation import NavigationError
 from dso_server.services.monster_chase_loop import (
     _FixedRateChaseLoop,
@@ -144,7 +145,7 @@ class MonsterCombatService(
                     monster = combat.monsters[actor_id]
                     if (
                         monster.invulnerable
-                        or str(monster.rank_id).casefold().startswith("rank_boss")
+                        or is_boss_rank(monster.rank_id)
                         or str(monster.template_id).casefold().startswith(
                             "damage_doll"
                         )

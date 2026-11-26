@@ -55,10 +55,35 @@ LEGACY_HUB_MAPS = frozenset({
     'e_time_01_main_hub',
 })
 
+# R225 MapConfig also predates AreaType. These are the outdoor OpenPVE maps
+# present in this release's map bundles. Keeping this list explicit avoids
+# treating dungeons (or PvP arenas that also use OpenPVE) as wilderness maps
+# when selecting actors that should respawn after death.
+LEGACY_OPEN_PVE_MAPS = frozenset({
+    'a0007_pastures_pve',
+    'a0302_wildforest', 'a0400_deadlands', 'a0500_canyon',
+    'a0502_burningcoast',
+    'b1101_pve', 'b1201_pve',
+    'c2101_pve', 'c2201_pve', 'c2202_pve',
+    'f4101_pve', 'f4201_pve',
+    'g0004_corrupted_jungle_01_pve', 'g0009_templecity_01_pve',
+})
+
 
 def _legacy_area_type_sql() -> str:
-    names = ', '.join("'" + name.replace("'", "''") + "'" for name in sorted(LEGACY_HUB_MAPS))
-    return f"CASE WHEN MapTemplate IN ({names}) THEN 'Hub' ELSE NULL END"
+    hubs = ', '.join(
+        "'" + name.replace("'", "''") + "'"
+        for name in sorted(LEGACY_HUB_MAPS)
+    )
+    open_pve = ', '.join(
+        "'" + name.replace("'", "''") + "'"
+        for name in sorted(LEGACY_OPEN_PVE_MAPS)
+    )
+    return (
+        f"CASE WHEN MapTemplate IN ({hubs}) THEN 'Hub' "
+        f"WHEN MapTemplate IN ({open_pve}) THEN 'OpenPVE' "
+        "ELSE NULL END"
+    )
 
 
 def columns(connection: sqlite3.Connection, table: str) -> frozenset[str]:
@@ -162,7 +187,8 @@ def map_template_row_query(
     that the grouped query picks.
 
     Legacy ``AreaType`` is absent from the database. The projection restores
-    known urban map identities; other legacy maps retain an unknown area type.
+    known hub and outdoor OpenPVE map identities; other legacy maps retain an
+    unknown area type.
     """
 
     if table_exists(connection, MAP_TEMPLATE_TABLE):

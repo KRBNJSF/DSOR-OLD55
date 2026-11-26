@@ -62,7 +62,7 @@ def distance(a, b):
 # SkillUpdateTask's radius query (0x140a3d020) skips actors more than this far
 # above or below its centre (0x140e31624).
 CLIENT_AREA_HEIGHT_TOLERANCE = 10.0
-PLANAR_MELEE_TARGET_SKILLS = frozenset({"mightystab", "mightystab_light"})
+PLANAR_MELEE_TARGET_SKILLS = frozenset({"ranger_mightystab_default"})
 PLANAR_MELEE_TARGET_VERTICAL_REACH = CLIENT_AREA_HEIGHT_TOLERANCE
 
 
@@ -454,6 +454,10 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
     count = max(geometry.impact_count, direct[0].impact_count if direct else 1)
     direct = direct if point is not None else direct[:count]
     impacts = []
+    fireball_hits_at_center = (
+        str(getattr(geometry, "resource_id", "")).casefold()
+        == "mage_fireball_default"
+    )
     # Extra bullets leave BulletEmitDelay ticks apart along the same line.
     stagger = projectile_stagger(geometry)
     for projectile_index in range(geometry.bullet_count):
@@ -477,7 +481,13 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             travel = max(0.0, (
                 distance(origin, point) if point is not None else
                 contacts.get(target.actor_id, reach) if validate else reach
-            ) - offset - (target.collision_radius if point is None else 0.0) - max(0.0, geometry.projectile_radius))
+            ) - offset - (
+                0.0
+                if fireball_hits_at_center
+                else (
+                    target.collision_radius if point is None else 0.0
+                ) + max(0.0, geometry.projectile_radius)
+            ))
             delay = emit + projectile_index * stagger + (
                 travel / velocity if velocity > 1e-6 else
                 geometry.hit_frame / 25 * geometry.skill_timing_multiplier / speed_scale)

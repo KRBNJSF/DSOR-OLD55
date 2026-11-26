@@ -12,6 +12,7 @@ from dso_server.gameplay.pvp_match_state import MatchPhase
 from dso_server.gameplay.pvp_objectives import FortressState
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.protocol.combat_protocol import BulletSkill
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 from dso_server.protocol.gameplay_protocol import decode_message_batch
 from dso_server.protocol.pvp_match_protocol import (
     MATCH_MODE_ASSAULT_THE_FORTRESS_5V5,
@@ -197,7 +198,7 @@ class FortressMatchTests(unittest.TestCase):
         tower, _ = self.monster("pvp_defense_tower_mid_lane_t1A")
         self.combat.activate_monsters((tower,))
         wire = self.encounter.coordinate_frame.world_to_wire(self.combat.monster_positions[tower])
-        skill = BulletSkill(0, 1867, 0.0, 2000, 3000, (1.0, 0.0, 0.0, 0.0), 0)
+        skill = BulletSkill(0, db_skill_index("ranger_markshot_default"), 0.0, 2000, 3000, (1.0, 0.0, 0.0, 0.0), 0)
         defender = self.team(BLUE)[0].gameplay_remote_actor_id
         attacker = self.team(RED)[0].gameplay_remote_actor_id
         self.assertEqual(self.combat.start_bullet_skill_hits(

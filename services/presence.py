@@ -45,6 +45,47 @@ class PresenceService:
             label=f"remote-player-info-{remote.actor_id}",
         )
 
+    def _register_remote_player_for(
+        self, viewer: Session, source: Session,
+    ) -> RemotePlayer:
+        """Register or restore one remote actor in a viewer's client world."""
+
+        remote = CharacterService._remote_player_for(self, source)
+        CharacterService._forget_remote_visual_status(
+            viewer, remote.actor_id
+        )
+        CharacterService._send_remote_player_actor_to(viewer, remote)
+        with viewer.flow_lock:
+            viewer.gameplay_remote_player_actor_ids.add(
+                int(remote.actor_id)
+            )
+        status = CharacterService._remote_status_snapshot(
+            source, remote.actor_id
+        )
+        if status.entries:
+            viewer.send_reliable_ordered(
+                encode_status_effect_batch(
+                    status, actor_id=remote.actor_id,
+                ),
+                track=True,
+                label=f"remote-player-status-{remote.actor_id}",
+            )
+        viewer.send_reliable_ordered(
+            encode_pvp_flag_response(
+                PVPFlag(
+                    bool(source.gameplay_pvp_enabled),
+                    int(source.gameplay_chase_server_tick) & 0xFFFFFFFF,
+                ),
+                actor_id=remote.actor_id,
+            ),
+            track=True,
+            label=f"remote-player-pvp-{remote.actor_id}",
+        )
+        CharacterService._send_player_overhead_icons_to(
+            viewer, source, remote.actor_id
+        )
+        return remote
+
     def _remote_player_for(self, session: Session) -> RemotePlayer:
         character = session.gameplay_character
         if character is None:
@@ -156,6 +197,8 @@ class PresenceService:
             return
         with session.flow_lock:
             session.gameplay_presence_departed = False
+            session.gameplay_remote_player_actor_ids.clear()
+            session.gameplay_remote_move_relay = {}
         candidate_peers = self._active_gameplay_sessions(
             map_id=session.gameplay_map, excluding=session
         )
@@ -197,6 +240,14 @@ class PresenceService:
                 )
             )
             for peer in stale_instance_peers:
+                with peer.flow_lock:
+                    peer.gameplay_remote_player_actor_ids.discard(
+                        stale_actor_id
+                    )
+                    if peer.gameplay_remote_move_relay is not None:
+                        peer.gameplay_remote_move_relay.pop(
+                            stale_actor_id, None
+                        )
                 CharacterService._forget_remote_visual_status(
                     peer, stale_actor_id
                 )
@@ -261,6 +312,10 @@ class PresenceService:
             CharacterService._send_remote_player_actor_to(
                 peer, local_remote
             )
+            with peer.flow_lock:
+                peer.gameplay_remote_player_actor_ids.add(
+                    int(local_remote.actor_id)
+                )
             if local_status.entries:
                 peer.send_reliable_ordered(
                     encode_status_effect_batch(
@@ -281,6 +336,10 @@ class PresenceService:
             CharacterService._send_remote_player_actor_to(
                 session, peer_remote
             )
+            with session.flow_lock:
+                session.gameplay_remote_player_actor_ids.add(
+                    int(peer_remote.actor_id)
+                )
             if peer_status.entries:
                 session.send_reliable_ordered(
                     encode_status_effect_batch(
@@ -366,9 +425,38 @@ class PresenceService:
                 self, session, event[1]
             )
         if isinstance(event, tuple) and event[0] == "monsters_killed":
-            return CharacterService._on_monsters_killed(
-                self, session, event[1]
+            monsters = tuple(event[1])
+            CharacterService._on_monsters_killed(self, session, monsters)
+            encounter = getattr(
+                session, "gameplay_monster_encounter", None,
             )
+            if monsters and encounter is not None:
+                peers = CharacterService._active_gameplay_sessions(
+                    self,
+                    map_id=session.gameplay_map,
+                    excluding=session,
+                    instance_of=session,
+                )
+                for peer in CharacterService._group_peers_in_instance(
+                    self, session, peers,
+                ):
+                    CharacterService._award_monster_kill_xp(
+                        peer,
+                        monsters,
+                        database_path=encounter.static_database_path,
+                    )
+                    # Authored group tasks share kill credit and any quest
+                    # drops; non-group objectives remain character-specific.
+                    CharacterService._quest_on_monsters_killed(
+                        self, peer, monsters, group_only=True,
+                    )
+                    CharacterService._achievement_on_monsters_killed(
+                        self, peer, monsters,
+                    )
+                    CharacterService._ranking_on_monsters_killed(
+                        self, peer, monsters,
+                    )
+            return
         if isinstance(event, tuple) and event[0] == "item_collected":
             CharacterService._quest_on_item_collected(
                 self, session, event[4] if len(event) > 4 else event[1],
@@ -383,6 +471,15 @@ class PresenceService:
             CharacterService._quest_ensure_parallel_world_introduction(
                 self, session,
             )
+            # Social roster entries and NPC quest offers are snapshots sent
+            # to clients. Rebuild them after the authoritative level changes
+            # so party levels and newly unlocked quests update in this map.
+            character = session.gameplay_character
+            if character is not None:
+                CharacterService._broadcast_presence_social_status(
+                    self, int(character.character_id),
+                )
+            CharacterService._quest_refresh_npc_infos(self, session)
             return CharacterService._achievement_on_class_level(
                 self, session, event[1], event[2]
             )
@@ -412,9 +509,15 @@ class PresenceService:
                     if registry.get(runtime.instance_key) is runtime:
                         registry.pop(runtime.instance_key, None)
                 with runtime.lock:
-                    timers = tuple(runtime.pending.values())
+                    timers = (
+                        *runtime.pending.values(),
+                        *runtime.monster_despawn_timers.values(),
+                        *runtime.monster_respawn_timers.values(),
+                    )
                     runtime.pending.clear()
                     runtime.pending_start_deadlines.clear()
+                    runtime.monster_despawn_timers.clear()
+                    runtime.monster_respawn_timers.clear()
                 for timer in timers:
                     timer.cancel()
         # Scanning for a replacement peer is departure-only work; it used to
@@ -713,13 +816,20 @@ class PresenceService:
             # no player kill callback. It still changes clear-region goals,
             # even for players too far away to receive the combat visuals.
             killed = {}
+            killed_resolutions = []
             for resolution in resolutions:
                 if not resolution.killed:
                     continue
+                killed_resolutions.append((resolution, "", None))
                 monster = combat.monsters.get(resolution.target_actor_id)
                 if monster is not None:
                     template = monster.template_id
                     killed[template] = killed.get(template, 0) + 1
+            if killed_resolutions:
+                CharacterService._schedule_monster_death_despawn(
+                    self, session, combat, tuple(killed_resolutions),
+                    (session, *peers),
+                )
             if killed and session.gameplay_combat_state is combat:
                 self._quest_check_shared_cleared_regions(session, killed)
             return None
@@ -751,8 +861,69 @@ class PresenceService:
                 self, session, session.gameplay_combat_state,
                 dispatches, (session, *peers),
             )
+            # World loot is personal. Give nearby group members their own
+            # rolls for the shared kill so class, membership and item-find
+            # bonuses stay specific to the recipient.
+            loot_by_viewer = {id(session): []}
+            for _resolution, _label, loot_generation in dispatches:
+                if loot_generation is not None and loot_generation.drops:
+                    loot_by_viewer[id(session)].append(loot_generation)
+            group_peers = CharacterService._group_peers_in_instance(
+                self, session, peers,
+            )
+            for peer in group_peers:
+                character = peer.gameplay_character
+                encounter = peer.gameplay_monster_encounter
+                allocator = peer.gameplay_world_loot_allocator
+                if character is None or encounter is None or allocator is None:
+                    continue
+                class_name = CLASS_NAMES.get(
+                    int(getattr(character, "class_id", 1)), "mage"
+                )
+                peer_generations = loot_by_viewer.setdefault(id(peer), [])
+                for resolution, _label, _killer_loot in dispatches:
+                    if not resolution.killed:
+                        continue
+                    monster = session.gameplay_combat_state.monsters.get(
+                        int(resolution.target_actor_id)
+                    )
+                    if monster is None:
+                        continue
+                    try:
+                        generation = allocator(
+                            peer,
+                            encounter=encounter,
+                            monster=monster,
+                            class_name=class_name,
+                            player_level=max(
+                                1, int(getattr(character, "level", 1))
+                            ),
+                            position=resolution.position,
+                            position_projector=(
+                                lambda candidate, target_actor_id=int(
+                                    resolution.target_actor_id
+                                ): session.gameplay_combat_state.ground_loot_position(
+                                    target_actor_id,
+                                    candidate,
+                                    max_horizontal_snap=4.0,
+                                )
+                            ),
+                        )
+                    except Exception as exc:
+                        print(
+                            f"[{GAMEPLAY_SERVICE_NAME}] group loot roll "
+                            f"failed for {character.name!r} / "
+                            f"{monster.template_id!r}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                        continue
+                    if generation is not None and generation.drops:
+                        peer_generations.append(generation)
             for viewer in (session, *peers):
                 visible_dispatches = []
+                loot_generations = tuple(
+                    loot_by_viewer.get(id(viewer), ())
+                )
                 for resolution, label, loot_generation in dispatches:
                     if (
                         resolution.target_actor_id
@@ -774,23 +945,6 @@ class PresenceService:
                         visible_dispatches.append(
                             (resolution, mapped, label)
                         )
-                    if (
-                        viewer is session
-                        and
-                        loot_generation is not None
-                        and loot_generation.drops
-                    ):
-                        with viewer.flow_lock:
-                            viewer.gameplay_next_item_id = max(
-                                viewer.gameplay_next_item_id,
-                                loot_generation.next_item_id,
-                            )
-                            viewer.gameplay_world_loot.update(
-                                {
-                                    drop.item.item_id: drop
-                                    for drop in loot_generation.drops
-                                }
-                            )
                 try:
                     if visible_dispatches:
                         CharacterService._send_combat_resolutions(
@@ -826,10 +980,19 @@ class PresenceService:
                             viewer.gameplay_monsters_spawned = bool(
                                 viewer.gameplay_spawned_monster_actor_ids
                             )
-                if viewer is session and any(
-                    loot_generation is not None and loot_generation.drops
-                    for _resolution, _label, loot_generation in dispatches
-                ):
+                if loot_generations:
+                    with viewer.flow_lock:
+                        for loot_generation in loot_generations:
+                            viewer.gameplay_next_item_id = max(
+                                viewer.gameplay_next_item_id,
+                                loot_generation.next_item_id,
+                            )
+                            viewer.gameplay_world_loot.update(
+                                {
+                                    drop.item.item_id: drop
+                                    for drop in loot_generation.drops
+                                }
+                            )
                     CharacterService._reconcile_world_loot_visibility(
                         viewer,
                         label="world-loot-spawn",
@@ -1047,6 +1210,10 @@ class PresenceService:
                 CharacterService._send_remote_player_actor_to(
                     session, remote
                 )
+                with session.flow_lock:
+                    session.gameplay_remote_player_actor_ids.add(
+                        int(remote.actor_id)
+                    )
                 status = CharacterService._remote_status_snapshot(
                     peer, remote.actor_id
                 )
@@ -1078,13 +1245,26 @@ class PresenceService:
             # ActorsLeftVicinity leaves PlayerManager/ActorManager entries
             # alive. Retail map departures use DiscardPlayer so a returning
             # actor generation can register at the same low actor index.
-            packet = encode_discard_player(actor_id)
             for peer in peers:
+                with peer.flow_lock:
+                    was_registered = (
+                        int(actor_id)
+                        in peer.gameplay_remote_player_actor_ids
+                    )
+                    peer.gameplay_remote_player_actor_ids.discard(
+                        int(actor_id)
+                    )
+                    if peer.gameplay_remote_move_relay is not None:
+                        peer.gameplay_remote_move_relay.pop(
+                            int(actor_id), None
+                        )
+                if not was_registered:
+                    continue
                 CharacterService._forget_remote_visual_status(
                     peer, actor_id
                 )
                 peer.send_reliable_ordered(
-                    packet,
+                    encode_discard_player(actor_id),
                     track=True,
                     label=f"remote-player-left-{actor_id}",
                 )

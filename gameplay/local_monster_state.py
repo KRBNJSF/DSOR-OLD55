@@ -634,12 +634,31 @@ class MonsterAttackDefinition:
     end_width: float = 0.0
     angle_degrees: float = 0.0
     movement_skill: bool = False
+    # Hidden skills are enabled by a status effect's
+    # ``UnlockHiddenSkills:<resource>`` instruction.
+    hidden: bool = False
+    # Some boss summons are authored as UserStatusEffects Minion programs,
+    # without a SummonMonsterId on the skill or monster template.
+    status_summon: bool = False
 
     @property
     def support(self) -> bool:
         """A skill that strikes nobody: a buff on the caster or a summon."""
 
-        return self.self_buff or bool(self.summon_template)
+        return (
+            self.self_buff
+            or self.status_summon
+            or (
+                bool(self.summon_template)
+                and self.damage_modifier <= 0.0
+            )
+        )
+
+    @property
+    def effect_only(self) -> bool:
+        """A zero-damage hit that still applies authored victim effects."""
+
+        return self.damage_modifier <= 0.0 and bool(self.victim_status_effects)
 
 
 @dataclass(frozen=True)
@@ -811,6 +830,12 @@ class MonsterSpawnGroup:
 
 
 @dataclass(frozen=True)
+class MonsterRespawnProfile:
+    delay_seconds: float
+    event_set_row: int = -1
+
+
+@dataclass(frozen=True)
 class LocalMonsterEncounter:
     map_id: str
     static_database_path: Path
@@ -829,6 +854,9 @@ class LocalMonsterEncounter:
     spawn_batch: MonsterSpawnBatch
     runtime_definitions: tuple[MonsterRuntimeDefinition, ...] = ()
     spawn_groups: tuple[MonsterSpawnGroup, ...] = ()
+    respawn_profiles: tuple[
+        tuple[int, MonsterRespawnProfile], ...
+    ] = ()
     fixed_monster_count: int = 0
     spawn_area_monster_count: int = 0
     spawn_area_target_count: int = 0
@@ -963,6 +991,17 @@ PVP_PROGRESSION_MINION_TYPE = "MAIN_PVP_Progression"
 _PVP_PROGRESSION_RESISTANCES = (
     "Fire:0;Ice:0;Lightning:0;Poison:0;DarkMagic:0"
 )
+
+# These authored boss projectile emitters are one-hit scene actors. Their
+# templates intentionally omit elemental resistance fields, but the runtime
+# still needs a complete stat block to materialize their summons.
+_ZERO_RESISTANCE_BOSS_PROJECTILES = frozenset({
+    "boss_heredur_bullet_spawn_straight",
+    "boss_khalys_bullet_spawn_left",
+    "boss_khalys_bullet_spawn_right",
+    "boss_khalys_bullet_spawn_straight",
+    "boss_khalys_bullet_spawn_target",
+})
 
 
 @lru_cache(maxsize=512)
@@ -1155,6 +1194,25 @@ def _load_monster_template_values(
             """,
             (row[7],),
         ).fetchone()
+        if rank_row is None:
+            # A few boss-add templates store the human-readable label
+            # ``monster - scaling dungeon`` instead of the rank resource ID
+            # ``monster_scalingDungeon``. Normalize only for this lookup;
+            # keep the authored rank on the runtime actor.
+            rank_lookup = str(row[7]).strip().casefold().replace(" - ", "_")
+            rank_lookup = "".join(rank_lookup.split())
+            canonical_rank = _monster_rank_rows(
+                Path(static_database_path)
+            ).get(rank_lookup)
+            if canonical_rank:
+                rank_row = database.execute(
+                    """
+                    SELECT HealthPointsFactor, MinDamageFactor,
+                           MaxDamageFactor, ResistanceFactor
+                    FROM _Template_MonsterRanks WHERE Id=? LIMIT 1
+                    """,
+                    (canonical_rank,),
+                ).fetchone()
         if rank_row is None:
             raise ValueError(f"unknown monster rank {row[7]!r}")
     return (
@@ -1361,6 +1419,11 @@ def _load_monster(
             and is_pvp_progression_template(
                 Path(static_database_path), str(template_id))):
         # The fortress structures author a bare '0': no elemental resistance.
+        resistance_text = _PVP_PROGRESSION_RESISTANCES
+    if (
+        not str(resistance_text).strip()
+        and str(template_id).casefold() in _ZERO_RESISTANCE_BOSS_PROJECTILES
+    ):
         resistance_text = _PVP_PROGRESSION_RESISTANCES
     resistances = _parse_resistances(resistance_text)
     # ScaleMonsterForRank() unconditionally looks up these attributes. Retail
@@ -1678,6 +1741,105 @@ def _parse_cooldown_range(value: object) -> tuple[float, float]:
 
 
 @lru_cache(maxsize=256)
+def _status_effects_have_minion(
+    database: sqlite3.Connection,
+    value: str,
+) -> bool:
+    """Whether any authored user status effect summons a ``Minion``."""
+
+    for raw_entry in str(value or "").split(";"):
+        resource_id = raw_entry.split(",", 1)[0].strip()
+        if not resource_id:
+            continue
+        row = database.execute(
+            "SELECT COALESCE(StartModifiers, '') "
+            "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
+            (resource_id,),
+        ).fetchone()
+        for raw_modifier in str(row[0] if row else "").split(";"):
+            kind, separator, _arguments = raw_modifier.partition(":")
+            if separator and kind.strip().casefold() == "minion":
+                return True
+    return False
+
+
+# Some shipped monster rows still reference pre-225 skill IDs which are no
+# longer present in _Template_Skill. These are exact mechanic-family aliases
+# whose active definitions remain in the same static database. Keeping this
+# list explicit prevents the general loader from guessing based on names.
+_RUNTIME_SKILL_ALIASES = {
+    "miniboss01heredurstrike": "e_dra_03_HeredurStrike",
+    "miniboss01heredurstrikeslow": "e_dra_03_HeredurStrikeSlow",
+    "miniboss01heredurshot": "e_dra_03_HeredurShot",
+    "e_new_01_minispiderbite": "MinispiderBite",
+    "e_zah_01_boss_horseman_strike": "h0005_boss_horseman_strike_01",
+    **{
+        f"e_zah_01_boss_horseman_stomp_diff_{difficulty}":
+        "h0005_boss_horseman_stomp_01"
+        for difficulty in range(3)
+    },
+    **{
+        f"e_zah_01_boss_horseman_summon_diff_{difficulty}":
+        "h0005_boss_horseman_summon_01"
+        for difficulty in range(3)
+    },
+    **{
+        f"e_zah_01_boss_horseman_rotate_diff_{difficulty}":
+        "h0005_boss_horseman_rotate_01"
+        for difficulty in range(3)
+    },
+    # Parallel-world Arachna tier-three rows reference retired variants; the
+    # live database keeps the base spider call and the stronger meteor call.
+    "pw_arachna_base_summon_t3": "pw_arachna_base_summon",
+    "pw_arachna_base_summonmeteor_t3": "pw_arachna_base_summonmeteor_plus",
+    # The standard sewer-worm boss rows retain an older control suffix, while
+    # the current database still contains the matching cone vomit summon.
+    # Its live replacement summons the same two normal maggots (the separate
+    # Challenge skill below intentionally summons the Challenge variant).
+    "boss_worm_vomit_add_control": "Boss_Worm_Vomit",
+}
+
+_RUNTIME_SKILL_ROW_QUERY = """
+    SELECT s.rowid - 1, HitFrame, MotionUnblockFrame,
+           SkillUnblockFrame, AttackRange, HitRange,
+           SkillType, TargetingType,
+           COALESCE(s.BulletEmitDelay, 0),
+           COALESCE(b.Velocity, 0),
+           COALESCE(b.BulletRadius, 0),
+           COALESCE(s.UserStatusEffects, ''),
+           COALESCE(s.VictimStatusEffects, ''),
+           COALESCE(b.LifeTime, 0),
+           COALESCE(b.MotionType, 'Straight'),
+           b.StartOffset,
+           COALESCE(s.DamageModifier, 0),
+           COALESCE(s.HitStances, ''),
+           COALESCE(s.LoopStartFrame, 0),
+           COALESCE(s.ExecuteSequenceMapping, ''),
+           COALESCE(s.DamageType, 'Physical'),
+           COALESCE(s.CoolDown, 0),
+           COALESCE(s.InitialCoolDown, ''),
+           COALESCE(s.CoolDownCategory, ''),
+           COALESCE(s.MinDifficulty, 0),
+           COALESCE(s.MaxDifficulty, 99),
+           COALESCE(s.Summons, 0),
+           COALESCE(s.SummonMonsterId, ''),
+           COALESCE(s.SummonMonsterAmount, 0),
+           COALESCE(s.SummonMonsterLimit, 0),
+           COALESCE(s.BulletCount, 1),
+           COALESCE(s.TargetingType, 'Actor'),
+           COALESCE(s.PlayerWidth, 0),
+           COALESCE(s.EndWidth, 0),
+           COALESCE(s.Angle, 0),
+           COALESCE(s.SkillBulletId, ''),
+           COALESCE(b.StaticCollision, 0),
+           COALESCE(s.Hidden, 0)
+    FROM _Template_Skill AS s
+    LEFT JOIN _Template_SkillBullet AS b
+      ON b.Id=s.SkillBulletId
+    WHERE s.Id=? LIMIT 1
+"""
+
+
 def _load_runtime_template(
     static_database_path: Path,
     template_id: str,
@@ -1724,46 +1886,18 @@ def _load_runtime_template(
             if not skill_resource_id:
                 continue
             skill_row = database.execute(
-                """
-                SELECT s.rowid - 1, HitFrame, MotionUnblockFrame,
-                       SkillUnblockFrame, AttackRange, HitRange,
-                       SkillType, TargetingType,
-                       COALESCE(s.BulletEmitDelay, 0),
-                       COALESCE(b.Velocity, 0),
-                       COALESCE(b.BulletRadius, 0),
-                       COALESCE(s.UserStatusEffects, ''),
-                       COALESCE(s.VictimStatusEffects, ''),
-                       COALESCE(b.LifeTime, 0),
-                       COALESCE(b.MotionType, 'Straight'),
-                       b.StartOffset,
-                       COALESCE(s.DamageModifier, 0),
-                       COALESCE(s.HitStances, ''),
-                       COALESCE(s.LoopStartFrame, 0),
-                       COALESCE(s.ExecuteSequenceMapping, ''),
-                       COALESCE(s.DamageType, 'Physical'),
-                       COALESCE(s.CoolDown, 0),
-                       COALESCE(s.InitialCoolDown, ''),
-                       COALESCE(s.CoolDownCategory, ''),
-                       COALESCE(s.MinDifficulty, 0),
-                       COALESCE(s.MaxDifficulty, 99),
-                       COALESCE(s.Summons, 0),
-                       COALESCE(s.SummonMonsterId, ''),
-                       COALESCE(s.SummonMonsterAmount, 0),
-                       COALESCE(s.SummonMonsterLimit, 0),
-                       COALESCE(s.BulletCount, 1),
-                       COALESCE(s.TargetingType, 'Actor'),
-                       COALESCE(s.PlayerWidth, 0),
-                       COALESCE(s.EndWidth, 0),
-                       COALESCE(s.Angle, 0),
-                       COALESCE(s.SkillBulletId, ''),
-                       COALESCE(b.StaticCollision, 0)
-                FROM _Template_Skill AS s
-                LEFT JOIN _Template_SkillBullet AS b
-                  ON b.Id=s.SkillBulletId
-                WHERE s.Id=? LIMIT 1
-                """,
-                (skill_resource_id,),
+                _RUNTIME_SKILL_ROW_QUERY, (skill_resource_id,),
             ).fetchone()
+            if skill_row is None:
+                alias = _RUNTIME_SKILL_ALIASES.get(
+                    skill_resource_id.casefold(), "",
+                )
+                if alias:
+                    skill_row = database.execute(
+                        _RUNTIME_SKILL_ROW_QUERY, (alias,),
+                    ).fetchone()
+                    if skill_row is not None:
+                        skill_resource_id = alias
             if skill_row is None:
                 continue
             skill_type = str(skill_row[6])
@@ -1771,47 +1905,75 @@ def _load_runtime_template(
             skill_bullet_id = str(skill_row[35] or "").strip()
             has_bullet = bool(skill_bullet_id)
             mortis_charge = skill_resource_id.casefold() == "bossmortisunbound_charge"
+            charge_through = skill_type.casefold() == "chargethrough"
             self_buff = False
-            summon = (
-                int(skill_row[26] or 0) != 0
-                and float(skill_row[16]) <= 0.0
+            status_summon = _status_effects_have_minion(
+                database, str(skill_row[11] or "")
             )
+            summon = int(skill_row[26] or 0) != 0
             summon_template = summon_amount = summon_limit = None
             if summon:
                 summon_template = str(skill_row[27] or "").strip() or str(movement_row[7] or "").strip()
                 summon_amount = int(skill_row[28] or 0) or int(movement_row[8] or 0)
                 summon_limit = int(skill_row[29] or 0) or int(movement_row[9] or 0)
-                summon = bool(summon_template) and summon_amount > 0 and skill_type in ("Shifted", "Melee")
-            # Charge and Jump use movement-specific command payloads we do not
-            # model. Shifted ground-target skills are supported below, but
-            # only for radius/point targeting (and RandomPosition: points the
-            # server scatters around the caster), whose native command receives
-            # a target point for every authored bullet. This avoids routing
-            # movement skills through BulletSkillCommand with an empty point
-            # array (the source of the client Math::point assertion). A summon
-            # is cast on the caster's own place, whatever its targeting.
-            if (not mortis_charge and skill_type.casefold() in {
-                "charge", "chargethrough", "jump",
-            }) or (
+                summon = bool(summon_template) and summon_amount > 0 and skill_type in ("Shifted", "Melee", "Ranged", "RangedTarget")
+            ground_targeting = targeting_type.casefold() in {
+                "radius", "point", "location", "randomposition",
+            }
+            jump_to_point = (
+                skill_type.casefold() == "jump"
+                and ground_targeting
+                and not has_bullet
+            )
+            charge_to_point = (
+                skill_type.casefold() == "charge"
+                and ground_targeting
+                and has_bullet
+            )
+            # Radius/point Jumps consume the same explicit destination array
+            # as other ground-targeted skills. Ground-targeted Charges with a
+            # bullet use TargetPointBulletSkillCommand, which supplies the
+            # authored projectile's point array. Teleports have no destination
+            # rule in the local server data, so keep them out until one is
+            # known; guessing a point can send the boss into a wall or player.
+            if (
+                skill_type.casefold() == "teleport"
+                or (
+                    skill_type.casefold() in {"charge", "jump"}
+                    and not (jump_to_point or charge_to_point)
+                )
+            ) or (
+                charge_through and not (has_bullet and ground_targeting)
+            ) or (
                 skill_type.casefold() == "shifted"
                 and has_bullet
                 and not summon
-                and targeting_type.casefold() not in {
-                    "radius", "point", "location", "randomposition",
-                }
+                and not status_summon
+                and not ground_targeting
             ):
                 continue
             if mortis_charge:
                 # ChargeThrough consumes a destination-point array. Its body
                 # projectile must never use the point-free BulletSkill payload.
                 command_id = TARGET_POINT_BULLET_SKILL_COMMAND
+            elif charge_through:
+                command_id = TARGET_POINT_BULLET_SKILL_COMMAND
+            elif jump_to_point:
+                command_id = SHIFTED_SKILL_COMMAND
+            elif charge_to_point:
+                command_id = TARGET_POINT_BULLET_SKILL_COMMAND
             elif skill_type == "Shifted" and (
                 has_bullet or skill_resource_id.casefold() == "bossmortisunbound_gravedigger"
-            ) and targeting_type.casefold() in {
-                "radius", "point", "location", "randomposition",
-            }:
+            ) and ground_targeting:
                 command_id = SHIFTED_SKILL_COMMAND
             elif summon and skill_type == "Shifted":
+                command_id = SHIFTED_SKILL_COMMAND
+            elif status_summon and skill_type == "Shifted" and ground_targeting:
+                command_id = SHIFTED_SKILL_COMMAND
+            elif skill_type == "Shifted" and ground_targeting:
+                # Boss frost explosions and stomps can be ground-targeted
+                # Shifted skills without a bullet. Their native payload still
+                # requires a point list, supplied by the combat scheduler.
                 command_id = SHIFTED_SKILL_COMMAND
             elif summon and skill_type == "Melee":
                 command_id = SKILL_COMMAND
@@ -1842,6 +2004,17 @@ def _load_runtime_template(
                 else:
                     command_id = BULLET_SKILL_COMMAND
             elif skill_type == "Melee" and float(skill_row[16]) > 0.0:
+                command_id = SKILL_COMMAND
+            elif (
+                skill_type == "Melee"
+                and float(skill_row[16]) <= 0.0
+                and str(skill_row[12] or "").strip()
+            ):
+                # Some authored boss actions deal no direct damage but apply
+                # victim effects (Grimmag's mind-control cast, Medusa's
+                # runestone). Keep these effect-only attacks separate from
+                # their UserStatusEffects, which may also self-destruct the
+                # caster after the hit.
                 command_id = SKILL_COMMAND
             elif (
                 skill_type == "Melee"
@@ -1924,7 +2097,14 @@ def _load_runtime_template(
                         player_width=max(0.0, float(skill_row[32] or 0.0)),
                         end_width=max(0.0, float(skill_row[33] or 0.0)),
                         angle_degrees=max(0.0, float(skill_row[34] or 0.0)),
-                        movement_skill=mortis_charge,
+                        movement_skill=(
+                            mortis_charge
+                            or charge_through
+                            or jump_to_point
+                            or charge_to_point
+                        ),
+                        hidden=bool(skill_row[37] or 0),
+                        status_summon=status_summon,
                     ),
                 )
             )
@@ -1942,17 +2122,20 @@ def _load_runtime_template(
     # Resource ids are stable while a few generated rows repeat the same skill
     # in comma/semicolon forms.  Rotate authored skills, not duplicate tokens.
     attacks = tuple({value.resource_id: value for value in attacks}.values())
-    # A monster's own buffs ride with its attacks: the primary attack (its
-    # approach range and interval) is a blow, and a monster with buffs only
-    # fights as before, not at all.
+    # A monster's own buffs ride with its attacks. Keep non-combatant actors
+    # that only carry a buff out of the autonomous combat list, while allowing
+    # an authored summon-only actor to execute its child-spawn action.
     attacks = (
         tuple(value for value in attacks if not value.support)
         + tuple(value for value in attacks if value.support)
     )
     pvp_progression = str(movement_row[12]) == PVP_PROGRESSION_MINION_TYPE
-    if attacks[0].support and not pvp_progression:
-        # A fortress rammer/bomb spawner's only skill is its summon; it is
-        # still its autonomous action (PvPSpawnerRammerSummon/BombsSummon).
+    if (
+        attacks[0].support
+        and not pvp_progression
+        and not attacks[0].summon_template
+        and not attacks[0].status_summon
+    ):
         return None
     attack = attacks[0]
     static_strategies = {
@@ -2315,6 +2498,7 @@ class _MonsterSpawnArea:
     # Areas built without them (tests, older callers) spawn no champions.
     min_champion_spawn: int = 0
     max_champion_spawn: int = 0
+    respawn_time: float = 0.0
 
     @property
     def width(self) -> float:
@@ -2497,7 +2681,8 @@ def _load_spawn_areas(
                    COALESCE(EventSetRow, -1), Transform,
                    COALESCE(SpawnListId, ''), SpawnPerMeter, Priority,
                    COALESCE(MinChampionSpawn, 0),
-                   COALESCE(MaxChampionSpawn, 0)
+                   COALESCE(MaxChampionSpawn, 0),
+                   COALESCE(RespawnTime, 0)
             FROM _Instance_SpawnArea
             WHERE COALESCE(SpawnPerMeter, 0)>0
               AND COALESCE(Priority, 0)<999
@@ -2518,6 +2703,7 @@ def _load_spawn_areas(
         priority,
         min_champion_spawn,
         max_champion_spawn,
+        respawn_time,
     ) in rows:
         event_set_row = int(event_set_row)
         if (
@@ -2540,6 +2726,7 @@ def _load_spawn_areas(
             int(priority),
             max(0, int(min_champion_spawn or 0)),
             max(0, int(max_champion_spawn or 0)),
+            float(respawn_time or 0.0),
         )
         if area.horizontal_area > 1e-4:
             result.append(area)
@@ -3185,7 +3372,7 @@ def _load_dynamic_monster_encounter(
             """
             SELECT rowid, Transform, COALESCE(NpcId, ''),
                    COALESCE(EventSetRow, -1), COALESCE(_ID, ''),
-                   COALESCE(Rank, '')
+                   COALESCE(Rank, ''), COALESCE(RespawnTime, 0)
             FROM _Instance_SpawnPoint
             WHERE COALESCE(AlliedToPlayer, 0)=0
               AND (
@@ -3200,8 +3387,10 @@ def _load_dynamic_monster_encounter(
             """
         ).fetchall())
         all_fixed_rows = []
+        fixed_respawn_delays = {}
         for (
             row_id, transform, npc_id, event_set, object_id, authored_rank,
+            respawn_time,
         ) in authored_fixed_rows:
             template_id = str(npc_id or "").strip()
             if not template_id:
@@ -3234,6 +3423,11 @@ def _load_dynamic_monster_encounter(
                     row_id, transform, template_id, event_set,
                     str(authored_rank or ""),
                 ))
+                if (
+                    encounter_policy.is_wilderness
+                    and float(respawn_time or 0.0) > 0.0
+                ):
+                    fixed_respawn_delays[int(row_id)] = float(respawn_time)
         all_fixed_rows = tuple(all_fixed_rows)
         # Tier-only rows: the bloody sludges exist in every dungeon's table
         # without an EventSet but belong to Bloodshed (tier 8) alone.
@@ -3342,7 +3536,17 @@ def _load_dynamic_monster_encounter(
             # provide the ordinary population. Never bypass those gates.
             and str(map_id).casefold() != 'pw001_grimmagstone_01_dun'
         ):
-            fixed_rows = all_fixed_rows
+            # This legacy fallback is only for ordinary fixed actors. Bosses
+            # behind an EventSet must wait for the map event that owns their
+            # phase; pulling every gated row into an entry encounter can place
+            # multiple Sargon/Grimmag variants on the same authored point.
+            fixed_rows = tuple(
+                row for row in all_fixed_rows
+                if int(row[3]) == -1
+                or not is_boss_spawn_template(
+                    static_database_path, str(row[2]),
+                )
+            )
         fixed_rows = select_boss_spawn_rows(
             static_database_path,
             map_id,
@@ -3386,6 +3590,8 @@ def _load_dynamic_monster_encounter(
 
     monsters: list[NewMonster] = []
     runtime_definitions: list[MonsterRuntimeDefinition] = []
+    respawn_profiles_by_actor: dict[int, MonsterRespawnProfile] = {}
+    wilderness_map = encounter_policy.is_wilderness
     occupied_positions: dict[
         tuple[int, int], list[tuple[float, float, float]]
     ] = {}
@@ -3445,6 +3651,8 @@ def _load_dynamic_monster_encounter(
         authored_yaw: float = 0.0,
         hazard: bool = False,
         rank_override: str = "",
+        respawn_delay_seconds: float = 0.0,
+        respawn_event_set_row: int = -1,
     ) -> bool:
         keep_story_boss_at_authored_position = (
             str(map_id).casefold() == TUTORIAL_GRIMMAG_MAP_ID
@@ -3584,6 +3792,10 @@ def _load_dynamic_monster_encounter(
         used_actor_ids.add(int(actor_id))
         monsters.append(monster)
         runtime_definitions.append(runtime)
+        if wilderness_map and float(respawn_delay_seconds) > 0.0:
+            respawn_profiles_by_actor[int(actor_id)] = MonsterRespawnProfile(
+                float(respawn_delay_seconds), int(respawn_event_set_row),
+            )
         return True
 
     if explicit_definition is not None:
@@ -3612,7 +3824,7 @@ def _load_dynamic_monster_encounter(
         for rows in row_sets:
             before = len(monsters)
             for (
-                _row_id, raw_transform, raw_template_id, _event_set,
+                row_id, raw_transform, raw_template_id, event_set,
                 authored_rank,
             ) in rows:
                 try:
@@ -3679,6 +3891,10 @@ def _load_dynamic_monster_encounter(
                     max_navigation_snap_distance=(
                         32.0 if is_bloodshed_sludge else 2.0
                     ),
+                    respawn_delay_seconds=fixed_respawn_delays.get(
+                        int(row_id), 0.0,
+                    ),
+                    respawn_event_set_row=int(event_set),
                 )
                 if (
                     is_bloodshed_sludge
@@ -3935,6 +4151,8 @@ def _load_dynamic_monster_encounter(
                     resolve_projected_overlap=True,
                     max_navigation_snap_distance=0.10,
                     authored_yaw=math.atan2(area.matrix[8], area.matrix[0]),
+                    respawn_delay_seconds=area.respawn_time,
+                    respawn_event_set_row=area.event_set_row,
                 ):
                     spawn_area_monster_count += 1
                     break
@@ -3990,6 +4208,8 @@ def _load_dynamic_monster_encounter(
                     allocate_actor_id(),
                     candidates[index],
                     resolve_projected_overlap=True,
+                    respawn_delay_seconds=area.respawn_time,
+                    respawn_event_set_row=area.event_set_row,
                 ):
                     spawn_area_monster_count += 1
 
@@ -4131,6 +4351,7 @@ def _load_dynamic_monster_encounter(
         spawn_batch=MonsterSpawnBatch(all_commands),
         runtime_definitions=tuple(runtime_definitions),
         spawn_groups=spawn_groups,
+        respawn_profiles=tuple(sorted(respawn_profiles_by_actor.items())),
         fixed_monster_count=fixed_monster_count,
         spawn_area_monster_count=spawn_area_monster_count,
         spawn_area_target_count=spawn_area_target_count,

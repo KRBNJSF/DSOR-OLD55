@@ -294,6 +294,7 @@ class PlayerCombatService(PlayerCastTimingService):
         source_actor_id = None
         pending_hits = ()
         player_damage_range = (0.0, 0.0)
+        player_pvp_damage_range = (0.0, 0.0)
         player_critical_hit_chance = 0.0
         player_critical_damage_multiplier = 2.0
         player_attack_speed = 0.0
@@ -380,6 +381,7 @@ class PlayerCombatService(PlayerCastTimingService):
                     player_stats.minimum_damage,
                     player_stats.maximum_damage,
                 )
+                player_pvp_damage_range = player_stats.pvp_damage_range
                 player_attack_speed = float(player_stats.attack_speed)
                 player_critical_hit_chance = (
                     player_stats.critical_hit_chance
@@ -592,7 +594,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 target_snapshot=pvp_snapshot,
                 source_position=position,
                 source_actor_id=source_actor_id,
-                player_damage_range=player_damage_range,
+                player_damage_range=player_pvp_damage_range,
                 player_critical_hit_chance=player_critical_hit_chance,
                 player_critical_damage_multiplier=(
                     player_critical_damage_multiplier
@@ -785,6 +787,7 @@ class PlayerCombatService(PlayerCastTimingService):
         rejection = None
         modifier_effect_ids = ()
         player_damage_range = (0.0, 0.0)
+        player_pvp_damage_range = (0.0, 0.0)
         player_critical_hit_chance = 0.0
         player_critical_damage_multiplier = 2.0
         player_attack_speed = 0.0
@@ -869,6 +872,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 player_stats.minimum_damage,
                 player_stats.maximum_damage,
             )
+            player_pvp_damage_range = player_stats.pvp_damage_range
             player_attack_speed = float(player_stats.attack_speed)
             player_critical_hit_chance = (
                 player_stats.critical_hit_chance
@@ -1114,7 +1118,10 @@ class PlayerCombatService(PlayerCastTimingService):
                         player_damage_range,
                         tuple(modifier_effect_ids),
                     ),
-                    kwargs={"round_token": CharacterService._pvp_round_token(s)},
+                    kwargs={
+                        "round_token": CharacterService._pvp_round_token(s),
+                        "pvp_damage_range": player_pvp_damage_range,
+                    },
                 )
                 summon_timer.daemon = True
 
@@ -1172,7 +1179,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 target_snapshot=pvp_snapshot,
                 source_position=position,
                 source_actor_id=source_actor_id,
-                player_damage_range=player_damage_range,
+                player_damage_range=player_pvp_damage_range,
                 player_critical_hit_chance=player_critical_hit_chance,
                 player_critical_damage_multiplier=(
                     player_critical_damage_multiplier

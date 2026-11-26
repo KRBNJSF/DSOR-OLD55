@@ -89,6 +89,48 @@ DEFAULT_BOSS_DROPS_CONFIG = {
     "default_chance_percent": 15.0,
 }
 
+RANK_GUARANTEE_KINDS = (
+    "monster", "guardian", "leader", "champion", "boss", "worldboss",
+)
+
+
+def _parse_rank_guaranteed_drops(raw: object) -> dict[str, list[dict[str, object]]]:
+    """Validate fixed item stacks added to every kill of a given monster rank."""
+
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("rank_guaranteed_drops must be an object")
+    unknown = set(raw) - set(RANK_GUARANTEE_KINDS)
+    if unknown:
+        raise ValueError(
+            "unknown monster ranks: " + ", ".join(sorted(map(str, unknown)))
+        )
+    result: dict[str, list[dict[str, object]]] = {}
+    for rank in RANK_GUARANTEE_KINDS:
+        entries = raw.get(rank, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"guaranteed {rank} loot must be a list")
+        if len(entries) > 100:
+            raise ValueError(f"guaranteed {rank} loot supports at most 100 items")
+        clean = []
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(f"guaranteed {rank} loot entries must be objects")
+            template_id = str(entry.get("template_id", "")).strip()
+            amount = entry.get("amount", 1)
+            if not template_id or len(template_id) > 200:
+                raise ValueError("guaranteed loot items need a valid template ID")
+            if type(amount) is not int or not 1 <= amount <= 1_000_000:
+                raise ValueError("guaranteed loot amount must be a whole number from 1 to 1000000")
+            if template_id in seen:
+                raise ValueError(f"duplicate guaranteed item {template_id!r} for {rank}")
+            seen.add(template_id)
+            clean.append({"template_id": template_id, "amount": amount})
+        result[rank] = clean
+    return result
+
 
 def _parse_boss_drops(raw_boss: object) -> dict:
     clean = dict(DEFAULT_BOSS_DROPS_CONFIG)
@@ -113,6 +155,7 @@ def _default_config() -> dict:
             for tier in range(7)
         },
         "boss_drops": dict(DEFAULT_BOSS_DROPS_CONFIG),
+        "rank_guaranteed_drops": _parse_rank_guaranteed_drops(None),
         "region_drops": {},
         "elite_population": {"base": 10, "per_difficulty": 2, "leaders_per_two_difficulties": 1, "leaders_base": 1},
         "gem_drops": dict(DEFAULT_GEM_DROPS),
@@ -150,6 +193,9 @@ def read_monster_loot_config(path: str | Path = DEFAULT_MONSTER_LOOT_CONFIG_PATH
         raise ValueError("region_drops must be an object")
     defaults["region_drops"] = regions
     defaults["boss_drops"] = _parse_boss_drops(raw.get("boss_drops"))
+    defaults["rank_guaranteed_drops"] = _parse_rank_guaranteed_drops(
+        raw.get("rank_guaranteed_drops")
+    )
     population = raw.get("elite_population", {})
     if isinstance(population, dict):
         for name in defaults["elite_population"]:
@@ -228,6 +274,9 @@ def read_monster_loot_config_from_value(raw: dict) -> dict:
         clean_regions[region] = clean
     defaults["region_drops"] = clean_regions
     defaults["boss_drops"] = _parse_boss_drops(raw.get("boss_drops"))
+    defaults["rank_guaranteed_drops"] = _parse_rank_guaranteed_drops(
+        raw.get("rank_guaranteed_drops")
+    )
     population = raw.get("elite_population", {})
     if not isinstance(population, dict):
         raise ValueError("elite_population must be an object")

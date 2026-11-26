@@ -7,6 +7,7 @@ from dso_server.runtime.gameplay_scheduler import GameplayDeadlineScheduler
 
 from dso_server.services.character_server import CharacterServer
 from dso_server.runtime.transport import Session
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 
 class MonsterClockTests(unittest.TestCase):
@@ -121,7 +122,7 @@ class ProjectileVisualTimingTests(unittest.TestCase):
         encounter = load_local_player_only_encounter(DEFAULT_STATIC_DB_PATH, "a0002_start_hub")
         combat = LocalCombatState(encounter, player_actor_id=1, player_health=100)
         session = Session(("127.0.0.1", 41982), object())
-        for skill_index, draw_seconds in ((1867, 0.20), (1870, 0.36)):
+        for skill_index, draw_seconds in ((db_skill_index("ranger_markshot_default"), 0.20), (db_skill_index("ranger_mightyshot_default"), 0.36)):
             for speed in (1.0, 2.0):
                 with self.subTest(skill=skill_index, speed=speed):
                     geometry = combat._load_player_skill_geometry(skill_index)
@@ -152,7 +153,7 @@ class CastPreparationTests(unittest.TestCase):
         self.combat = LocalCombatState(encounter, player_actor_id=1, player_health=1000)
         self.session.gameplay_combat_state = self.combat
         self.session.gameplay_monster_encounter = encounter
-        self.session.gameplay_skill_book_ids = frozenset((1857,))
+        self.session.gameplay_skill_book_ids = frozenset((db_skill_index("dwarf_SimpleShot_default"), db_skill_index("mage_lightningstrike_default")))
 
     def run_preparation(self, *, spatial=False, expired=False):
         from dso_server.protocol.combat_protocol import BulletSkill, SkillCast
@@ -167,8 +168,8 @@ class CastPreparationTests(unittest.TestCase):
             assert_no_state_locks_held("cast-stat-calculation")
             raise Prepared
 
-        skill = (SkillCast(0, 1857, 0.0, 200, 2) if spatial else
-                 BulletSkill(0, 1857, 0.0, 200, 2, (0.0, 0.0, 1.0, 0.0), 0))
+        skill = (SkillCast(0, db_skill_index("mage_lightningstrike_default"), 0.0, 200, 2) if spatial else
+                 BulletSkill(0, db_skill_index("dwarf_SimpleShot_default"), 0.0, 200, 2, (0.0, 0.0, 1.0, 0.0), 0))
         if expired:
             # Feature checks are stubbed: this models an effect expiring
             # between those checks and the subsequent cast snapshot.

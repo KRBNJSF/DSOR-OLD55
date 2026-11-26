@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 from dso_server.gameplay.combat_entities import CombatEntity, plan_entity_skill
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.gameplay.local_map_state import load_map_coordinate_frame
@@ -26,7 +27,7 @@ from dso_server.protocol.combat_protocol import BULLET_SKILL_COMMAND
 
 MAPS = Path(DEFAULT_STATIC_DB_PATH).parent.parent / "maps"
 KINGSCITY = "a0200_kingscity"
-ICEBALL = 1857  # mage_icemissile_bullet_new: StaticCollision 1, Straight
+ICEBALL = db_skill_index("mage_iceball_default")  # StaticCollision 1, Straight
 
 
 def _nvx2(vertices, triangles, groups=None):
@@ -292,6 +293,52 @@ class CombatStaticCollisionTests(unittest.TestCase):
 
 
 class MonsterBulletStaticCollisionTests(unittest.TestCase):
+    def test_homing_monster_bullet_stops_when_its_flight_path_hits_a_wall(self):
+        encounter = load_local_monster_encounter(
+            DEFAULT_STATIC_DB_PATH, "g0004_corrupted_jungle_01_pve"
+        )
+        state = LocalCombatState(
+            encounter, player_actor_id=1, player_health=1000,
+            initially_active=False,
+        )
+        actor_id = next(
+            actor for actor, monster in state.monsters.items()
+            if monster.attack.resource_id
+            == "EvilTribeShamanHomingShot_Andermight"
+        )
+        state.activate_monsters((actor_id,))
+        state.last_monster_attack_at[actor_id] = 0.0
+        state._monster_skill_ready_at[actor_id] = {}
+        position = state.monster_positions[actor_id]
+        target = encounter.coordinate_frame.world_to_wire(
+            (position[0] + 6.0, position[1], position[2])
+        )
+        attack, = state.maybe_start_monster_attacks(
+            target, server_tick=2000, now=100.0,
+        )
+        # Start with a clear cast-time ray; the blocker is encountered after
+        # the projectile has been released and begins homing.
+        attack = replace(
+            attack,
+            definition=replace(attack.definition, static_collision=True),
+        )
+        state.pending_monster_attacks[actor_id] = attack
+        target_world = encounter.coordinate_frame.wire_to_world(target)
+
+        with patch.object(
+            state,
+            "_bullet_static_reach",
+            return_value=lambda start, end: 0.0,
+        ):
+            impact = state._advance_homing_bullet(
+                actor_id, attack, target_world,
+                now=attack.due_at + 1.0 / 25.0,
+            )
+
+        self.assertIsNone(impact)
+        self.assertNotIn(actor_id, state.pending_monster_attacks)
+        self.assertNotIn(actor_id, state.pending_monster_projectile_attacks)
+
     def test_a_monster_bullet_into_a_wall_deals_no_damage(self):
         encounter = load_local_monster_encounter(DEFAULT_STATIC_DB_PATH, "g0004_corrupted_jungle_01_pve")
         for wall, expected in ((0.5, 0), (None, 1)):

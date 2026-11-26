@@ -900,10 +900,13 @@ EMPTY_OCP_METHODS, EMPTY_OCP_METHODS_BITS = encode_ocp_methods((), actor_id=0)
 
 START_MS = int(time.time() * 1000)
 # Every client derives its game tick from this clock (server ms / 40, synced
-# once at map entry), so it must never step with wall-clock adjustments.
-# time.monotonic() is GetTickCount64 on Windows (15.6 ms steps); the
-# performance counter is both monotonic and precise.
-_SERVER_CLOCK_ORIGIN_NS = time.perf_counter_ns()
+# once at map entry), so it must never step with wall-clock adjustments. Map
+# workers receive this origin explicitly from the main server.
+_SERVER_CLOCK_ORIGIN_ENV = "DSO_SERVER_CLOCK_ORIGIN_NS"
+try:
+    _SERVER_CLOCK_ORIGIN_NS = int(os.environ.get(_SERVER_CLOCK_ORIGIN_ENV, ""))
+except (TypeError, ValueError):
+    _SERVER_CLOCK_ORIGIN_NS = time.perf_counter_ns()
 
 def server_time():
     return (time.perf_counter_ns() - _SERVER_CLOCK_ORIGIN_NS) // 1_000_000

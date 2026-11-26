@@ -66,6 +66,7 @@ from dso_server.gameplay.local_monster_state import (
     MonsterSpawnGroup,
     load_player_summon_spawn,
 )
+from dso_server.gameplay.boss_encounter_policy import is_boss_rank
 from dso_server.gameplay.player_summon_lifecycle import (
     PlayerSummonAuraDefinition,
     SUMMON_AURA_RENEW_INTERVAL_TICKS,
@@ -98,6 +99,32 @@ def _status_effects_disabled(name: str) -> bool:
     }
 
 
+@lru_cache(maxsize=8)
+def _hidden_skill_unlock_resources(
+    static_database_path: str,
+) -> frozenset[str]:
+    """Find skill ids that have an authored UnlockHiddenSkills source."""
+
+    resources = set()
+    with closing(sqlite3.connect(
+        f"file:{Path(static_database_path).as_posix()}?mode=ro", uri=True,
+    )) as database:
+        for (program,) in database.execute(
+            "SELECT COALESCE(StartModifiers, '') FROM _Template_StatusEffect"
+        ):
+            for modifier in str(program or "").split(";"):
+                kind, separator, arguments = modifier.partition(":")
+                if not separator or kind.strip().casefold() != "unlockhiddenskills":
+                    continue
+                resources.update(
+                    token.strip().casefold()
+                    for part in arguments.split(",")
+                    for token in part.replace(";", "|").split("|")
+                    if token.strip()
+                )
+    return frozenset(resources)
+
+
 # Bisection switches, re-exported by ``dso_server.runtime.context``. Status effects
 # are the one gameplay subsystem that can disable an actor client-side without
 # the server recording anything: the client derives authored max-stack
@@ -114,6 +141,25 @@ VICTIM_STATUS_EFFECTS_DISABLED = _status_effects_disabled(
 STATUS_EFFECTS_DISABLED = _status_effects_disabled(
     "DSO_DISABLE_STATUS_EFFECTS"
 )
+
+# The R225 skill rows omit ON for these talent buffs. In retail they are
+# impact events, so treating the default UserStatusEffects trigger as
+# skillstart grants them on a cast (and can miss additional targets entirely).
+_PLAYER_SKILL_STACK_EVENT_TRIGGERS = {
+    "warrior_angrystrike_default": {
+        "warrior_angrystrike_frenzy_talent_attackspeed": "hitcritical",
+        "warrior_angrystrike_frenzy_talent_movementspeed": "hitcritical",
+    },
+    "warrior_mightybash_default": {
+        "warrior_mightybash_increased_attack_speed": "hit",
+    },
+    "ranger_mightystab_default": {
+        "ranger_increased_attack_speed": "hit",
+    },
+    "dwarf_simpleshot_default": {
+        "dwarf_simpleshot_talent_fireatwill": "hit",
+    },
+}
 
 @lru_cache(maxsize=4096)
 def parse_disabled_actor_features(encoded: str) -> frozenset[str]:
@@ -150,6 +196,10 @@ MONSTER_STOP_DISTANCE = 1.75
 BOSS_BASIC_ATTACK_ROTATION = os.getenv(
     "DSO_BOSS_BASIC_ATTACK_ROTATION", "0"
 ).strip().lower() in {"1", "true", "yes"}
+KHALYS_BASIC_ATTACK_TEMPLATES = frozenset({
+    "a0404_normal_boss_cultistleader",
+    "a0404_normal_boss_cultistleader_scale",
+})
 # A melee blow reaches a player no more than this far above or below the
 # monster's feet (metres). Range checks are flat (x/z): without it a monster on
 # a ledge struck a player standing under it ("a monster on high ground attacked
@@ -175,10 +225,10 @@ MONSTER_HOME_ARRIVAL_DISTANCE = 0.20
 MERCENARY_PVP_SAFE_MAP_IDS = frozenset({"a0200_kingscity", "b1200_hub"})
 # ``_Template_StatusEffect`` row ``MonsterReturnHome`` (15 s, group "Special").
 # The wire id is that table's zero-based row order, so it shifts whenever the
-# table is edited. 701 is the fallback only; ``_return_home_effect_id``
+# table is edited. 586 is the fallback only; ``_return_home_effect_id``
 # resolves the live value from the encounter's own database.
 MONSTER_RETURN_HOME_EFFECT_RESOURCE_ID = "MonsterReturnHome"
-MONSTER_RETURN_HOME_EFFECT_ID = 701
+MONSTER_RETURN_HOME_EFFECT_ID = 586
 MONSTER_RETURN_HOME_DURATION_TICKS = 15 * 25
 # A route can become temporarily unavailable after dynamic separation or a
 # navigation projection failure. Returning actors are intentionally immune,
@@ -291,23 +341,21 @@ PLAYER_SKILL_PROJECTILE_RADIUS_BONUS = _parse_skill_radius_bonuses(
 # Deadly Blow's visible targeted swing reaches beyond its authored 1.75 m
 # attack range. Use a 3.2 m server hit reach (comparable to the basic melee
 # knife at 3.5 m) so the server matches the visible dagger thrust animation.
+# This build stores the live player skill as ``ranger_mightystab_default``.
 PLAYER_SKILL_RANGE_OVERRIDES = {
-    "mightystab": 3.2,
-    "mightystab_light": 3.2,
+    "ranger_mightystab_default": 3.2,
 }
 # Override authored hit range (explosion / area damage radii) that were
 # authored with the skill's flight/dash distance instead of the actual damage radius:
 # - whirlwind: DB authored HitRange=10.0 (the dash distance); actual spin radius is 2.5m (Angle=2.0, Aura=2.0m)
 # - explosiveshot: DB authored HitRange=25.0 (the arrow flight distance); actual explosion radius is 3.5m
 PLAYER_SKILL_HIT_RANGE_OVERRIDES = {
-    "mightystab": 3.2,
-    "mightystab_light": 3.2,
-    "whirlwind": 2.5,
-    "explosiveshot": 3.5,
+    "ranger_mightystab_default": 3.2,
+    "ranger_whirlwind_default": 2.5,
+    "ranger_explosiveshot_default": 3.5,
 }
 PLAYER_SKILL_IMPACT_COUNT_OVERRIDES = {
-    "mightystab": 5,
-    "mightystab_light": 5,
+    "ranger_mightystab_default": 5,
 }
 # Monster simulation follows the client's 25 Hz game clock, but retail does
 # not publish a fresh transform on every one of those ticks. The 2026-09-09
@@ -370,7 +418,8 @@ _GEOMETRY_MODIFIER_KINDS = frozenset((
     "actorstatuseffect", "actorvariable", "additionalskillcost",
     "bulletcount", "bulletimpactcount", "bulletlifetime", "bulletvelocity",
     "cooldown", "resourcecost", "resourcegain", "skillbulletid",
-    "skilldamage", "skilldamagetype", "skillhitdamage", "skillhitrange",
+    "skilldamage", "skilldamagetype", "skillhitdamage", "skillhitframe",
+    "skillhitrange",
     "skillpunchthrough", "skillrange", "skillsequence", "skillstatuseffect",
     "skillstatuseffectcleanse", "skilltiming", "talentlevelbonus",
     "targetadddamage", "traponhit",
@@ -1209,6 +1258,7 @@ class PlayerSummonActor:
     cast_id: int = 0
     patrol_index: int = 0
     moving: bool = False
+    pvp_damage_range: tuple[float, float] | None = None
 
     @property
     def spawn_ready_at(self) -> float:
@@ -1276,6 +1326,7 @@ class _PendingPlayerSummonAttack:
     player_damage_range: tuple[float, float]
     target_actor_ids: tuple[int, ...]
     target_due_times: tuple[tuple[int, float, int], ...] = ()
+    pvp_damage_range: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -1463,6 +1514,8 @@ class MonsterSummonRequest:
     # Incarnation of the caster when the skill landed. A visibility/leash
     # reset invalidates requests already handed to the publication service.
     caster_generation: int | None = None
+    # An authored ON:DIE incident deliberately spawns after its caster dies.
+    survives_caster_death: bool = False
 
 
 @dataclass(frozen=True)
@@ -1743,6 +1796,9 @@ class LocalCombatState:
             self.player_actor_id: resource_now
         }
         self.monsters = self._combatants(encounter)
+        self.monster_respawn_profiles = dict(
+            getattr(encounter, "respawn_profiles", ())
+        )
         # Actors that map-local events spawn after the encounter was built.
         # The encounter itself is immutable and shared through a cache, so
         self._runtime_spawn_groups: list[MonsterSpawnGroup] = []
@@ -1762,6 +1818,10 @@ class LocalCombatState:
                 tuple[VictimStatusEffectDefinition, float | None],
             ],
         ] = {actor_id: {} for actor_id in self.monsters}
+        self._monster_incident_effect_cache: dict[
+            str, tuple[tuple[VictimStatusEffectDefinition, frozenset[str]], ...]
+        ] = {}
+        self.monster_incident_fired_effects: dict[int, set[str]] = {}
         # Authored crowd-control diminishing returns, keyed by actor:
         # ``{group: (active_from, active_until)}``. The window opens when the
         # effect that granted it expires, which is what stops a victim being
@@ -2074,6 +2134,10 @@ class LocalCombatState:
         self._status_effect_runtime_programs = runtime_catalog.programs
         self._status_effect_groups = runtime_catalog.groups
         self._status_effect_ids = runtime_catalog.effect_ids
+        self._status_effect_names = runtime_catalog.effect_names
+        self._seed_monster_permanent_status_effects(
+            encounter.spawn_batch.commands
+        )
 
     @staticmethod
     def _combatants(
@@ -2104,7 +2168,7 @@ class LocalCombatState:
                 travel_distance=(
                     float(runtime.travel_distance)
                     if (
-                        str(monster.rank or "").casefold().startswith("rank_boss")
+                        is_boss_rank(monster.rank)
                         or (
                             encounter.map_id.casefold() == "f4203_boss"
                             and monster.template_id.casefold() == "f4203_boss_06_ram"
@@ -2360,8 +2424,11 @@ class LocalCombatState:
                 travel_distance=(
                     float(runtime.travel_distance)
                     if (
-                        self.encounter.map_id.casefold() == "f4203_boss"
-                        and monster.template_id.casefold() == "f4203_boss_06_ram"
+                        is_boss_rank(monster.rank)
+                        or (
+                            self.encounter.map_id.casefold() == "f4203_boss"
+                            and monster.template_id.casefold() == "f4203_boss_06_ram"
+                        )
                     )
                     else min(
                         float(runtime.travel_distance),
@@ -2431,6 +2498,9 @@ class LocalCombatState:
             added.append(actor_id)
         if added:
             self._runtime_spawn_groups.append(group)
+            self._seed_monster_permanent_status_effects(
+                group.spawn_batch.commands, actor_ids=added,
+            )
         return tuple(added)
 
     def retire_monsters(self, actor_ids) -> tuple[int, ...]:
@@ -2773,8 +2843,8 @@ class LocalCombatState:
         execute step 0x1407f1500 spends ``ResourceCost*pool`` and gains
         ``ResourceGain*pool``.
         FAILURE: pricing against a maximum raised by pets and wisdom (194 on
-        a level-100 ranger) made Jump cost 58 instead of the client's 30, so
-        casts the client drew were refused and never hit.
+        a level-100 ranger) makes the current 0.33-cost Trap cost 64 instead
+        of the client's 33, so casts the client drew are refused and never hit.
         ``None`` (minimal harnesses) prices against the maximum.
         """
 
@@ -3288,6 +3358,22 @@ class LocalCombatState:
                 if row is not None
                 else ()
             )
+            # Several R225 skill rows omit ON for stack-on-impact talent
+            # effects, which makes the generic default apply them at cast
+            # start. Restore their authored hit/critical-hit event instead.
+            event_effects = _PLAYER_SKILL_STACK_EVENT_TRIGGERS.get(
+                str(row[0] if row is not None else "").casefold(), {}
+            )
+            if event_effects:
+                user_status_effects = tuple(
+                    replace(
+                        effect,
+                        trigger=event_effects[effect.resource_id.casefold()],
+                    )
+                    if effect.resource_id.casefold() in event_effects
+                    else effect
+                    for effect in user_status_effects
+                )
             location_status_effects = (
                 self._load_location_aura_effects(db, row[26])
                 if row is not None
@@ -4578,6 +4664,21 @@ class LocalCombatState:
                         monster, previous, damage
                     )
                     self.monster_health[actor_id] = current
+                    events = ["damaged"]
+                    threshold = max(1, round(monster.maximum_health / 3.0))
+                    if previous > threshold and current <= threshold:
+                        events.append("lowhealth")
+                    if killed:
+                        events.append("die")
+                    incident_effects = self._apply_monster_incident_events(
+                        actor_id, events,
+                        previous_health=previous, current_health=current,
+                        damage=damage, now=current_time,
+                        cast_id=(int(server_tick) + actor_id * 257),
+                        source_actor_id=int(visual.owner_actor_id),
+                        player_damage_range=visual.player_damage_range,
+                        skill_index=int(visual.source_skill_index),
+                    )
                     resolutions.append(
                         DamageResolution(
                             target_actor_id=actor_id,
@@ -4590,7 +4691,7 @@ class LocalCombatState:
                             server_tick=int(server_tick) & 0xFFFFFFFF,
                             hit_tags=hit_tags,
                             skill_index=int(visual.source_skill_index),
-                            victim_status_effects=definitions,
+                            victim_status_effects=tuple(definitions) + incident_effects,
                             source_actor_id=int(visual.owner_actor_id),
                         )
                     )
@@ -5003,37 +5104,63 @@ class LocalCombatState:
     ) -> None:
         """Summon the adds a monster cast's user effects name (Minion:).
 
-        CONTRACT: one monster per Minion instruction at its authored (x, z)
-        around the caster, turned by its aim as OX/OZ are, after the effect's
-        DE. The summon service owns each finite template's authored LifeTime
-        (Khalys's bullet portals, 3.9 s; her illusions, 24 s).
+        CONTRACT: each Minion instruction requests its authored count at its
+        (x, z) around the caster, turned by its aim as OX/OZ are, after the
+        effect's DE. The summon service owns each finite template's authored
+        LifeTime (Khalys's bullet portals, 3.9 s; her illusions, 24 s).
         EVIDENCE (data): boss_khalys_base_andermight_flood_activate_summon
         (difficulty 5-10) boss_khalys_andermight_creature,DE:6.0: Minion:
         pw015_boss_add_anderworld_creature,2,(0,0,16) (0,0,-16) (16,0,0)
-        (-16,0,0).
-        UNVERIFIED: the Minion's second argument (1 or 2 here, 0 on other
-        spawners) is read as no count; one add per instruction.
+        (-16,0,0). Each of the four Khalys instructions requests two adds, so
+        this wave contains eight adds. The Minion's second argument is its
+        authored count (for example Krampus's two instructions each request
+        three adds). Several adds share one authored offset, so a small
+        deterministic ring keeps their actors from occupying the same point.
         """
 
+        self._queue_status_minion_effects(
+            actor_id, attack.user_status_effects, centre, yaw, now,
+        )
+
+    def _queue_status_minion_effects(
+        self,
+        actor_id: int,
+        effects,
+        centre,
+        yaw: float,
+        now: float,
+        *,
+        survives_caster_death: bool = False,
+    ) -> None:
         monster = self.monsters.get(int(actor_id))
         if monster is None:
             return
         cos_yaw, sin_yaw = math.cos(float(yaw)), math.sin(float(yaw))
         static_path = str(self.encounter.static_database_path)
-        for effect in attack.user_status_effects:
+        for effect in effects:
             if effect.chance <= 0.0:
                 continue
             by_template: dict[str, list[tuple[float, float, float]]] = {}
-            for template_id, _amount, (ox, oy, oz, _turn) in (
+            for template_id, amount, (ox, oy, oz, _turn) in (
                 self.player_status_minion_specs(effect)
             ):
                 if _monster_template_lifetime(static_path, template_id) < 0.0:
                     continue
-                by_template.setdefault(template_id, []).append((
+                base = (
                     float(centre[0]) + ox * cos_yaw + oz * sin_yaw,
                     float(centre[1]) + oy,
                     float(centre[2]) - ox * sin_yaw + oz * cos_yaw,
-                ))
+                )
+                count = min(16, max(1, int(amount)))
+                positions = by_template.setdefault(template_id, [])
+                for index in range(count):
+                    angle = math.tau * index / count
+                    radius = 1.25 if count > 1 else 0.0
+                    positions.append((
+                        base[0] + math.cos(angle) * radius,
+                        base[1],
+                        base[2] + math.sin(angle) * radius,
+                    ))
             for template_id, positions in by_template.items():
                 self._delayed_monster_summons.append((
                     now + effect.delay_ticks / SERVER_TICKS_PER_SECOND,
@@ -5045,7 +5172,11 @@ class LocalCombatState:
                         position=tuple(float(v) for v in centre[:3]),
                         level=int(monster.level),
                         positions=tuple(positions),
-                        caster_generation=self._monster_summon_generations.get(int(actor_id), 0),
+                        caster_generation=(
+                            None if survives_caster_death
+                            else self._monster_summon_generations.get(int(actor_id), 0)
+                        ),
+                        survives_caster_death=survives_caster_death,
                     ),
                 ))
 
@@ -5071,6 +5202,15 @@ class LocalCombatState:
         return-home bump the caster's generation.
         """
         actor_id = int(request.caster_actor_id)
+        if getattr(request, "survives_caster_death", False):
+            return (
+                actor_id in self.monsters
+                and (
+                    request.caster_generation is None
+                    or request.caster_generation
+                    == self._monster_summon_generations.get(actor_id, 0)
+                )
+            )
         return (
             self.monster_health.get(actor_id, 0) > 0
             and actor_id in self.active_monster_actor_ids
@@ -5112,9 +5252,11 @@ class LocalCombatState:
         caster = int(caster_actor_id)
         self._monster_summon_generations[caster] = self._monster_summon_generations.get(caster, 0) + 1
         self.pending_monster_summons = [r for r in self.pending_monster_summons
-                                       if r.caster_actor_id != caster]
+                                       if r.caster_actor_id != caster
+                                       or r.survives_caster_death]
         self._delayed_monster_summons = [(at, r) for at, r in self._delayed_monster_summons
-                                         if r.caster_actor_id != caster]
+                                         if r.caster_actor_id != caster
+                                         or r.survives_caster_death]
         for actor_id in tuple(self.monster_summoned_actor_ids.get(caster, ())):
             self._retire_temporary_monster_summon(actor_id)
 
@@ -5203,7 +5345,7 @@ class LocalCombatState:
         monster = self.monsters[actor_id]
         basis = (
             (monster.minimum_damage + monster.maximum_damage) / 2
-            * self._monster_skill_damage_multiplier(actor_id, now=now)
+            * self._monster_outgoing_damage_multiplier(actor_id, now=now)
         )
         if callable(incoming_damage_multiplier):
             defense = lambda damage_type: max(
@@ -5331,6 +5473,7 @@ class LocalCombatState:
         server_tick: int,
         cast_id: int = 0,
         player_damage_range: tuple[float, float],
+        pvp_damage_range: tuple[float, float] | None = None,
         modifier_sources: tuple[object, ...] = (),
         now: float | None = None,
     ) -> PlayerSummonSpawn:
@@ -5446,6 +5589,9 @@ class LocalCombatState:
                                if isinstance(c, NewMonsterServerCommand))
                 stats = {stat.kind: stat.value for stat in monster.stats}
                 player_damage_range = (stats[11], stats[12])
+                pvp_damage_range = player_damage_range
+            if pvp_damage_range is None:
+                pvp_damage_range = player_damage_range
             summon = PlayerSummonActor(
                 actor_id=actor_id,
                 owner_actor_id=owner_actor_id,
@@ -5462,6 +5608,10 @@ class LocalCombatState:
                 modifier_sources=tuple(modifier_sources),
                 initial_aura_instance_id=initial_aura_instance_id,
                 cast_id=int(cast_id),
+                pvp_damage_range=(
+                    max(0.0, float(pvp_damage_range[0])),
+                    max(0.0, float(pvp_damage_range[1])),
+                ),
             )
             self.player_summons[actor_id] = summon
             spawned_monster = next(
@@ -5509,6 +5659,7 @@ class LocalCombatState:
                 server_tick=server_tick,
                 cast_id=cast_id,
                 player_damage_range=player_damage_range,
+                pvp_damage_range=pvp_damage_range,
                 modifier_sources=modifier_sources,
                 now=current_time,
             )
@@ -5749,7 +5900,7 @@ class LocalCombatState:
                 continue
             patrol = getattr(definition, "patrol_points", ())
             if (follows and patrol and nearest is not None
-                    and self.monsters[nearest[1]].rank_id.casefold().startswith("rank_boss")
+                    and is_boss_rank(self.monsters[nearest[1]].rank_id)
                     and nearest[0] <= definition.aggro_range):
                 # Authored CompanionStrategy paths place allies inside the
                 # arena's behavior-change aura before their boss-facing cast.
@@ -6967,6 +7118,7 @@ class LocalCombatState:
             return entry[1]
         attack_range = geometry.attack_range
         hit_range = geometry.hit_range
+        hit_frame = float(geometry.hit_frame)
         bullet_count = geometry.bullet_count
         lifetime = geometry.projectile_lifetime
         velocity = geometry.projectile_velocity
@@ -7252,6 +7404,7 @@ class LocalCombatState:
                     "bulletimpactcount",
                     "skilldamage",
                     "skillhitdamage",
+                    "skillhitframe",
                     "skillrange",
                     "skillhitrange",
                     "skilltiming",
@@ -7334,6 +7487,13 @@ class LocalCombatState:
                     elif normalized_kind == "skillhitrange":
                         hit_range = self._apply_numeric_modifier(
                             hit_range,
+                            amount,
+                            operation,
+                            stack_count,
+                        )
+                    elif normalized_kind == "skillhitframe":
+                        hit_frame = self._apply_numeric_modifier(
+                            hit_frame,
                             amount,
                             operation,
                             stack_count,
@@ -7571,6 +7731,7 @@ class LocalCombatState:
             geometry,
             attack_range=max(0.0, attack_range),
             hit_range=max(0.0, hit_range),
+            hit_frame=max(0, int(round(hit_frame))),
             bullet_count=max(1, bullet_count),
             projectile_lifetime=lifetime,
             projectile_velocity=velocity,
@@ -7875,9 +8036,24 @@ class LocalCombatState:
         except ValueError:
             bonus_levels = 0
         talent_id = self._clean_modifier_token(arguments[1])
+        talent_columns = {
+            str(column[1])
+            for column in database.execute(
+                "PRAGMA table_info(_Template_SkillTalent)"
+            ).fetchall()
+        }
+        status_column = (
+            "StackStatusEffectId"
+            if "StackStatusEffectId" in talent_columns
+            else "StatusEffectId"
+            if "StatusEffectId" in talent_columns
+            else ""
+        )
+        if not status_column:
+            return ()
         row = database.execute(
-            "SELECT StackStatusEffectId FROM "
-            "_Template_SkillTalent WHERE Id=? LIMIT 1",
+            f"SELECT {status_column} FROM _Template_SkillTalent "
+            "WHERE Id=? LIMIT 1",
             (talent_id,),
         ).fetchone()
         status_id = str(row[0] or "") if row else ""
@@ -8300,6 +8476,22 @@ class LocalCombatState:
                     multiplier = max(0.0, multiplier + amount)
         return max(0.0, multiplier)
 
+    def _monster_outgoing_damage_multiplier(
+        self, actor_id: int, *, now: float | None = None,
+    ) -> float:
+        """Apply active monster stat and skill damage modifiers."""
+
+        damage_min = self._summon_status_scale(
+            actor_id, "Damage", "Min", now=now,
+        )
+        damage_max = self._summon_status_scale(
+            actor_id, "Damage", "Max", now=now,
+        )
+        return (
+            self._monster_skill_damage_multiplier(actor_id, now=now)
+            * (damage_min + damage_max) * 0.5
+        )
+
     def _mind_control_taunt_radius(self) -> float:
         cached = getattr(self, "_mind_control_taunt_radius_value", None)
         if cached is not None:
@@ -8332,6 +8524,25 @@ class LocalCombatState:
                 actor_id, definition.resource_id, now=now
             ):
                 continue
+            # Phase effects remove the prior effect on the server as their
+            # StartModifiers do on the client (notably phase 02 removes the
+            # phase 01 armor/resistance immunity).
+            for kind, arguments in self._status_modifier_program(
+                definition.effect_id
+            ):
+                if kind.casefold() != "stopstatuseffect" or not arguments:
+                    continue
+                stopped = arguments[0].split(",", 1)[0].split("|", 1)[0].strip()
+                if not stopped:
+                    continue
+                previous = active.pop(stopped, None)
+                self.monster_status_damage.pop(
+                    (int(actor_id), stopped), None
+                )
+                if previous is not None:
+                    self.monster_status_damage.pop(
+                        (int(actor_id), previous[0].resource_id), None
+                    )
             damage_program = self.monster_status_damage_program(definition)
             interval = damage_program[0] if damage_program is not None else 0.0
             duration_seconds = (
@@ -8381,6 +8592,198 @@ class LocalCombatState:
                 ),
             )
 
+    def _seed_monster_permanent_status_effects(
+        self, commands, *, actor_ids=None,
+    ) -> None:
+        """Mirror the spawn batch's permanent effects in combat state."""
+
+        allowed = None if actor_ids is None else {int(value) for value in actor_ids}
+        for command in commands:
+            if not isinstance(command, StatusEffectServerCommand):
+                continue
+            actor_id = int(command.actor_id)
+            if allowed is not None and actor_id not in allowed:
+                continue
+            if actor_id not in self.monsters:
+                continue
+            active = self.monster_status_effects.setdefault(actor_id, {})
+            for entry in command.value.entries:
+                # End tick zero is the native permanent-status sentinel.
+                if int(entry.field_0c) != 0:
+                    continue
+                effect_id = int(entry.effect_id)
+                resource_id = self._status_effect_names.get(effect_id)
+                if not resource_id:
+                    continue
+                definition = VictimStatusEffectDefinition(
+                    resource_id=str(resource_id),
+                    effect_id=effect_id,
+                    chance=1.0,
+                    duration_ticks=0,
+                    values=tuple(entry.values) or (0.0,) * 5,
+                    trigger="immediate",
+                    persistent=True,
+                )
+                active[definition.resource_id] = (definition, None)
+
+    def _monster_incident_effects(self, template_id: str):
+        key = str(template_id).casefold()
+        cached = self._monster_incident_effect_cache.get(key)
+        if cached is not None:
+            return cached
+        with closing(sqlite3.connect(
+            f"file:{self.encounter.static_database_path.as_posix()}?mode=ro",
+            uri=True,
+        )) as database:
+            row = database.execute(
+                "SELECT COALESCE(IncidentActorStatusEffects, '') "
+                "FROM _Template_Monster WHERE Id=? LIMIT 1",
+                (str(template_id),),
+            ).fetchone()
+            encoded = str(row[0] or "") if row else ""
+            definitions = {
+                value.resource_id.casefold(): value
+                for value in self._load_victim_status_effects(
+                    database, encoded, default_trigger="damaged",
+                )
+            }
+        result = []
+        for raw_entry in encoded.split(";"):
+            parts = [value.strip() for value in raw_entry.split(",") if value.strip()]
+            if not parts:
+                continue
+            definition = definitions.get(parts[0].casefold())
+            if definition is None:
+                continue
+            off_conditions = frozenset(
+                token.partition(":")[2].strip().casefold()
+                for token in parts[1:]
+                if token.partition(":")[0].strip().casefold() == "off"
+            )
+            result.append((definition, off_conditions))
+        cached = tuple(result)
+        self._monster_incident_effect_cache[key] = cached
+        return cached
+
+    def _apply_monster_incident_events(
+        self,
+        actor_id: int,
+        events,
+        *,
+        previous_health: int,
+        current_health: int,
+        damage: int,
+        now: float,
+        cast_id: int,
+        source_actor_id: int,
+        player_damage_range: tuple[float, float] = (1.0, 1.0),
+        skill_index: int = 0,
+    ) -> tuple[VictimStatusEffectDefinition, ...]:
+        """Apply authored Damaged/LowHealth/Disabled/Die incidents once."""
+
+        monster = self.monsters.get(int(actor_id))
+        if monster is None or not events:
+            return ()
+        threshold = max(1, round(monster.maximum_health / 3.0))
+        low_health = int(current_health) <= threshold
+        requested = tuple(dict.fromkeys(
+            "".join(ch for ch in str(event).casefold() if ch.isalnum())
+            for event in events
+        ))
+        aliases = {
+            "hit": "damaged",
+            "death": "die",
+            "hitlowhealth": "lowhealth",
+        }
+        fired = self.monster_incident_fired_effects.setdefault(
+            int(actor_id), set()
+        )
+        active = self.monster_status_effects.get(int(actor_id), {})
+        applied = []
+        if (
+            "lowhealth" in requested
+            and low_health
+            and is_boss_rank(monster.rank_id)
+            and "boss_bonus_lowhealth" not in active
+        ):
+            # The shared event status unlocks four classic boss enrage skills.
+            # The static resource is present, but the local map rows do not
+            # attach it to those templates' low-health incident lists.
+            with closing(sqlite3.connect(
+                f"file:{self.encounter.static_database_path.as_posix()}?mode=ro",
+                uri=True,
+            )) as database:
+                bonus = self._load_victim_status_effects(
+                    database, "boss_bonus_lowhealth",
+                )
+            applied.extend(self.accepted_monster_status_effects(
+                int(actor_id), bonus, now=now,
+            ))
+        for event in requested:
+            event = aliases.get(event, event)
+            if event == "damaged" and int(damage) <= 0:
+                continue
+            if event == "lowhealth" and (
+                not low_health or int(previous_health) <= threshold
+            ):
+                continue
+            for definition, off_conditions in self._monster_incident_effects(
+                monster.template_id
+            ):
+                trigger = aliases.get(
+                    "".join(ch for ch in definition.trigger.casefold() if ch.isalnum()),
+                    "".join(ch for ch in definition.trigger.casefold() if ch.isalnum()),
+                )
+                if trigger != event:
+                    continue
+                if "lowhealth" in off_conditions and low_health:
+                    continue
+                previous = active.get(definition.resource_id)
+                if previous is not None and (
+                    previous[1] is None or previous[1] > float(now)
+                ):
+                    continue
+                event_key = f"{event}:{definition.resource_id.casefold()}"
+                if event != "disabled" and event_key in fired:
+                    continue
+                eligible = replace(definition, trigger="hit")
+                if not self._effect_applies(
+                    eligible,
+                    cast_id=(int(cast_id) * 257 + int(actor_id) * 17 + len(applied)),
+                    killed=event == "die",
+                    low_health=low_health,
+                ):
+                    continue
+                accepted = self.accepted_monster_status_effects(
+                    int(actor_id), (definition,), now=now,
+                )
+                if not accepted:
+                    continue
+                applied.extend(accepted)
+                if event != "disabled":
+                    fired.add(event_key)
+        if applied:
+            values = tuple(applied)
+            self._record_monster_status_effects(
+                int(actor_id), values, now=now,
+                source_actor_id=int(source_actor_id),
+                player_damage_range=player_damage_range,
+                skill_index=int(skill_index),
+            )
+            self._queue_status_minion_effects(
+                int(actor_id), values,
+                self.monster_positions.get(int(actor_id), monster.position),
+                self.monster_yaws.get(int(actor_id), 0.0), now,
+                survives_caster_death=any(
+                    "die" in requested
+                    and "die:" + effect.resource_id.casefold()
+                    in fired
+                    for effect in values
+                ),
+            )
+            return values
+        return ()
+
     def _arm_monster_status_immunity(
         self, actor_id: int, resource_id: str, *, expires_at: float
     ) -> None:
@@ -8422,26 +8825,45 @@ class LocalCombatState:
     def monster_status_effect_blocked(
         self, actor_id: int, resource_id: str, *, now: float
     ) -> bool:
-        """Report whether an authored immunity currently refuses this effect."""
+        """Report whether an active or expired-effect immunity blocks it."""
 
         windows = self.monster_status_immunities.get(int(actor_id))
-        if not windows:
-            return False
         current = float(now)
-        for group, (start, end) in tuple(windows.items()):
-            if current >= end:
-                del windows[group]
-        if not windows:
-            self.monster_status_immunities.pop(int(actor_id), None)
-            return False
+        if windows:
+            for group, (start, end) in tuple(windows.items()):
+                if current >= end:
+                    del windows[group]
+            if not windows:
+                self.monster_status_immunities.pop(int(actor_id), None)
+                windows = None
         groups, _immunity = self._status_effect_content(resource_id)
         if not groups:
             return False
-        return any(
+        if windows and any(
             start <= current < end
             for group, (start, end) in windows.items()
             if group in groups
-        )
+        ):
+            return True
+
+        # Boss phases express their current armor/resistance gate directly
+        # with StartModifiers:StatusEffectImmunityGroup. These are active
+        # rules, not the timed diminishing-return windows handled above.
+        for source in self._active_monster_modifier_sources(
+            actor_id, now=current
+        ):
+            for kind, arguments in self._status_modifier_program(
+                source.effect_id
+            ):
+                if (
+                    kind.casefold() != "statuseffectimmunitygroup"
+                    or not arguments
+                ):
+                    continue
+                blocked_group = arguments[0].split("#", 1)[0].strip().casefold()
+                if blocked_group and blocked_group in groups:
+                    return True
+        return False
 
     def monster_incoming_damage_multiplier(
         self,
@@ -9257,28 +9679,30 @@ class LocalCombatState:
         self,
         actor_id: int,
         position: tuple[float, float, float],
+        *,
+        max_horizontal_snap: float = 1.5,
     ) -> tuple[float, float, float]:
-        """Place a drop only on the killed monster's walkable component.
+        """Place a drop on the killed monster's reachable walkable component.
 
-        Nearest-triangle projection without a snap limit can move a scattered
-        item through a wall, across a mesh gap, or onto a decorative island.
-        If the small scatter offset is not directly projectable on the same
-        component, keep the drop at the monster's valid position.
+        The bounded snap keeps a grid cell from moving through a wall, across
+        a mesh gap, or onto a decorative island. If projection fails, keep the
+        drop at the monster's valid position.
         """
 
         actor_id = int(actor_id)
         fallback = self.monster_positions[actor_id]
         navigation = self.encounter.navigation
+        snap_distance = max(0.0, float(max_horizontal_snap))
         try:
             if not navigation.is_reachable(
                 fallback,
                 position,
-                max_horizontal_snap=1.5,
+                max_horizontal_snap=snap_distance,
             ):
                 return fallback
             projected = navigation.project_position(
                 position,
-                max_horizontal_distance=1.5,
+                max_horizontal_distance=snap_distance,
             )
         except NavigationError:
             return fallback
@@ -9795,7 +10219,7 @@ class LocalCombatState:
                     )
                 continue
 
-            is_boss = str(monster.rank_id or "").casefold().startswith("rank_boss")
+            is_boss = is_boss_rank(monster.rank_id)
             max_acq = (
                 max(monster.aggro_range, monster.travel_distance)
                 if is_boss
@@ -10989,6 +11413,23 @@ class LocalCombatState:
                     self.monsters[actor_id], previous, damage
                 )
                 self.monster_health[actor_id] = current
+                incidents = ["damaged"]
+                threshold = max(
+                    1, round(self.monsters[actor_id].maximum_health / 3.0)
+                )
+                if previous > threshold and current <= threshold:
+                    incidents.append("lowhealth")
+                if killed:
+                    incidents.append("die")
+                incident_effects = self._apply_monster_incident_events(
+                    actor_id, incidents,
+                    previous_health=previous, current_health=current,
+                    damage=damage, now=current_time,
+                    cast_id=(int(server_tick) + actor_id * 257 + emitted),
+                    source_actor_id=state.source_actor_id,
+                    player_damage_range=state.player_damage_range,
+                    skill_index=state.skill_index,
+                )
                 resolutions.append(
                     DamageResolution(
                         target_actor_id=actor_id,
@@ -11001,6 +11442,7 @@ class LocalCombatState:
                         server_tick=int(server_tick) & 0xFFFFFFFF,
                         hit_tags=damage_type_ids(state.damage_type),
                         skill_index=state.skill_index,
+                        victim_status_effects=incident_effects,
                         source_actor_id=state.source_actor_id,
                         periodic_damage=True,
                     )
@@ -11060,6 +11502,7 @@ class LocalCombatState:
             applied = self.accepted_monster_status_effects(
                 actor_id, tuple(receivers), now=current_time
             )
+            accepted_effects = tuple(applied)
             damage, damage_types = self.status_effect_immediate_damage(
                 actor_id, applied, player_damage_range, now=current_time,
             )
@@ -11067,9 +11510,25 @@ class LocalCombatState:
                 monster, previous, max(0, int(damage))
             )
             self.monster_health[actor_id] = current
-            if not killed and applied:
+            incidents = ["damaged"] if damage > 0 else []
+            threshold = max(1, round(monster.maximum_health / 3.0))
+            if previous > threshold and current <= threshold and damage > 0:
+                incidents.append("lowhealth")
+            if killed:
+                incidents.append("die")
+            incident_effects = self._apply_monster_incident_events(
+                actor_id, incidents,
+                previous_health=previous, current_health=current,
+                damage=int(damage), now=current_time,
+                cast_id=(int(server_tick) + actor_id * 257),
+                source_actor_id=int(owner_actor_id),
+                player_damage_range=player_damage_range,
+                skill_index=int(skill_index),
+            )
+            applied = tuple(applied) + incident_effects
+            if not killed and accepted_effects:
                 self._record_monster_status_effects(
-                    actor_id, applied, now=current_time,
+                    actor_id, accepted_effects, now=current_time,
                     source_actor_id=int(owner_actor_id),
                     player_damage_range=player_damage_range,
                     skill_index=int(skill_index),
@@ -11144,6 +11603,20 @@ class LocalCombatState:
                     monster, previous, damage
                 )
                 self.monster_health[actor_id] = current
+                events = ["damaged"]
+                threshold = max(1, round(monster.maximum_health / 3.0))
+                if previous > threshold and current <= threshold:
+                    events.append("lowhealth")
+                if killed:
+                    events.append("die")
+                incident_effects = self._apply_monster_incident_events(
+                    actor_id, events,
+                    previous_health=previous, current_health=current,
+                    damage=damage, now=current_time,
+                    cast_id=(int(server_tick) + actor_id * 257),
+                    source_actor_id=int(owner_actor_id),
+                    player_damage_range=player_damage_range,
+                )
                 hit_enemy = True
                 monster_results.append(
                     DamageResolution(
@@ -11157,7 +11630,7 @@ class LocalCombatState:
                         server_tick=int(server_tick) & 0xFFFFFFFF,
                         hit_tags=damage_types or (5,),
                         skill_index=0,
-                        victim_status_effects=definitions,
+                        victim_status_effects=definitions + incident_effects,
                         source_actor_id=owner_actor_id,
                         periodic_damage=True,
                     )
@@ -11407,6 +11880,19 @@ class LocalCombatState:
             monster, previous, damage
         )
         self.monster_health[monster.actor_id] = current
+        events = ["damaged"]
+        threshold = max(1, round(monster.maximum_health / 3.0))
+        if previous > threshold and current <= threshold:
+            events.append("lowhealth")
+        if killed:
+            events.append("die")
+        incident_effects = self._apply_monster_incident_events(
+            monster.actor_id, events,
+            previous_health=previous, current_health=current,
+            damage=damage, now=time.perf_counter(),
+            cast_id=int(incoming.server_tick) + int(monster.actor_id) * 257,
+            source_actor_id=int(player_actor_id),
+        )
         return DamageResolution(
             target_actor_id=monster.actor_id,
             attacker_actor_id=int(player_actor_id),
@@ -11418,7 +11904,7 @@ class LocalCombatState:
             server_tick=(int(incoming.server_tick) + 1) & 0xFFFFFFFF,
             hit_tags=(0,),
             skill_index=0,
-            victim_status_effects=(),
+            victim_status_effects=incident_effects,
             source_actor_id=int(player_actor_id),
         )
 
@@ -12061,6 +12547,7 @@ class LocalCombatState:
                         summon.player_damage_range,
                         target_actor_ids,
                         target_due_times,
+                        summon.pvp_damage_range or summon.player_damage_range,
                     )
                 )
             if emit_playback or skillstart_effects:
@@ -12255,7 +12742,11 @@ class LocalCombatState:
                     if health is None or int(health[0]) <= 0:
                         continue
                     previous, maximum_health = health
-                    base_damage = sum(pending.player_damage_range) * 0.5 * (
+                    pvp_damage_range = (
+                        pending.pvp_damage_range
+                        or pending.player_damage_range
+                    )
+                    base_damage = sum(pvp_damage_range) * 0.5 * (
                         self._summon_status_scale(actor_id, "Damage", "Min", now=current_time)
                         + self._summon_status_scale(actor_id, "Damage", "Max", now=current_time)
                     ) * 0.5 * self._monster_skill_damage_multiplier(actor_id, now=current_time)
@@ -12426,6 +12917,22 @@ class LocalCombatState:
                         player_damage_range=pending.player_damage_range,
                         skill_index=attack.skill_index,
                     )
+                incident_events = ["damaged"] if damage > 0 else []
+                threshold = max(1, round(target.maximum_health / 3.0))
+                if previous > threshold and current <= threshold and damage > 0:
+                    incident_events.append("lowhealth")
+                if killed:
+                    incident_events.append("die")
+                incident_effects = self._apply_monster_incident_events(
+                    target.actor_id, incident_events,
+                    previous_health=previous, current_health=current,
+                    damage=damage, now=current_time,
+                    cast_id=(int(attack.server_tick) + int(actor_id) * 257),
+                    source_actor_id=summon.owner_actor_id,
+                    player_damage_range=pending.player_damage_range,
+                    skill_index=attack.skill_index,
+                )
+                effects = tuple(effects) + incident_effects
                 damage_resolutions.append(
                     DamageResolution(
                         target_actor_id=target.actor_id,
@@ -12455,6 +12962,21 @@ class LocalCombatState:
                         target, previous, bullet_damage
                     )
                     self.monster_health[target.actor_id] = current
+                    incident_events = ["damaged"]
+                    threshold = max(1, round(target.maximum_health / 3.0))
+                    if previous > threshold and current <= threshold:
+                        incident_events.append("lowhealth")
+                    if killed:
+                        incident_events.append("die")
+                    incident_effects = self._apply_monster_incident_events(
+                        target.actor_id, incident_events,
+                        previous_health=previous, current_health=current,
+                        damage=bullet_damage, now=current_time,
+                        cast_id=(int(attack.server_tick) + int(actor_id) * 257 + _bullet),
+                        source_actor_id=summon.owner_actor_id,
+                        player_damage_range=pending.player_damage_range,
+                        skill_index=attack.skill_index,
+                    )
                     damage_resolutions.append(DamageResolution(
                         target_actor_id=target.actor_id,
                         attacker_actor_id=actor_id,
@@ -12466,7 +12988,7 @@ class LocalCombatState:
                         server_tick=attack.impact_tick,
                         hit_tags=damage_type_ids(pending.geometry.damage_type),
                         skill_index=attack.skill_index,
-                        victim_status_effects=(),
+                        victim_status_effects=incident_effects,
                         source_actor_id=summon.owner_actor_id,
                     ))
         for actor_id, summon in tuple(self.player_summons.items()):
@@ -12659,6 +13181,20 @@ class LocalCombatState:
                 applied_effects,
                 now=current_time,
             )
+        incidents = ["damaged"] if damage > 0 else []
+        threshold = max(1, round(monster.maximum_health / 3.0))
+        if previous > threshold and current <= threshold and damage > 0:
+            incidents.append("lowhealth")
+        if killed:
+            incidents.append("die")
+        incident_effects = self._apply_monster_incident_events(
+            monster.actor_id, incidents,
+            previous_health=previous, current_health=current,
+            damage=damage, now=current_time,
+            cast_id=pending.cast_id,
+            source_actor_id=pending.source_actor_id,
+        )
+        applied_effects = tuple(applied_effects) + incident_effects
         return DamageResolution(
             target_actor_id=monster.actor_id,
             attacker_actor_id=self.player_actor_id,
@@ -12912,6 +13448,38 @@ class LocalCombatState:
                 ),
                 skill_index=pending.skill_index,
             )
+        self._monster_action_lock_cache.pop(int(monster.actor_id), None)
+        disabled = self._monster_action_lock_reason(
+            monster.actor_id, now=current_time
+        ) is not None
+        incidents = []
+        if damage > 0:
+            incidents.append("damaged")
+        if (
+            previous > max(1, round(monster.maximum_health / 3.0))
+            and current <= max(1, round(monster.maximum_health / 3.0))
+        ):
+            incidents.append("lowhealth")
+        if disabled:
+            incidents.append("disabled")
+        if killed:
+            incidents.append("die")
+        incident_effects = self._apply_monster_incident_events(
+            monster.actor_id,
+            incidents,
+            previous_health=previous,
+            current_health=current,
+            damage=damage,
+            now=current_time,
+            cast_id=pending.cast_id,
+            source_actor_id=pending.source_actor_id,
+            player_damage_range=(
+                pending.player_minimum_damage,
+                pending.player_maximum_damage,
+            ),
+            skill_index=pending.skill_index,
+        )
+        applied_effects = tuple(applied_effects) + incident_effects
         return DamageResolution(
             target_actor_id=monster.actor_id,
             attacker_actor_id=pending.source_actor_id,
@@ -13037,7 +13605,7 @@ class LocalCombatState:
             pending_attack = self.pending_monster_attacks.get(actor_id)
             boss_projectile_in_flight = (
                 pending_attack is not None
-                and str(monster.rank_id or "").casefold().startswith("rank_boss")
+                and is_boss_rank(monster.rank_id)
                 and pending_attack.command_id in {
                     BULLET_SKILL_COMMAND,
                     TARGET_BULLET_SKILL_COMMAND,
@@ -13099,7 +13667,7 @@ class LocalCombatState:
             home_distance = self._distance(
                 monster_position, monster.position
             )
-            is_boss = str(monster.rank_id or "").casefold().startswith("rank_boss")
+            is_boss = is_boss_rank(monster.rank_id)
             boss_range = max(monster.aggro_range, monster.travel_distance)
             acquisition_range = min(
                 monster.aggro_range,
@@ -13554,7 +14122,11 @@ class LocalCombatState:
                 self._monster_skill_ready_at.setdefault(actor_id, {})[
                     _cooldown_key(definition)
                 ] = current_time + definition.cooldown
-            if definition.self_buff and attack.user_status_effects:
+            if (
+                definition.self_buff
+                or definition.status_summon
+                or definition.effect_only
+            ) and attack.user_status_effects:
                 # Its effects (enrage: speed, skill speed, immunities) are on
                 # the caster from its start; clients get them with the cast
                 # (monster-skillstart-status-effects).
@@ -13760,6 +14332,17 @@ class LocalCombatState:
     ) -> MonsterAttackDefinition | None:
         """Choose a difficulty-valid, cooled-down monster skill."""
 
+        eligible_definitions = tuple(
+            definition
+            for definition in eligible_definitions
+            if (
+                not getattr(definition, "hidden", False)
+                or self._monster_hidden_skill_unlocked(
+                    actor_id, definition.resource_id, now=current_time,
+                )
+            )
+        )
+
         ready_at = self._monster_skill_ready_at.get(actor_id)
         if ready_at is None:
             ready_at = {}
@@ -13782,7 +14365,15 @@ class LocalCombatState:
         monster = self.monsters.get(actor_id)
         is_boss = bool(
             monster
-            and str(monster.rank_id or "").casefold().startswith("rank_boss")
+            and is_boss_rank(monster.rank_id)
+        )
+        basic_attack_rotation = bool(
+            is_boss
+            and (
+                BOSS_BASIC_ATTACK_ROTATION
+                or monster.template_id.casefold()
+                in KHALYS_BASIC_ATTACK_TEMPLATES
+            )
         )
         primary = definitions[0] if definitions else None
         is_melee_primary = (
@@ -13791,6 +14382,7 @@ class LocalCombatState:
             and primary.attack_range <= 8.0
             and not primary.self_buff
             and not primary.summon_template
+            and not primary.status_summon
         )
         # A monster's first skill is not necessarily its basic attack. Some
         # bosses list a long-range special first (for example Balor's
@@ -13800,8 +14392,7 @@ class LocalCombatState:
         basic_melees = tuple(
             definition
             for definition in eligible_definitions
-            if is_boss
-            and BOSS_BASIC_ATTACK_ROTATION
+            if basic_attack_rotation
             and self._is_basic_monster_melee(definition)
         )
         basic_melee_ids = {id(definition) for definition in basic_melees}
@@ -13833,8 +14424,7 @@ class LocalCombatState:
         supports = tuple(
             definition
             for definition in usable
-            if is_boss
-            and BOSS_BASIC_ATTACK_ROTATION
+            if basic_attack_rotation
             and definition.support
             and definition.cooldown > 0.0
         )
@@ -13888,6 +14478,32 @@ class LocalCombatState:
             )
         return usable[skill_cursor % len(usable)]
 
+    def _monster_hidden_skill_unlocked(
+        self, actor_id: int, resource_id: str, *, now: float,
+    ) -> bool:
+        wanted = str(resource_id).casefold()
+        for source in self._active_monster_modifier_sources(
+            int(actor_id), now=now
+        ):
+            for kind, arguments in self._status_modifier_program(
+                source.effect_id
+            ):
+                if kind.casefold() != "unlockhiddenskills":
+                    continue
+                if any(
+                    token.strip().casefold() == wanted
+                    for argument in arguments
+                    for token in argument.replace(";", "|").split("|")
+                ):
+                    return True
+        # ``Hidden`` also removes a skill from ordinary skill presentation.
+        # It is a runtime lock only when the static content defines a status
+        # capable of unlocking that specific skill. Without any unlocker the
+        # monster's authored Skills list is its only activation source.
+        return wanted not in _hidden_skill_unlock_resources(
+            str(self.encounter.static_database_path)
+        )
+
     @staticmethod
     def _is_basic_monster_melee(
         definition: MonsterAttackDefinition,
@@ -13901,6 +14517,7 @@ class LocalCombatState:
             and definition.damage_modifier > 0.0
             and not definition.self_buff
             and not definition.summon_template
+            and not definition.status_summon
         )
 
     @staticmethod
@@ -14137,6 +14754,16 @@ class LocalCombatState:
             if attack.homing_position is not None
             else attack.projectile_origin[:3]
         )
+        static_reach = (
+            self._bullet_static_reach(definition.start_offset)
+            if (
+                getattr(definition, "static_collision", False)
+                and attack.motion_type.casefold()
+                not in ORBITING_MOTION_TYPES
+            )
+            else None
+        )
+        flight_y = attack.projectile_origin[1]
         t = max(attack.due_at, attack.homing_at)
         end = min(float(now), attack.homing_expires_at)
         step = 1.0 / SERVER_TICKS_PER_SECOND
@@ -14152,11 +14779,23 @@ class LocalCombatState:
                 break
             dt = min(step, end - t)
             travel = speed * dt
+            step_distance = min(travel, distance - reach)
+            next_x = x + dx / distance * step_distance
+            next_z = z + dz / distance * step_distance
+            if static_reach is not None and step_distance > 1e-6:
+                segment_start = (x, flight_y, z)
+                segment_end = (next_x, flight_y, next_z)
+                if static_reach(segment_start, segment_end) + 1e-6 < step_distance:
+                    # A homing bullet can curve behind cover after its initial
+                    # caster-to-target ray was clear. Stop it at the first
+                    # colliding flight segment, as the client does visually.
+                    self._remove_pending_monster_attack(actor_id, attack)
+                    return None
             if travel >= distance - reach:
-                reached_at = t + (distance - reach) / speed
+                reached_at = t + step_distance / speed
                 break
-            x += dx / distance * travel
-            z += dz / distance * travel
+            x = next_x
+            z = next_z
             t += dt
         if reached_at is not None:
             return reached_at
@@ -14164,7 +14803,7 @@ class LocalCombatState:
             self._remove_pending_monster_attack(actor_id, attack)
             return None
         updated = replace(
-            attack, homing_position=(x, target_world[1], z), homing_at=t,
+            attack, homing_position=(x, flight_y, z), homing_at=t,
         )
         if self.pending_monster_attacks.get(int(actor_id)) is attack:
             del self.pending_monster_attacks[int(actor_id)]
@@ -14282,7 +14921,7 @@ class LocalCombatState:
             is_multi_target_area = (
                 (
                     (is_directional_shape or is_ground_target_area or definition.movement_skill)
-                    and not definition.self_buff
+                    and not (definition.self_buff or definition.status_summon)
                 )
                 or aura_strike is not None
                 or lane_shot
@@ -14351,10 +14990,14 @@ class LocalCombatState:
             if (
                 aura_strike is None
                 and attack.definition is not None
-                and attack.definition.self_buff
+                and (attack.definition.self_buff or attack.definition.status_summon)
             ):
                 continue
-            if aura_strike is None and definition.damage_modifier <= 0.0:
+            if (
+                aura_strike is None
+                and definition.damage_modifier <= 0.0
+                and not definition.effect_only
+            ):
                 continue
             if (
                 targets_monster
@@ -14476,7 +15119,7 @@ class LocalCombatState:
                     if total_weight > 0.0
                     else 1.0
                 )
-            outgoing_multiplier = self._monster_skill_damage_multiplier(
+            outgoing_multiplier = self._monster_outgoing_damage_multiplier(
                 actor_id, now=current_time
             )
             if self._monster_is_mind_controlled(actor_id, now=current_time):
@@ -14544,7 +15187,7 @@ class LocalCombatState:
                     incoming_damage_multiplier,
                     current_time,
                 )
-            if damage <= 0:
+            if damage <= 0 and not definition.effect_only:
                 continue
             if targets_monster:
                 target = self.monsters[attack.target_actor_id]
@@ -14552,8 +15195,6 @@ class LocalCombatState:
                 current, killed = _monster_health_after_damage(
                     target, previous, damage
                 )
-                if damage <= 0:
-                    continue
                 self.monster_health[attack.target_actor_id] = current
                 victim_effects = tuple(
                     definition
@@ -14568,6 +15209,8 @@ class LocalCombatState:
                         killed=killed,
                     )
                 )
+                if damage <= 0 and not victim_effects:
+                    continue
                 if not killed and victim_effects:
                     self._record_monster_status_effects(
                         attack.target_actor_id,
@@ -14593,32 +15236,34 @@ class LocalCombatState:
                 [self.player_maximum_health, self.player_maximum_health],
             )
             previous, maximum_health = health
-            self._player_block_roll_sequence = (
-                self._player_block_roll_sequence + 1
-            ) & _COMBAT_ROLL_MASK
-            block_roll = deterministic_combat_roll(
-                0x424C4F43,  # "BLOC" domain separator
-                self._player_block_roll_sequence,
-                int(attack.impact_tick),
-                int(actor_id),
-                int(player_actor_id),
-                int(attack.skill_index),
-            )
-            effective_block_chance = max(
-                0.0,
-                min(
-                    1.0,
-                    float(
-                        block_chance(actor_id)
-                        if callable(block_chance) else block_chance
+            blocked = False
+            if damage > 0:
+                self._player_block_roll_sequence = (
+                    self._player_block_roll_sequence + 1
+                ) & _COMBAT_ROLL_MASK
+                block_roll = deterministic_combat_roll(
+                    0x424C4F43,  # "BLOC" domain separator
+                    self._player_block_roll_sequence,
+                    int(attack.impact_tick),
+                    int(actor_id),
+                    int(player_actor_id),
+                    int(attack.skill_index),
+                )
+                effective_block_chance = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(
+                            block_chance(actor_id)
+                            if callable(block_chance) else block_chance
+                        ),
                     ),
-                ),
-            )
-            blocked = (
-                effective_block_chance > 0.0
-                and block_roll
-                < effective_block_chance
-            )
+                )
+                blocked = (
+                    effective_block_chance > 0.0
+                    and block_roll
+                    < effective_block_chance
+                )
             if blocked:
                 damage = max(
                     0,
@@ -14634,7 +15279,16 @@ class LocalCombatState:
                 )
             current = max(0, previous - damage)
             damage = previous - current
-            if damage <= 0 and not blocked:
+            victim_effects = tuple(
+                effect
+                for effect in self._load_monster_attack_effects(definition)
+                if self._effect_applies(
+                    effect,
+                    cast_id=(int(attack.server_tick) + int(actor_id) * 257),
+                    killed=current == 0,
+                )
+            ) if aura_strike is None else ()
+            if damage <= 0 and not blocked and not victim_effects:
                 if is_multi_target_area:
                     self._mark_monster_area_target_resolved(
                         actor_id, attack, player_actor_id
@@ -14659,21 +15313,7 @@ class LocalCombatState:
                     skill_index=attack.skill_index,
                     # The skill's victim effects ride its own hit; an aura
                     # strike's child carries only its damage.
-                    victim_status_effects=() if aura_strike is not None
-                    else tuple(
-                        definition
-                        for definition in self._load_monster_attack_effects(
-                            definition
-                        )
-                        if self._effect_applies(
-                            definition,
-                            cast_id=(
-                                int(attack.server_tick)
-                                + int(actor_id) * 257
-                            ),
-                            killed=current == 0,
-                        )
-                    ),
+                    victim_status_effects=victim_effects,
                     blocked=blocked,
                 )
             )

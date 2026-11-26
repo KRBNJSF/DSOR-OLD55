@@ -1,7 +1,9 @@
 """The player database owns the roster, including fresh and existing servers."""
 
 from types import SimpleNamespace
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from dso_server.persistence.account_state import AccountStateStore
@@ -10,7 +12,8 @@ from dso_server.protocol.character_generation import (
     CharacterGeneration, encode_character_generation,
 )
 from dso_server.protocol.character_selection import (
-    LOCAL_CHARACTER_ID_BASE, decode_character_selection, encode_character_selection,
+    LOCAL_CHARACTER_ID_BASE, CharacterSelectionError, decode_character_selection,
+    encode_character_selection,
 )
 from dso_server.runtime.transport import Session
 from dso_server.tests.fixtures.characters import character_profile, character_server
@@ -180,3 +183,135 @@ class CharacterRosterTests(unittest.TestCase):
         self.assertEqual((packet, bits), (
             CHARACTER_SELECTION_PAYLOAD, CHARACTER_SELECTION_BIT_LENGTH,
         ))
+
+    def test_creation_preview_never_serves_a_piece_in_the_wrong_slot(self):
+        """Every preview entry must resolve to the slot its name describes.
+
+        The legacy database points its body, hands and feet preview entries at
+        items whose ``SlotType`` is ``ShoulderSlot``. The client draws from
+        that column, so an unresolved entry drops the piece and the editor only
+        shows a shoulderpad. This database also has no ``CharCreation_*`` pieces,
+        so the substitute has to be one the database already holds.
+        """
+        from dso_server.paths import DEFAULT_STATIC_DB_PATH
+        from dso_server.persistence.static_game_database import (
+            StaticGameDatabase, _chargen_identifier_slot,
+        )
+        from dso_server.protocol.character_selection import CLASS_IDS
+
+        if not DEFAULT_STATIC_DB_PATH.is_file():
+            self.skipTest("static data not installed")
+        database = StaticGameDatabase(DEFAULT_STATIC_DB_PATH)
+        # Slot colours the client uses, joined in ``SlotType`` order so a piece
+        # can be checked against the slot its name promises.
+        expected_slots = {
+            "HelmetSlot": (0,), "ShoulderSlot": (1,), "TorsoSlot": (2,),
+            "GlovesSlot": (3,), "BootsSlot": (4,), "RightHandSlot": (5,),
+            "LeftHandSlot": (6,), "RightHandSlot,LeftHandSlot": (5, 6),
+            "CloakSlot": (7,),
+        }
+        for class_name, class_id in CLASS_IDS.items():
+            try:
+                records = database.character_generation_equipment(class_id)
+            except CharacterSelectionError:
+                # Classes this build never authored (the Night Walker) have no
+                # start-equipment template; the rest must still be checked.
+                continue
+            self.assertTrue(records, f"{class_name} preview is empty")
+            slots = []
+            for record in records:
+                wanted = _chargen_identifier_slot(record.item_id)
+                resolved = database.item_equipment_slots(record.item_id)
+                self.assertTrue(resolved, f"{record.item_id} has no slot")
+                if wanted:
+                    self.assertEqual(
+                        tuple(resolved), expected_slots[wanted],
+                        f"{class_name} preview serves {record.item_id} "
+                        f"in {resolved} instead of {wanted}",
+                    )
+                slots.append(tuple(resolved))
+            self.assertEqual(
+                len(slots), len(set(slots)),
+                f"{class_name} preview stacks pieces on one slot: {slots}",
+            )
+
+    def test_creation_editor_shows_the_account_wallet_not_the_serializer_constant(self):
+        """The editor's fields_84[3] is the account balance, never 1362."""
+        from dso_server.persistence.account_registry import AccountRegistry
+        from dso_server.protocol.character_generation import (
+            DEFAULT_GENERATION_REVISION, character_generation_editor_response,
+            decode_character_generation, encode_character_generation,
+        )
+
+        self.assertEqual(DEFAULT_GENERATION_REVISION, 1362)
+        # A caller with no balance keeps the legacy constant for the capture.
+        legacy = character_generation_editor_response(locale="en", preview_id=1)
+        self.assertEqual(legacy.fields_84[3], DEFAULT_GENERATION_REVISION)
+        # A resolved balance replaces it on the wire.
+        resolved = character_generation_editor_response(
+            locale="en", preview_id=1, andermant=54321,
+        )
+        self.assertEqual(resolved.fields_84[3], 54321)
+        packet, bits = encode_character_generation(resolved, server_to_client=True)
+        self.assertEqual(
+            decode_character_generation(packet, bits).fields_84[3], 54321
+        )
+
+        # The account's wallet is what the editor resolves, not another
+        # account's character and not the serializer constant.
+        directory = tempfile.TemporaryDirectory(prefix="dso-editor-andermant-")
+        self.addCleanup(directory.cleanup)
+        registry = AccountRegistry(
+            Path(directory.name) / "accounts.sqlite3", password_iterations=10000
+        )
+        store = AccountStateStore(Path(directory.name) / "players.sqlite3")
+        self.addCleanup(registry.close)
+        self.addCleanup(store.close)
+        alice = registry.register("alice", "Correct-Horse-9")
+        registry.register("bob", "Correct-Horse-9")
+        registry.claim_character("alice", 104)
+        registry.claim_character("bob", 204)
+        store.put_profile(character_profile(104, "Alice", premium_currency=7000))
+        store.put_profile(character_profile(204, "Bob", premium_currency=999_999))
+        store.account_registry = registry
+
+        server = character_server(self, profiles=())
+        server.account_store = store
+        server.account_registry = registry
+        session = Session(("127.0.0.1", 41239), Mock())
+        session.account_id = alice.account_id
+        self.assertEqual(server._resolve_editor_andermant(session), 7000)
+        self.assertNotIn(
+            server._resolve_editor_andermant(session), (1362, 999_999)
+        )
+
+        # An unidentified connection gets the configured starter amount,
+        # never a wallet that belongs to someone else.
+        anonymous = Session(("127.0.0.1", 41240), Mock())
+        self.assertNotIn(server._resolve_editor_andermant(anonymous), (7000, 999_999))
+
+        # A newly created character inherits the account wallet instead of the
+        # serializer constant, and the editor resolves that same balance.
+        created = Session(("127.0.0.1", 41241), Mock())
+        created.account_id = alice.account_id
+        created.send_reliable_ordered = Mock()
+        server._owned_character_ids = Mock(return_value=(104,))
+        request = CharacterGeneration(operation=3, class_id=1, name="WalletAlt")
+        payload, bit_length = encode_character_generation(
+            request, server_to_client=False
+        )
+        created.current_message_bit_length = bit_length
+        with patch.object(server, "arm_gameplay"), patch.object(
+            server, "_send_character_generation_packet"
+        ), patch.object(server, "_claim_character_for_account"), patch.object(
+            server, "_reencode_character_selection"
+        ):
+            server._handle_character_generation(created, payload)
+        new_character = next(
+            character for character in server.character_selection.characters
+            if character.name == "WalletAlt"
+        )
+        self.assertEqual(new_character.premium_currency, 7000)
+        self.assertEqual(
+            server._resolve_editor_andermant(created), new_character.premium_currency
+        )

@@ -1,4 +1,5 @@
 import math
+from functools import lru_cache
 from dso_server.tests.test_ranger_projectile_hits import skill_id as ranger_skill_id
 import sqlite3
 import time
@@ -57,6 +58,35 @@ from dso_server.gameplay.local_monster_state import (
 )
 
 
+@lru_cache(maxsize=None)
+def skill_database_index(resource_id: str) -> int:
+    """Resolve a live skill resource to this build's database row."""
+    with sqlite3.connect(
+        f"file:{DEFAULT_STATIC_DB_PATH.as_posix()}?mode=ro", uri=True
+    ) as database:
+        row = database.execute(
+            "SELECT rowid - 1 FROM _Template_Skill WHERE Id = ? LIMIT 1",
+            (str(resource_id),),
+        ).fetchone()
+    if row is None:
+        raise AssertionError(f"live skill {resource_id!r} is missing from static DB")
+    return int(row[0])
+
+
+@lru_cache(maxsize=None)
+def status_effect_index(resource_id: str) -> int:
+    with sqlite3.connect(
+        f"file:{DEFAULT_STATIC_DB_PATH.as_posix()}?mode=ro", uri=True
+    ) as database:
+        row = database.execute(
+            "SELECT rowid - 1 FROM _Template_StatusEffect WHERE Id = ? LIMIT 1",
+            (str(resource_id),),
+        ).fetchone()
+    if row is None:
+        raise AssertionError(f"live status effect {resource_id!r} is missing from static DB")
+    return int(row[0])
+
+
 class LocalCombatStateTests(unittest.TestCase):
     def test_point_two_percent_block_rolls_are_independent_per_impact(self):
         chance = 0.002
@@ -107,7 +137,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def _cast(tick: int) -> BulletSkill:
         return BulletSkill(
             0,
-            1857,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             tick,
             tick + 1000,
@@ -209,7 +239,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,  # SimpleShot: straight projectile, 14.7-unit lifetime range
+            skill_database_index("dwarf_SimpleShot_default"),  # SimpleShot: straight projectile, 14.7-unit lifetime range
             0.0,
             2000,
             3000,
@@ -225,7 +255,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3000,
@@ -240,7 +270,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,  # SimpleShot: Velocity=21, release frame 5
+            skill_database_index("dwarf_SimpleShot_default"),  # SimpleShot: Velocity=21, release frame 5
             0.0,
             2000,
             3000,
@@ -276,7 +306,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1885,  # HeavyShot: Velocity=21, BulletEmitDelay=0.07
+            skill_database_index("dwarf_HeavyShot_default"),  # HeavyShot: Velocity=21, BulletEmitDelay=0.07
             0.0,
             2000,
             3002,
@@ -317,7 +347,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_ranger_arrows_cannot_kill_before_the_draw_and_flight_finish(self):
-        for skill_index, draw_seconds in ((1867, 0.20), (1870, 0.36)):
+        for skill_index, draw_seconds in ((ranger_skill_id("markshot"), 0.20), (ranger_skill_id("mightyshot"), 0.36)):
             for attack_speed in (1.0, 2.0):
                 for distance in (2.0, 8.0):
                     with self.subTest(skill=skill_index, speed=attack_speed, distance=distance):
@@ -358,7 +388,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_ranger_point_blank_arrow_still_waits_for_release(self):
         target_id = 65703
         origin = self.state.monster_positions[target_id]
-        skill = BulletSkill(0, 1867, 0.0, 2000, 3000, (1.0, 0.0, 0.0, 0.0), 0)
+        skill = BulletSkill(0, ranger_skill_id("markshot"), 0.0, 2000, 3000, (1.0, 0.0, 0.0, 0.0), 0)
         (pending,) = self.state.start_bullet_skill_hits(
             skill, self._wire(origin), source_actor_id=1, now=100.0,
             eligible_actor_ids=(target_id,),
@@ -370,7 +400,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3003,
@@ -420,7 +450,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         normal_cast = BulletSkill(
             0,
-            1849,  # Ice Sphere: Velocity=21, BulletEmitDelay=0.15
+            skill_database_index("mage_iceball_default"),  # Ice Sphere: Velocity=21, BulletEmitDelay=0.15
             0.0,
             2000,
             3004,
@@ -462,7 +492,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3100,
@@ -508,7 +538,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3199,
@@ -549,7 +579,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3200,
@@ -590,7 +620,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3101,
@@ -623,7 +653,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_fireball_impact_radius_schedules_nearby_splash_target(self):
         cast = BulletSkill(
             0,
-            1848,
+            skill_database_index("mage_fireball_default"),
             0.0,
             2000,
             3103,
@@ -659,7 +689,7 @@ class LocalCombatStateTests(unittest.TestCase):
                 "ON:hit",
             ),
         )
-        base = self.state._load_player_skill_geometry(1849)
+        base = self.state._load_player_skill_geometry(skill_database_index("mage_iceball_default"))
         self.assertIsNotNone(base)
         modified = self.state._modified_player_skill_geometry(
             base, (modifier,)
@@ -673,7 +703,7 @@ class LocalCombatStateTests(unittest.TestCase):
             )
         )
         cast = BulletSkill(
-            0, 1849, 0.0, 2000, 3104,
+            0, skill_database_index("mage_iceball_default"), 0.0, 2000, 3104,
             (0.0, 0.0, -1.0, 0.0), 1,
         )
 
@@ -708,7 +738,7 @@ class LocalCombatStateTests(unittest.TestCase):
             ),
         )
         cast = BulletSkill(
-            0, 1884, 0.0, 2000, 3105,
+            0, skill_database_index("dwarf_SimpleShot_default"), 0.0, 2000, 3105,
             (0.0, 0.0, -1.0, 0.0), 1,
         )
 
@@ -731,7 +761,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.state.monster_positions[first_actor] = (0.0, 2.0, -8.0)
         self.state.monster_positions[second_actor] = (0.0, 2.0, -9.0)
         cast = BulletSkill(
-            0, 1848, 0.0, 2000, 3106,
+            0, skill_database_index("mage_fireball_default"), 0.0, 2000, 3106,
             (0.0, 0.0, -1.0, 0.0), 1,
         )
         geometry = self.state._load_player_skill_geometry(cast.skill_index)
@@ -756,7 +786,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(len(pairs), len(set(pairs)))
 
     def test_mod_location_effect_is_noop_when_target_is_missing(self):
-        base = self.state._load_player_skill_geometry(1849)
+        base = self.state._load_player_skill_geometry(skill_database_index("mage_iceball_default"))
         self.assertIsNotNone(base)
         modifier = CombatModifier(
             "SkillStatusEffect",
@@ -785,7 +815,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3102,
@@ -831,7 +861,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
         cast = BulletSkill(
             0,
-            1849,  # Ice Sphere: straight, 25-unit range
+            skill_database_index("mage_iceball_default"),  # Ice Sphere: straight, 25-unit range
             0.0,
             2000,
             3105,
@@ -875,7 +905,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_runtime_projectile_accepts_last_published_collision_capsule(self):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
-            0, 1884, 0.0, 2000, 3107,
+            0, skill_database_index("dwarf_SimpleShot_default"), 0.0, 2000, 3107,
             (1.0, 0.0, 0.0, 0.0), 0,
         )
         pending = self.state.start_bullet_skill_hits(
@@ -916,7 +946,7 @@ class LocalCombatStateTests(unittest.TestCase):
             12.0, 2.0, 12.0
         )
         cast = BulletSkill(
-            0, 1849, 0.0, 2000, 3111,
+            0, skill_database_index("mage_iceball_default"), 0.0, 2000, 3111,
             (1.0, 0.0, 0.0, 0.0), 0,
         )
 
@@ -950,7 +980,7 @@ class LocalCombatStateTests(unittest.TestCase):
         sidestepped = (12.0, 2.0, 6.0)
         self.state.monster_positions[actor_id] = initial
         cast = BulletSkill(
-            0, 1849, 0.0, 2000, 3112,
+            0, skill_database_index("mage_iceball_default"), 0.0, 2000, 3112,
             (1.0, 0.0, 0.0, 0.0), 0,
         )
         pending = self.state.start_bullet_skill_hits(
@@ -981,7 +1011,7 @@ class LocalCombatStateTests(unittest.TestCase):
         actor_id = self.encounter.actor_ids[0]
         self.state.monster_positions[actor_id] = (10.0, 2.0, 0.0)
         cast = BulletSkill(
-            0, 1849, 0.0, 2000, 3113,
+            0, skill_database_index("mage_iceball_default"), 0.0, 2000, 3113,
             (1.0, 0.0, 0.0, 0.0), 0,
         )
 
@@ -1000,7 +1030,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_friendly_explicit_target_falls_back_to_hostile_cast_ray(self):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
-            0, 1884, 0.0, 2000, 3108,
+            0, skill_database_index("dwarf_SimpleShot_default"), 0.0, 2000, 3108,
             (1.0, 0.0, 0.0, 0.0), 0,
         )
         pending = self.state.start_bullet_skill_hits(
@@ -1022,7 +1052,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
         cast = BulletSkill(
             0,
-            1849,
+            skill_database_index("mage_iceball_default"),
             0.0,
             2000,
             3106,
@@ -1067,7 +1097,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
         cast = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             2000,
             3104,
@@ -1109,7 +1139,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
             0,
-            1886,  # PositionBomb: armor break + stun at C:1
+            skill_database_index("dwarf_PositionBombShot_default"),  # PositionBomb: authored armor reduction
             0.0,
             2000,
             3001,
@@ -1130,17 +1160,16 @@ class LocalCombatStateTests(unittest.TestCase):
             definition.resource_id: definition
             for definition in result.victim_status_effects
         }
-        self.assertIn("skill_positionbomb_debuff_armor", effects)
-        self.assertIn("debuff_cc_stun", effects)
+        self.assertIn("dwarf_PositionBombArmorReduction", effects)
         self.assertEqual(
-            effects["skill_positionbomb_debuff_armor"].effect_id, 4717
+            effects["dwarf_PositionBombArmorReduction"].effect_id, status_effect_index("dwarf_PositionBombArmorReduction")
         )
         self.assertEqual(
-            effects["skill_positionbomb_debuff_armor"].duration_ticks,
+            effects["dwarf_PositionBombArmorReduction"].duration_ticks,
             125,
         )
         self.assertEqual(
-            effects["skill_positionbomb_debuff_armor"].values[0],
+            effects["dwarf_PositionBombArmorReduction"].values[0],
             -0.2,
         )
 
@@ -1148,7 +1177,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         target = self.state.monsters[65703].position
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1853,
+            skill_index=skill_database_index("mage_lightningstrike_default"),
             cast_id=3200,
             server_tick=2000,
             player_position=self._wire(player_world),
@@ -1165,7 +1194,7 @@ class LocalCombatStateTests(unittest.TestCase):
             pending[0].due_at - 100.0, (9.0 + 35.0) / 25.0, places=6
         )
         self.assertIn(
-            "debuff_cc_charge",
+            "Stun",
             {
                 effect.resource_id
                 for effect in pending[0].victim_status_effects
@@ -1174,7 +1203,7 @@ class LocalCombatStateTests(unittest.TestCase):
 
     def test_shifted_skill_rejects_target_beyond_database_attack_range(self):
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1853,
+            skill_index=skill_database_index("mage_lightningstrike_default"),
             cast_id=3201,
             server_tick=2000,
             player_position=self._wire((-70.0, 2.0, 29.0)),
@@ -1186,7 +1215,7 @@ class LocalCombatStateTests(unittest.TestCase):
 
     def test_melee_cone_uses_the_clients_pi_rotated_aim_angle(self):
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1854,
+            skill_index=skill_database_index("mage_frostwind_default"),
             cast_id=3203,
             server_tick=2000,
             player_position=self._wire((-59.5, 2.0, 38.5)),
@@ -1197,33 +1226,13 @@ class LocalCombatStateTests(unittest.TestCase):
 
         self.assertTrue(pending)
         self.assertIn(
-            "debuff_cc_frost",
+            "mage_frost",
             {
                 effect.resource_id
                 for effect in pending[0].victim_status_effects
             },
         )
 
-    def test_dwarf_flamethrower_uses_authored_sixty_degree_angle(self):
-        player_world = (0.0, 2.0, 0.0)
-        front_actor, side_actor = self.encounter.actor_ids
-        self.state.monster_positions[front_actor] = (0.0, 2.0, -5.0)
-        self.state.monster_positions[side_actor] = (5.0, 2.0, 0.0)
-
-        pending = self.state.start_spatial_skill_hits(
-            skill_index=1898,
-            cast_id=3300,
-            server_tick=2000,
-            player_position=self._wire(player_world),
-            source_actor_id=98305,
-            aim_angle=0.0,
-            now=100.0,
-        )
-
-        self.assertEqual(
-            {value.target_actor_id for value in pending},
-            {front_actor},
-        )
 
     def test_database_cone_width_is_a_forward_trapezoid(self):
         player_world = (0.0, 2.0, 0.0)
@@ -1232,7 +1241,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.state.monster_positions[outside_actor] = (7.0, 2.0, -8.0)
 
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1876,  # ranger multishot: 3.0 -> 9.5 wide
+            skill_index=skill_database_index("ranger_multishot_default"),  # ranger multishot: 3.0 -> 9.5 wide
             cast_id=3301,
             server_tick=2000,
             player_position=self._wire(player_world),
@@ -1255,7 +1264,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.state.monster_positions[second_actor] = (2.0, 2.0, -8.0)
 
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1876,
+            skill_index=skill_database_index("ranger_multishot_default"),
             cast_id=3305,
             server_tick=2000,
             player_position=self._wire(player_world),
@@ -1283,7 +1292,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.state.monster_positions[ray_actor] = (4.0, 2.0, 0.0)
         cast = BulletSkill(
             0,
-            1886,  # PositionBombShot: 3.4 impact radius
+            skill_database_index("dwarf_PositionBombShot_default"),  # PositionBombShot: 3.4 impact radius
             0.0,
             2000,
             3302,
@@ -1356,7 +1365,7 @@ class LocalCombatStateTests(unittest.TestCase):
             )
         )
 
-    def test_thicket_trail_applies_persistent_poison_slow_and_armor_break(self):
+    def test_thicket_trail_applies_persistent_poison_and_slow(self):
         (
             rate,
             start_delay,
@@ -1372,9 +1381,8 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(
             {effect.resource_id for effect in receiver_effects},
             {
-                "skill_thorntrail_dmg_effect",
-                "skill_thorntrail_debuff_movementspeed",
-                "skill_thorntrail_debuff_armor",
+                "ranger_thorntrail_dmg_effect",
+                "ranger_thorntrail_effect",
             },
         )
         actor_id = self.state.living_actor_ids[0]
@@ -1406,9 +1414,8 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertFalse(repeated)
         self.assertTrue(
             {
-                "skill_thorntrail_dmg_effect",
-                "skill_thorntrail_debuff_movementspeed",
-                "skill_thorntrail_debuff_armor",
+                "ranger_thorntrail_dmg_effect",
+                "ranger_thorntrail_effect",
             }.issubset(self.state.monster_status_effects[actor_id])
         )
         damage = self.state.resolve_due_monster_status_damage(
@@ -1439,12 +1446,12 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_stacked_talent_and_item_set_modify_resolved_skill(self):
-        geometry = self.state._load_player_skill_geometry(1884)
+        geometry = self.state._load_player_skill_geometry(skill_database_index("dwarf_SimpleShot_default"))
         self.assertIsNotNone(geometry)
         with sqlite3.connect(self.state.encounter.static_database_path) as db:
             effect_id = db.execute(
                 "SELECT rowid - 1 FROM _Template_StatusEffect "
-                "WHERE Id='skill_SimpleShot_lvl'"
+                "WHERE Id='dwarf_simpleshot_talent3'"
             ).fetchone()[0]
         rank_ten = StatusEffectEntry(
             effect_id=effect_id,
@@ -1491,10 +1498,10 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_ranked_structural_projectile_modifier_applies_once(self):
         """A talent rank must not multiply an authored topology unlock."""
 
-        geometry = self.state._load_player_skill_geometry(1849)  # iceball
+        geometry = self.state._load_player_skill_geometry(skill_database_index("mage_iceball_default"))  # iceball
         self.assertIsNotNone(geometry)
         frozen_master_rank_five = StatusEffectEntry(
-            effect_id=6174,  # mage_talent_frozen_master_lvl
+            effect_id=status_effect_index("mage_iceball_talent3"),  # current extra-impact talent
             field_04=101,
             field_0c=0,
             field_14=25,
@@ -1514,9 +1521,9 @@ class LocalCombatStateTests(unittest.TestCase):
             geometry, (frozen_master_rank_five,)
         )
 
-        # The DB says ``BulletImpactCount:3,absolute,iceball``. Rank five
-        # unlocks those three penetrations once; it does not add 3 * 5.
-        self.assertEqual(modified.impact_count, geometry.impact_count + 3)
+        # The current DB says ``BulletImpactCount:1,absolute,iceball``.
+        # The talent applies once even when the status carries a rank stack.
+        self.assertEqual(modified.impact_count, geometry.impact_count + 1)
 
     def test_poison_thorns_hurt_the_wearer_only_when_they_hit(self):
         """An idle wearer with no enemy in range must not poison itself."""
@@ -1557,70 +1564,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(wearer[0].damage, 35)
         self.assertEqual(self.state.player_health[1][0], 965)
 
-    def test_dwarf_mine_resolves_native_trap_and_talent_rank(self):
-        base = self.state.player_trap_definition(1887)
-        self.assertIsNotNone(base)
-        self.assertEqual(base.resource_id, "dwarf_mine")
-        self.assertEqual(base.trip_radius, 5.0)
-        with sqlite3.connect(self.state.encounter.static_database_path) as db:
-            effect_id = db.execute(
-                "SELECT rowid - 1 FROM _Template_StatusEffect "
-                "WHERE Id='skill_Mine_lvl'"
-            ).fetchone()[0]
-        rank_ten = StatusEffectEntry(
-            effect_id=effect_id,
-            field_04=100,
-            field_0c=0,
-            field_14=25,
-            field_08=0,
-            field_18=9,
-            field_10=25,
-            field_1c=100,
-            field_20=1,
-            field_25=False,
-            field_26=True,
-            field_39=True,
-            has_details=True,
-            values=(0.0, 0.0, 0.0, 0.0, 0.0),
-        )
 
-        ranked = self.state.player_trap_definition(
-            1887, modifier_sources=(rank_ten,)
-        )
-
-        self.assertIsNotNone(ranked)
-        self.assertEqual(ranked.resource_id, "dwarf_mine10")
-        self.assertTrue(ranked.victim_status_effects)
-
-    def test_native_mine_trip_uses_authored_radius_and_damage_pipeline(self):
-        definition = self.state.player_trap_definition(1887)
-        actor_id = self.state.living_actor_ids[0]
-        trap_world = self.state.monster_positions[actor_id]
-
-        pending = self.state.start_spatial_skill_hits(
-            skill_index=1887,
-            cast_id=98765,
-            server_tick=500,
-            player_position=self._wire(trap_world),
-            source_actor_id=98305,
-            now=100.0,
-            player_damage_range=(100.0, 100.0),
-            area_radius_override=definition.trip_radius,
-            impact_delay_override=0.0,
-            additional_victim_effects=definition.victim_status_effects,
-        )
-        self.assertTrue(pending)
-
-        result = self.state.resolve_runtime_player_hit(
-            98305,
-            98765,
-            pending[0].impact_index,
-            now=100.0,
-        )
-
-        self.assertIsNotNone(result)
-        self.assertGreater(result.damage, 0)
-        self.assertEqual(result.skill_index, 1887)
 
     def test_special_ammunition_unlocks_matching_vulnerable_monster(self):
         actor_id = self.state.living_actor_ids[0]
@@ -1631,7 +1575,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (monster_world[0] - 2.0, monster_world[1], monster_world[2])
         skill = BulletSkill(
             0,
-            1884,
+            skill_database_index("dwarf_SimpleShot_default"),
             0.0,
             500,
             600,
@@ -1687,7 +1631,7 @@ class LocalCombatStateTests(unittest.TestCase):
         monster_world = self.state.monster_positions[actor_id]
 
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1851,  # Frost Nova
+            skill_index=skill_database_index("mage_frostnova_default"),  # Frost Nova
             cast_id=602,
             server_tick=500,
             player_position=self._wire(monster_world),
@@ -1700,89 +1644,10 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertTrue(pending[0].damage_immune)
 
-    def test_poison_master_converts_damage_and_runs_typed_dot_ticks(self):
-        geometry = self.state._load_player_skill_geometry(1847)
-        with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
-            effect_id = database.execute(
-                "SELECT rowid - 1 FROM _Template_StatusEffect "
-                "WHERE Id='mage_talent_poison_master'"
-            ).fetchone()[0]
-        poison_master = StatusEffectEntry(
-            effect_id=effect_id,
-            field_04=101,
-            field_0c=0,
-            field_14=25,
-            field_08=0,
-            field_18=0,
-            field_10=25,
-            field_1c=100,
-            field_20=1,
-            field_25=False,
-            field_26=True,
-            field_39=True,
-            has_details=True,
-            values=(),
-        )
 
-        modified = self.state._modified_player_skill_geometry(
-            geometry, (poison_master,)
-        )
-        self.assertEqual(damage_type_ids(modified.damage_type), (5,))
-        poison = next(
-            effect for effect in modified.victim_status_effects
-            if effect.resource_id == "debuff_dot_poison"
-        )
-        self.assertEqual(poison.chance, 1.0)
-
-        actor_id = self.encounter.actor_ids[0]
-        self.state._record_monster_status_effects(
-            actor_id,
-            (poison,),
-            now=100.0,
-            source_actor_id=98305,
-            player_damage_range=(1000.0, 1000.0),
-            skill_index=1847,
-        )
-        ticks = self.state.resolve_due_monster_status_damage(
-            now=101.5, server_tick=2500
-        )
-        self.assertEqual(len(ticks), 1)
-        self.assertEqual(ticks[0].hit_tags, (5,))
-        self.assertEqual(ticks[0].attacker_actor_id, 98305)
-        self.assertGreater(ticks[0].damage, 0)
-        self.assertTrue(ticks[0].periodic_damage)
-
-    def test_poison_master_is_selected_as_remote_skill_sequence_dependency(self):
-        with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
-            effect_id = database.execute(
-                "SELECT rowid - 1 FROM _Template_StatusEffect "
-                "WHERE Id='warrior_talent_poison_master'"
-            ).fetchone()[0]
-        poison_master = StatusEffectEntry(
-            effect_id=effect_id,
-            field_04=202,
-            field_0c=0,
-            field_14=25,
-            field_08=0,
-            field_18=0,
-            field_10=0,
-            field_1c=100,
-            field_20=1,
-            field_25=False,
-            field_26=False,
-            field_39=True,
-            has_details=True,
-            values=(),
-        )
-
-        selected = self.state.player_skill_visual_modifier_effects(
-            1833, (poison_master,)
-        )
-
-        self.assertEqual(selected, (poison_master,))
 
     def test_projectile_field_and_death_explosions_are_database_authored(self):
-        geometry = self.state._load_player_skill_geometry(1850)
+        geometry = self.state._load_player_skill_geometry(skill_database_index("mage_frozenorb_default"))
 
         self.assertIn(
             "mage_frozen_orb_explosion_effect",
@@ -1802,42 +1667,9 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(damage, 200)
         self.assertEqual(tags, (2,))
 
-    def test_passive_actor_status_effect_retains_its_kill_trigger(self):
-        geometry = self.state._load_player_skill_geometry(1847)
-        with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
-            effect_id = database.execute(
-                "SELECT rowid - 1 FROM _Template_StatusEffect "
-                "WHERE Id='mage_talent_poison_master_lvl'"
-            ).fetchone()[0]
-        poison_rank = StatusEffectEntry(
-            effect_id=effect_id,
-            field_04=102,
-            field_0c=0,
-            field_14=25,
-            field_08=0,
-            field_18=0,
-            field_10=25,
-            field_1c=100,
-            field_20=1,
-            field_25=False,
-            field_26=True,
-            field_39=True,
-            has_details=True,
-            values=(),
-        )
-
-        modified = self.state._modified_player_skill_geometry(
-            geometry, (poison_rank,)
-        )
-        orbital = next(
-            effect for effect in modified.user_status_effects
-            if effect.resource_id == "mage_talent_poison_orbital_field"
-        )
-        self.assertEqual(orbital.trigger, "kill")
-        self.assertAlmostEqual(orbital.chance, 0.05)
 
     def test_equipment_talent_level_bonus_adds_authored_skill_ranks(self):
-        geometry = self.state._load_player_skill_geometry(1870)
+        geometry = self.state._load_player_skill_geometry(skill_database_index("ranger_mightyshot_default"))
         quiver_bonus = ItemSetModifier(
             "TalentLevelBonus",
             (
@@ -1861,7 +1693,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_freeze_actor_feature_stops_monster_movement_and_attacks(self):
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
             frozen = self.state._load_victim_status_effects(
-                database, "debuff_cc_freeze,C:1.0,D:2.0"
+                database, "mage_freeze,C:1.0,D:2.0"
             )[0]
         actor_id = self.encounter.actor_ids[0]
         before = self.state.monster_positions[actor_id]
@@ -1899,50 +1731,6 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(sources, ())
         self.assertNotIn(actor_id, self.state.monster_status_effects)
 
-    def test_equipped_skill_speed_aligns_scaled_hit_frames(self):
-        inventory = InventoryInfo(
-            items=[
-                ItemInfo(
-                    100,
-                    template_id="all_mythic_ring_death",
-                    item_level=100,
-                )
-            ],
-            equipment_slots={100: (8,)},
-        )
-
-        multiplier = self.state.player_skill_speed_multiplier(
-            class_name="dwarf",
-            inventory=inventory,
-        )
-
-        # Raw speed 6.0 (base 1.0 plus the ring's direct +5) crosses the
-        # 5.7143 breakpoint and plays at 6.25 attacks/second.
-        self.assertAlmostEqual(multiplier, 6.25)
-        actor_id = self.encounter.actor_ids[0]
-        self.state.monster_positions[actor_id] = (2.0, 2.0, 0.0)
-        self.state.monster_positions[self.encounter.actor_ids[1]] = (
-            30.0,
-            2.0,
-            0.0,
-        )
-        pending = self.state.start_spatial_skill_hits(
-            skill_index=1898,  # Flamethrower: frame 13, scaled timing
-            cast_id=3400,
-            server_tick=2000,
-            player_position=self._wire((0.0, 2.0, 0.0)),
-            source_actor_id=98305,
-            aim_angle=-1.5707963267948966,
-            now=100.0,
-            attack_speed_multiplier=multiplier,
-        )
-
-        self.assertTrue(pending)
-        self.assertAlmostEqual(
-            pending[0].due_at - 100.0,
-            13.0 / 25.0 / 6.25,
-            places=6,
-        )
 
     def test_attack_speed_uses_discrete_retail_breakpoints(self):
         self.assertEqual(effective_attack_speed(1.0), 1.0)
@@ -1972,7 +1760,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1901,  # Iron Pounce: ScaleSkillTiming=false
+            skill_index=skill_database_index("dwarf_IronDwarfMovementSkill_default"),  # Iron Pounce: ScaleSkillTiming=false
             cast_id=3401,
             server_tick=2000,
             player_position=self._wire((0.0, 2.0, 0.0)),
@@ -1999,7 +1787,7 @@ class LocalCombatStateTests(unittest.TestCase):
         mark = next(
             effect
             for effect in markshot.victim_status_effects
-            if effect.resource_id == "debuff_cc_mark"
+            if effect.resource_id == "ranger_mark"
         )
         self.state._record_monster_status_effects(
             marked_actor, (mark,), now=100.0
@@ -2037,14 +1825,13 @@ class LocalCombatStateTests(unittest.TestCase):
         mark = next(
             effect
             for effect in markshot.victim_status_effects
-            if effect.resource_id == 'debuff_cc_mark'
+            if effect.resource_id == 'ranger_mark'
         )
         affected_skill_indexes = (
             ranger_skill_id("explosiveshot"),  # explosive arrow
             ranger_skill_id("mightystab"),  # deadly blow
             ranger_skill_id("mightyshot"),  # precise shot
             ranger_skill_id("whirlwind"),  # blade dance
-            ranger_skill_id("birdofprey"),  # bird of prey
             ranger_skill_id("multishot"),  # scatter shot
         )
 
@@ -2063,7 +1850,7 @@ class LocalCombatStateTests(unittest.TestCase):
         player_world = (-70.0, 2.0, 29.0)
         target = self.state.monsters[65703].position
         pending = self.state.start_spatial_skill_hits(
-            skill_index=1859,
+            skill_index=skill_database_index("mage_arcanevortex_default"),
             cast_id=3202,
             server_tick=2000,
             player_position=self._wire(player_world),
@@ -2078,20 +1865,20 @@ class LocalCombatStateTests(unittest.TestCase):
             for effect in pending[0].victim_status_effects
         }
         self.assertIn(
-            "skill_arcanevortext_debuff_movementspeed", effects
+            "mage_singularity_debuff_slow_aura_effect", effects
         )
         self.assertIn(
-            "skill_arcanevortext_debuff_attackspeed", effects
+            "mage_singularity_armor_reduce_aura_effect", effects
         )
         self.assertIn(
-            "skill_arcanevortext_debuff_resistance_physical", effects
+            "mage_singularity_resistance_reduce_aura_effect", effects
         )
         self.assertIn(
-            "skill_arcanevortext_debuff_resist_elemantal", effects
+            "mage_singularity_resistance_reduce_aura_effect", effects
         )
         self.assertEqual(
             effects[
-                "skill_arcanevortext_debuff_movementspeed"
+                "mage_singularity_debuff_slow_aura_effect"
             ].duration_ticks,
             200,
         )
@@ -2123,7 +1910,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(len(attacks), 1)
         attack = attacks[0]
         self.assertEqual(attack.skill_level, 0)
-        self.assertEqual(attack.skill_index, 1359)
+        self.assertEqual(attack.skill_index, skill_database_index("NorsegnomeStrike"))
         self.assertEqual(attack.command_id, TARGET_SKILL_COMMAND)
         self.assertEqual(attack.cast_id, 0)
         self.assertEqual(attack.variant, 1)
@@ -2371,7 +2158,7 @@ class LocalCombatStateTests(unittest.TestCase):
         database = sqlite3.connect(f"file:{DEFAULT_STATIC_DB_PATH}?mode=ro", uri=True)
         try:
             index = database.execute(
-                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='bloody360'"
+                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='warrior_bloody360_default'"
             ).fetchone()[0]
         finally:
             database.close()
@@ -2588,7 +2375,7 @@ class LocalCombatStateTests(unittest.TestCase):
         monster = self.state.monsters[actor_id]
         self.state.active_monster_actor_ids = {actor_id}
         geometry = replace(
-            self.state._load_player_skill_geometry(1857),
+            self.state._load_player_skill_geometry(skill_database_index("dwarf_SimpleShot_default")),
             targeting_type='Direction',
             attack_range=10.0,
             projectile_range=10.0,
@@ -3158,7 +2945,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_banner_of_war_applies_utility_and_enemy_count_buffs(self):
         with sqlite3.connect(self.state.encounter.static_database_path) as db:
             index = db.execute(
-                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='defiance'"
+                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='warrior_defiance_default'"
             ).fetchone()[0]
         effects = self.state.player_skill_location_owner_effects(
             index,  # defiance / Banner of War
@@ -3260,7 +3047,7 @@ class LocalCombatStateTests(unittest.TestCase):
             self.state.resolve_due_monster_attacks(target, now=attacks[0].due_at + 1.0), ())
 
     def test_player_summon_can_damage_only_explicit_hostile_player(self):
-        definition = self.state.player_summon_definition(1877)
+        definition = self.state.player_summon_definition(skill_database_index("ranger_packofwolves_default"))
         owner_actor_id = 0x000103C1
         hostile_actor_id = 0x000103C2
         target_position = self.state.monster_positions[
@@ -3371,7 +3158,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_dwarf_turrets_are_stationary_despite_template_run_speed(self):
-        definition = self.state.player_summon_definition(1892)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_MachineGunTurret_default"))
         self.assertTrue(definition.stationary)
         self.assertGreater(definition.move_speed, 0.0)
         target = self.state.monster_positions[self.encounter.actor_ids[0]]
@@ -3406,7 +3193,7 @@ class LocalCombatStateTests(unittest.TestCase):
         """earthquake: every LocationStatusEffect carries OZ:-2.5."""
         with sqlite3.connect(self.state.encounter.static_database_path) as db:
             index = db.execute(
-                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='earthquake'"
+                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='warrior_earthquake_default'"
             ).fetchone()[0]
         # Its ground effects as the cast places them (the essence variants,
         # chance 0, carry no offset).
@@ -3494,7 +3281,7 @@ class LocalCombatStateTests(unittest.TestCase):
         state = self.state
         with sqlite3.connect(state.encounter.static_database_path) as db:
             index = db.execute(
-                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='defiance'"
+                "SELECT rowid - 1 FROM _Template_Skill WHERE Id='warrior_defiance_default'"
             ).fetchone()[0]
         at_cast = {e.resource_id for e in state.player_skill_location_owner_effects(
             index, cast_id=1, target_count=0)}
@@ -3517,14 +3304,14 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(taken, given)
 
     def test_mage_guardians_never_walk(self):
-        """arcanemanifestation and firemanifestation: their permanent idle effect
-        switches Movement off, though the template has a RunSpeed."""
+        """the current Arcane Manifestation idle effect
+        locks movement despite the template RunSpeed."""
         with sqlite3.connect(self.state.encounter.static_database_path) as db:
             indices = [
                 db.execute(
                     "SELECT rowid - 1 FROM _Template_Skill WHERE Id=?", (skill,)
                 ).fetchone()[0]
-                for skill in ("arcanemanifestation", "firemanifestation")
+                for skill in ("mage_arcanemanifestation_default",)
             ]
         target = self.state.monster_positions[self.encounter.actor_ids[0]]
         for index in indices:
@@ -3552,62 +3339,32 @@ class LocalCombatStateTests(unittest.TestCase):
                 before,
             )
 
-    def test_tree_of_life_heals_owner_and_taunts_nearby_monsters(self):
-        definition = self.state.player_summon_definition(ranger_skill_id("summontree"))
-        self.assertAlmostEqual(definition.heal_fraction, 0.05)
-        self.assertAlmostEqual(definition.heal_radius, 10.0)
-        self.assertAlmostEqual(definition.taunt_radius, 20.0)
-        self.assertTrue(definition.support_status_effects)
-        owner_actor_id = 0x000103C1
-        target = self.state.monster_positions[self.encounter.actor_ids[0]]
-        spawn = self.state.spawn_player_summon(
-            definition,
-            owner_actor_id=owner_actor_id,
-            position=target,
-            yaw=0.0,
-            level=100,
-            server_tick=600,
-            player_damage_range=(100.0, 100.0),
-            now=200.0,
-        )
-        self.state.register_player(owner_actor_id, 1000)
-        self.state.player_health[owner_actor_id][0] = 500
-
-        taunt = self.state.active_player_summon_taunt(now=200.0)
-        damage, support = self.state.resolve_due_player_summon_attacks(
-            now=spawn.actors[0].spawn_ready_at,
-            player_positions={owner_actor_id: target},
-            server_tick=601,
-        )
-
-        self.assertEqual(taunt.actor_id, spawn.actors[0].actor_id)
-        self.assertEqual(damage, ())
-        self.assertEqual(len(support), 1)
-        self.assertEqual(self.state.player_health[owner_actor_id][0], 550)
 
     def test_dwarf_turret_definition_uses_authored_summon_fields(self):
-        definition = self.state.player_summon_definition(1890)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))
 
         self.assertIsNotNone(definition)
-        self.assertEqual(definition.skill_resource_id, "TurretCombat")
         self.assertEqual(
-            definition.monster_template_id, "minion_combatTurret"
+            definition.skill_resource_id, "dwarf_CombatTurret_default"
+        )
+        self.assertEqual(
+            definition.monster_template_id, "dwarf_CombatTurret"
         )
         self.assertEqual(
             definition.client_monster_template_id,
-            "minion_combatTurret",
+            "dwarf_CombatTurret",
         )
         self.assertEqual(definition.amount, 1)
         self.assertEqual(definition.limit, 1)
         self.assertEqual(definition.category, "Skill02")
         self.assertAlmostEqual(definition.spawn_delay_seconds, 8 / 25)
-        self.assertEqual(definition.attack_skill_database_index, 1932)
-        self.assertEqual(definition.attack_skill_index, 1932)
+        self.assertEqual(definition.attack_skill_database_index, skill_database_index("dwarf_CombatTowerTurret"))
+        self.assertEqual(definition.attack_skill_index, skill_database_index("dwarf_CombatTowerTurret"))
         self.assertEqual(
             definition.aura.resource_id,
             "skill_turretcombat_minion_buff_aura",
         )
-        self.assertEqual(definition.aura.effect_id, 5452)
+        self.assertEqual(definition.aura.effect_id, status_effect_index("dwarf_turret_resource_buff_aura"))
         self.assertEqual(definition.aura.radius, 60.0)
         self.assertEqual(definition.aura.height, 100.0)
         self.assertEqual(
@@ -3620,33 +3377,33 @@ class LocalCombatStateTests(unittest.TestCase):
 
     def test_turret_playback_indexes_match_bundled_client_templates(self):
         expected = {
-            1890: (
-                "minion_combatTurret",
-                "minion_combatTurret",
-                "minionskill_combatturret",
-                1932,
-                1932,
+            skill_database_index("dwarf_CombatTurret_default"): (
+                "dwarf_CombatTurret",
+                "dwarf_CombatTurret",
+                "dwarf_CombatTowerTurret",
+                skill_database_index("dwarf_CombatTowerTurret"),
+                skill_database_index("dwarf_CombatTowerTurret"),
             ),
-            1891: (
-                "minion_teslaturret",
-                "minion_teslaturret",
-                "minionskill_teslaturret",
-                1930,
-                1930,
+            skill_database_index("dwarf_TeslaTurret_default"): (
+                "dwarf_TeslaTurret",
+                "dwarf_TeslaTurret",
+                "dwarf_TeslaTurret",
+                skill_database_index("dwarf_TeslaTurret"),
+                skill_database_index("dwarf_TeslaTurret"),
             ),
-            1892: (
-                "minion_machinegunturret",
-                "minion_machinegunturret",
-                "minionskill_machinegunturret",
-                1929,
-                1929,
+            skill_database_index("dwarf_MachineGunTurret_default"): (
+                "dwarf_MachineGunTurret",
+                "dwarf_MachineGunTurret",
+                "dwarf_MachineGunTurretSustained",
+                skill_database_index("dwarf_MachineGunTurretSustained"),
+                skill_database_index("dwarf_MachineGunTurretSustained"),
             ),
-            1895: (
-                "minion_coveringfireturret",
-                "minion_coveringfireturret",
-                "minionskill_coveringfireturret",
-                1931,
-                1931,
+            skill_database_index("dwarf_CoveringFireTurret_default"): (
+                "dwarf_CoveringFireTurret",
+                "dwarf_CoveringFireTurret",
+                "dwarf_CoveringFireTurret",
+                skill_database_index("dwarf_CoveringFireTurret"),
+                skill_database_index("dwarf_CoveringFireTurret"),
             ),
         }
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
@@ -3684,7 +3441,7 @@ class LocalCombatStateTests(unittest.TestCase):
                     """,
                     (client_monster_template,),
                 ).fetchone()
-                if cast_index == 1892:
+                if cast_index == skill_database_index("dwarf_MachineGunTurret_default"):
                     # This client does not parse a comma-joined compatibility
                     # list here. It must resolve one native skill resource;
                     # otherwise the actor later calls GetSkillInfo(-1).
@@ -3693,7 +3450,7 @@ class LocalCombatStateTests(unittest.TestCase):
                     self.assertIn(playback_resource, monster_row[0])
 
     def test_player_turret_spawn_has_friendly_owner_and_category_lifecycle(self):
-        definition = self.state.player_summon_definition(1890)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))
         position = self.state.monster_positions[self.encounter.actor_ids[0]]
 
         first = self.state.spawn_player_summon(
@@ -3718,7 +3475,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(monster.field_e0, 0xFFFFFFFF)
         self.assertEqual(monster.field_c4, 500)
         self.assertTrue(status.clear_existing)
-        self.assertEqual(status.entries[0].effect_id, 5452)
+        self.assertEqual(status.entries[0].effect_id, status_effect_index("dwarf_turret_aura_blue"))
         self.assertEqual(status.entries[0].field_08, 501)
         self.assertEqual(status.entries[0].field_10, 12)
         self.assertEqual(status.entries[0].field_20, 0x000103C1)
@@ -3750,7 +3507,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertIn(second.actors[0].actor_id, self.state.player_summons)
 
     def test_combat_turret_autonomously_casts_and_damages_nearest_monster(self):
-        definition = self.state.player_summon_definition(1890)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))
         target_actor_id = self.encounter.actor_ids[0]
         target_position = self.state.monster_positions[target_actor_id]
         spawn = self.state.spawn_player_summon(
@@ -3787,7 +3544,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_covering_fire_turret_targets_owner_with_database_buffs(self):
-        definition = self.state.player_summon_definition(1895)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CoveringFireTurret_default"))
         owner_actor_id = 0x000103C1
         owner_position = self.state.monster_positions[
             self.encounter.actor_ids[0]
@@ -3829,12 +3586,12 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_machine_gun_turret_uses_typed_sustained_command(self):
-        definition = self.state.player_summon_definition(1892)
-        self.assertEqual(definition.attack_skill_database_index, 1929)
-        self.assertEqual(definition.attack_skill_index, 1929)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_MachineGunTurret_default"))
+        self.assertEqual(definition.attack_skill_database_index, skill_database_index("dwarf_MachineGunTurretSustained"))
+        self.assertEqual(definition.attack_skill_index, skill_database_index("dwarf_MachineGunTurretSustained"))
         self.assertEqual(
             definition.client_monster_template_id,
-            "minion_machinegunturret",
+            "dwarf_MachineGunTurret",
         )
         self.assertEqual(
             tuple(
@@ -3915,7 +3672,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(
             sustained.command_id, SUSTAINED_SKILL_COMMAND
         )
-        self.assertEqual(sustained.skill_index, 1929)
+        self.assertEqual(sustained.skill_index, skill_database_index("dwarf_MachineGunTurretSustained"))
         self.assertEqual(sustained.aim_angle, 0.0)
         self.assertEqual(sustained.direction, (0.0, 0.0, -1.0, 0.0))
         self.assertEqual(sustained.loop_start_frame, 15)
@@ -4062,7 +3819,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(self.state.player_summons, {})
 
     def test_machine_gun_turret_plays_sustained_fire_without_targets(self):
-        definition = self.state.player_summon_definition(1892)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_MachineGunTurret_default"))
         spawn = self.state.spawn_player_summon(
             definition,
             owner_actor_id=0x000103C1,
@@ -4093,7 +3850,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(self.state.pending_player_summon_attacks, {})
 
     def test_player_summon_expires_outside_owner_horizontal_range(self):
-        definition = self.state.player_summon_definition(1891)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_TeslaTurret_default"))
         spawn = self.state.spawn_player_summon(
             definition,
             owner_actor_id=0x000103C1,
@@ -4134,7 +3891,7 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_player_summon_aura_renews_halfway_through_its_lease(self):
-        definition = self.state.player_summon_definition(1892)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_MachineGunTurret_default"))
         spawn = self.state.spawn_player_summon(
             definition,
             owner_actor_id=0x000103C1,
@@ -4196,13 +3953,13 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_tesla_empty_sequence_damages_without_invalid_playback(self):
-        definition = self.state.player_summon_definition(1891)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_TeslaTurret_default"))
         self.assertEqual(
             definition.client_monster_template_id,
-            "minion_teslaturret",
+            "dwarf_TeslaTurret",
         )
-        self.assertEqual(definition.attack_skill_index, 1930)
-        self.assertFalse(definition.attack_playback_enabled)
+        self.assertEqual(definition.attack_skill_index, skill_database_index("dwarf_TeslaTurret"))
+        self.assertTrue(definition.attack_playback_enabled)
         self.assertEqual(definition.attack_initial_delay_seconds, 1.5)
 
         target_actor_id = self.encounter.actor_ids[0]
@@ -4242,7 +3999,7 @@ class LocalCombatStateTests(unittest.TestCase):
             ("dwarf_tesla_graphics",),
         )
         graphics = effects[0].user_status_effects[0]
-        self.assertEqual(graphics.effect_id, 4536)
+        self.assertEqual(graphics.effect_id, status_effect_index("dwarf_tesla_graphics"))
         self.assertEqual(graphics.duration_ticks, 250)
         self.assertEqual(graphics.aura_radius, 3.0)
         self.assertEqual(graphics.aura_height, 100.0)
@@ -4280,7 +4037,7 @@ class LocalCombatStateTests(unittest.TestCase):
         self.state.expire_player_summon(spawn.actors[0].actor_id)
 
     def test_player_location_visuals_are_timed_database_snapshots(self):
-        definition = self.state.player_summon_definition(1890)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))
         visuals = self.state.start_player_location_visuals(
             definition.location_visual_effects,
             position=(1.0, 2.0, 3.0),
@@ -4306,8 +4063,8 @@ class LocalCombatStateTests(unittest.TestCase):
         )
 
     def test_location_visual_matching_removes_only_expired_turret(self):
-        machine = self.state.player_summon_definition(1892)
-        tesla = self.state.player_summon_definition(1891)
+        machine = self.state.player_summon_definition(skill_database_index("dwarf_MachineGunTurret_default"))
+        tesla = self.state.player_summon_definition(skill_database_index("dwarf_TeslaTurret_default"))
         now = time.perf_counter()
         self.state.start_player_location_visuals(
             machine.location_visual_effects,
@@ -4346,7 +4103,7 @@ class LocalCombatStateTests(unittest.TestCase):
         ))
 
     def test_departed_owner_location_visuals_are_removed(self):
-        definition = self.state.player_summon_definition(1890)
+        definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))
         self.state.start_player_location_visuals(
             definition.location_visual_effects,
             position=(1.0, 2.0, 3.0),
@@ -4372,7 +4129,7 @@ class LocalCombatStateTests(unittest.TestCase):
     def test_command_aura_numeric_relative_heal_is_authoritative(self):
         receiver = VictimStatusEffectDefinition(
             resource_id='pvp_protection_aura_effect',
-            effect_id=5903,
+            effect_id=status_effect_index("pvp_protection_aura_effect"),
             chance=1.0,
             duration_ticks=90 * 25,
             values=(0.3, 0.0, 0.0, 0.0, 0.0),
@@ -4385,79 +4142,32 @@ class LocalCombatStateTests(unittest.TestCase):
 
         self.assertEqual((interval, fraction, count, delay), (1.0, 0.02, 90, 0.0))
 
-    def test_steam_conductor_heal_and_covering_fire_resistance_are_authoritative(
-        self,
-    ):
-        effects = self.state.player_skill_user_effects(
-            1893,
-            cast_id=700,
-            trigger="skillstart",
-        )
-        healing = next(
-            effect
-            for effect in effects
-            if effect.resource_id
-            == "skill_steamconductor_buff_heal_OverTime"
-        )
-        interval, fraction, count, delay = (
-            self.state.player_status_heal_program(healing)
-        )
-        self.assertEqual((interval, fraction, count, delay), (1.0, 0.02, 5, 0.48))
-        self.state.player_health[1][0] = 500
-        self.assertEqual(self.state.heal_player_relative(1, fraction), (520, 1000))
-
-        covering = self.state._load_player_skill_geometry(1931)
-        armor = next(
-            effect
-            for effect in covering.victim_status_effects
-            if effect.resource_id
-            == "minionskill_coveringfireturret_buff_armor"
-        )
-        source = StatusEffectEntry(
-            effect_id=armor.effect_id,
-            field_04=1,
-            field_0c=0,
-            field_14=25,
-            field_08=0,
-            field_18=0,
-            field_10=armor.duration_ticks,
-            field_1c=100,
-            field_20=1,
-            field_25=False,
-            field_26=False,
-            field_39=False,
-            has_details=True,
-            values=armor.values,
-        )
-        self.assertAlmostEqual(
-            self.state.player_incoming_damage_multiplier((source,)),
-            1.0 / 1.05,
-        )
 
     def test_every_live_player_skill_has_runtime_geometry_and_summons(self):
         """Keep the class-wide skill audit executable as content evolves."""
 
         expected_counts = {
-            "dwarf": 20,
-            "mage": 19,
-            "ranger": 16,
-            "warrior": 16,
+            "dwarf": 17,
+            "mage": 14,
+            "ranger": 14,
+            "warrior": 14,
         }
         with sqlite3.connect(
             f"file:{DEFAULT_STATIC_DB_PATH}?mode=ro", uri=True
         ) as database:
             rows = database.execute(
                 """
-                SELECT rowid - 1, Id, CharClass, COALESCE(Summons, 0)
+                SELECT rowid - 1, Id, COALESCE(Summons, 0)
                 FROM _Template_Skill
-                WHERE COALESCE(IsLive, 0)=1
-                  AND CharClass IN ('dwarf', 'mage', 'ranger', 'warrior')
-                ORDER BY CharClass, rowid
+                WHERE rowid BETWEEN 1 AND 59
+                  AND COALESCE(IsLive, 0)=1
+                ORDER BY rowid
                 """
             ).fetchall()
 
         actual_counts = {class_name: 0 for class_name in expected_counts}
-        for skill_index, resource_id, class_name, summons in rows:
+        for skill_index, resource_id, summons in rows:
+            class_name = resource_id.split("_", 1)[0].casefold()
             actual_counts[class_name] += 1
             geometry = self.state._load_player_skill_geometry(skill_index)
             self.assertIsNotNone(

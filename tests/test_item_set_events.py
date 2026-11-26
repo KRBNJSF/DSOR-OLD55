@@ -165,7 +165,7 @@ def test_low_health_parent_enables_only_the_equipped_temple_torso_guardian(sets,
 def test_real_twentieth_cny_stack_starts_hidden_skill_effect_once(sets, wearer):
     wearer.gameplay_item_set_evaluation = evaluate(sets, "set_cny2026_warrior")
     skill_index = readonly_db.connect(DEFAULT_STATIC_DB_PATH).execute(
-        "SELECT rowid-1 FROM _Template_Skill WHERE Id='angrystrike'",
+        "SELECT rowid-1 FROM _Template_Skill WHERE Id='warrior_angrystrike_default'",
     ).fetchone()[0]
     # The set's modUE enables angrystrike's own ``ON:Hit`` entry; the skill
     # column is its single delivery and delivery runs it as a set program.
@@ -254,7 +254,9 @@ def test_authored_stack_alias_fires_once_at_crossing(wearer, resource, event, ca
 
 
 @pytest.mark.parametrize("resource,available,expected", [
-    ("frozenorb", 100, 1), ("frozenorb", 0, 0), ("magicmissile", 100, 0),
+    ("mage_frozenorb_default", 100, 1),
+    ("mage_frozenorb_default", 0, 0),
+    ("mage_magicmissile_default", 100, 0),
 ])
 def test_resource_event_requires_real_accepted_cost(wearer, resource, available, expected):
     combat = wearer.gameplay_combat_state
@@ -278,7 +280,7 @@ def test_paid_resource_event_survives_outbound_failure(wearer):
     combat.register_player(wearer.gameplay_remote_actor_id, 1000,
                            maximum_resource=100, current_resource=100)
     index = readonly_db.connect(DEFAULT_STATIC_DB_PATH).execute(
-        "SELECT rowid-1 FROM _Template_Skill WHERE Id='frozenorb'",
+        "SELECT rowid-1 FROM _Template_Skill WHERE Id='mage_frozenorb_default'",
     ).fetchone()[0]
     wearer.send_reliable_ordered.side_effect = OSError("send failed")
     with patch.object(item_set_events, "dispatch_item_set_event") as dispatch:

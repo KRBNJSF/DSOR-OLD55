@@ -488,6 +488,50 @@ class CharacterSelectionService:
             f"{reason} (deny reason {deny_reason})"
         )
 
+    def _resolve_editor_andermant(self, s: Session | None) -> int:
+        """The Andermant balance the creation editor must display.
+
+        The editor's ``fields_84[3]`` used to be the serializer's constant
+        (1362), so every account saw that number regardless of its wallet.
+        It has to be the connected account's shared balance: its wallet when
+        one exists, otherwise the balance its first character resolves to.
+        An unidentified connection has no wallet of its own, so it falls back
+        to the configured starter amount rather than another account's money.
+        """
+
+        try:
+            from dso_server.gameplay.starter_config import load_starter_config
+            default_andermant = int(
+                (load_starter_config().get("currencies") or {}).get(
+                    "andermant", 100_000_000
+                )
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            default_andermant = 100_000_000
+
+        store = getattr(self, "account_store", None)
+        if store is None or s is None:
+            return default_andermant
+
+        account_id = getattr(s, "account_id", None)
+        wallets = getattr(store, "account_wallets", {})
+        if account_id is not None and account_id in wallets:
+            return int(wallets[account_id])
+
+        owned = self._owned_character_ids(s)
+        if owned:
+            from dso_server.protocol.player_init_protocol import CurrencyChanged
+            try:
+                return int(
+                    store.currency_for_character(
+                        int(owned[0]),
+                        CurrencyChanged(default_andermant, 0, (0, 0, 0), 0, False),
+                    ).andermant
+                )
+            except (KeyError, ValueError, TypeError):
+                pass
+        return default_andermant
+
     def _open_character_generation_editor(
             self, s: Session, *, reason: str, force: bool = False) -> bool:
         """Send operation 2, which opens and initializes the client editor.
@@ -514,6 +558,7 @@ class CharacterSelectionService:
         response = character_generation_editor_response(
             locale=self.character_selection.locale,
             preview_id=preview_id,
+            andermant=self._resolve_editor_andermant(s),
         )
         self._send_character_generation_packet(
             s, response, label="character-generation-editor"
@@ -615,6 +660,9 @@ class CharacterSelectionService:
         # roster made every new account full as soon as the configured
         # characters existed, which is what denied creation to fresh accounts.
         owned = self._owned_character_ids(s)
+        # Resolve the wallet-backed balance outside the roster transaction:
+        # it reads the starter config and the account store.
+        initial_andermant = self._resolve_editor_andermant(s)
         with self.character_roster_lock:
             occupied = (
                 len(owned)
@@ -645,7 +693,7 @@ class CharacterSelectionService:
                     body_stature=request.body_stature,
                     character_id=character_id,
                     unknown_u32_a=0,
-                    premium_currency=100_000_000,
+                    premium_currency=initial_andermant,
                     progression_u64=0,
                     progression_u32=0,
                     level=1,

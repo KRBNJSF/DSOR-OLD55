@@ -9,6 +9,7 @@ from dso_server.protocol.combat_protocol import BULLET_SKILL_COMMAND, BulletSkil
 from dso_server.gameplay.combat_entities import CombatEntity, plan_entity_skill
 from dso_server.services.base import CharacterService
 from dso_server.services import player_combat
+from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 from dso_server.tests import test_pvp_player_effects as player_fixtures
 from dso_server.tests import test_local_combat_state as monster_fixtures
 
@@ -18,7 +19,7 @@ class EntityPlanningTests(unittest.TestCase):
         fixture = monster_fixtures.LocalCombatStateTests()
         fixture.setUp()
         self.geometry = replace(
-            fixture.state._load_player_skill_geometry(10 if fixture.state._load_player_skill_geometry(1849) is None else 1849),
+            fixture.state._load_player_skill_geometry(db_skill_index("mage_iceball_default")),
             impact_count=1, bullet_count=1, reproduction_count=0,
             impact_radius=0.0, location_status_effects=(), location_visual_effects=(),
             bullet_death_effects=(), start_offset=(0.0, 0.0, 0.0, 0.0),
@@ -160,7 +161,7 @@ class MixedEntityCastTests(unittest.TestCase):
         for actor in self.combat.encounter.actor_ids:
             self.combat.monster_positions[actor] = (100.0, 0.0, 100.0)
         self.combat.monster_positions[self.monster] = (25.0, 0.0, 53.0)
-        s_id = 10 if self.combat._load_player_skill_geometry(1849) is None else 1849
+        s_id = db_skill_index("mage_iceball_default")
         self.source.gameplay_skill_book_ids = {s_id}
         self.source.gameplay_spawned_monster_actor_ids = set(self.combat.encounter.actor_ids)
         self.source.gameplay_delivered_monster_positions = dict(self.combat.monster_positions)
@@ -174,6 +175,7 @@ class MixedEntityCastTests(unittest.TestCase):
 
     def cast(self):
         stats = SimpleNamespace(minimum_damage=10.0, maximum_damage=10.0,
+                                pvp_damage_range=(10.0, 10.0),
                                 critical_hit_chance=0.0, critical_damage_multiplier=2.0, attack_speed=1.0,
                                 skill_modifier_sources=())
         with patch.object(player_combat, "decode_bullet_skill", return_value=self.skill), \

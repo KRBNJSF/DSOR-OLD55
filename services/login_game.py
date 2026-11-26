@@ -182,6 +182,17 @@ class LoginGameServer(DispatchService, LoginServer):
             spawn_position=spawn_position,
             login_handoff=login_handoff,
         )
+        instance_manager = getattr(self, "instance_manager", None)
+        if instance_manager is not None:
+            try:
+                # Start the destination process while the client is loading
+                # the map, not inside the reconnect packet handler.
+                instance_manager.prewarm_map_worker(map_name)
+            except Exception as exc:
+                print(
+                    f"[DrasaOnlineLoginServer] map worker prewarm failed "
+                    f"for {map_name}; using normal startup on demand: {exc}"
+                )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] armed {client_ip} for "
             f"{'login handoff on' if login_handoff else 'gameplay on'} "
@@ -294,6 +305,24 @@ class LoginGameServer(DispatchService, LoginServer):
             return
         if not s.gameplay_mode and claimed is not None and claimed.login_handoff:
             map_name = claimed.map_name or DEFAULT_GAMEPLAY_MAP
+            instance_manager = getattr(self, "instance_manager", None)
+            if instance_manager is not None:
+                try:
+                    worker_port = instance_manager.route_player_to_map(
+                        s.addr, claimed
+                    )
+                except Exception as exc:
+                    # Keep the already-armed in-process route as fallback.
+                    worker_port = None
+                    print(
+                        "[DrasaOnlineLoginServer] map worker routing failed; "
+                        f"using the default gameplay service: {exc}"
+                    )
+                if worker_port is not None:
+                    print(
+                        f"[DrasaOnlineLoginServer] prepared map worker "
+                        f"UDP/{worker_port} for {map_name}"
+                    )
             # This is login -> gameplay, not login -> character selection.
             # The SwitchMap flag must stay false so ConnectState retains the
             # game-map/loading state and constructs IngameWidget on arrival.
@@ -308,6 +337,33 @@ class LoginGameServer(DispatchService, LoginServer):
             )
             return
         if s.gameplay_mode or claimed is not None:
+            if (
+                claimed is not None
+                and not claimed.login_handoff
+                and getattr(self, "instance_manager", None) is not None
+            ):
+                try:
+                    worker_port = self.instance_manager.route_player_to_map(
+                        s.addr, claimed
+                    )
+                except Exception as exc:
+                    worker_port = None
+                    print(
+                        "[DrasaOnlineLoginServer] direct map worker routing "
+                        f"failed; keeping the current route: {exc}"
+                    )
+                if worker_port is not None:
+                    redirect = switch_map_payload(
+                        self.char_server_addr,
+                        enter_character_selection=False,
+                    )
+                    s.send_wire_first_delivery_second(b"\x88", redirect)
+                    print(
+                        f"[DrasaOnlineLoginServer] moved {claimed.map_name} "
+                        f"to map worker UDP/{worker_port} via "
+                        f"{self.char_server_addr}"
+                    )
+                    return
             s.gameplay_mode = True
             CharacterServer._bind_gameplay_route(s, claimed, claimed=True)
             map_name = s.gameplay_map or DEFAULT_GAMEPLAY_MAP

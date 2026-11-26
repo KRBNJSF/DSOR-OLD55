@@ -824,6 +824,7 @@ def apply_quest_event(
     count: int = 1,
     rng: random.Random | None = None,
     drop_amount_bonus: ModifierAmounts = ModifierAmounts(),
+    group_only: bool = False,
 ) -> QuestEventResult:
     """Feed one world event into a quest and return what changed.
 
@@ -850,6 +851,8 @@ def apply_quest_event(
         # a second per pickup, during which casts and moves waited).
         any_matched = False
         for task in active_tasks(quest, progress):
+            if group_only and not task.group:
+                continue
             before = task.counter(progress.tokens)
             implicit_explore_match = (
                 kind == "trigger"
@@ -892,6 +895,7 @@ def apply_quest_event(
                         inner = apply_quest_event(
                             quest, progress, "collect", drop.item_id,
                             count=drop.amount, rng=rng, drop_amount_bonus=drop_amount_bonus,
+                            group_only=group_only,
                         )
                         changes.extend(inner.changes)
                         drops.extend(inner.drops)

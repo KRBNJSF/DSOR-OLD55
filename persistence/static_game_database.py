@@ -28,6 +28,78 @@ from dso_server.protocol.character_selection import (
 )
 
 
+# The legacy database names its character-creation preview pieces after the
+# model they show, but several of them carry ``ShoulderSlot`` in
+# ``_Template_Item.SlotType``. The editor draws a piece from the slot the
+# client resolves for it, so those entries all land on the shoulder and the
+# body, hands and feet never render: the warrior and ranger editors show a
+# shoulderpad and a weapon only. The slot the identifier names is the one the
+# preview actually needs, so a mismatched entry is served with this class's
+# authored counterpart for that slot instead of a piece the client will stack.
+_CHARGEN_IDENTIFIER_SLOTS = (
+    ("2h_weapon", "RightHandSlot,LeftHandSlot"),
+    ("1h_weapon", "RightHandSlot"),
+    ("rh_", "RightHandSlot"),
+    ("offhand", "LeftHandSlot"),
+    ("lh_", "LeftHandSlot"),
+    ("quiver", "LeftHandSlot"),
+    ("helmet", "HelmetSlot"),
+    ("shoulder", "ShoulderSlot"),
+    ("torso", "TorsoSlot"),
+    ("gloves", "GlovesSlot"),
+    ("boots", "BootsSlot"),
+    ("backitem", "CloakSlot"),
+    ("cloak", "CloakSlot"),
+)
+
+# One authored starter piece per class and slot, used when a preview entry's
+# own slot disagrees with its identifier.  These are the basic set the same
+# database hands every new character.
+_CHARGEN_DEFAULTS = {
+    "warrior": {
+        "HelmetSlot": "warrior_basic_helmet_02",
+        "ShoulderSlot": "warrior_basic_shoulders_02",
+        "TorsoSlot": "warrior_basic_torso_02",
+        "GlovesSlot": "warrior_basic_gloves_02",
+        "BootsSlot": "warrior_basic_boots_02",
+        "CloakSlot": "warrior_basic_backitem_02_introduction",
+    },
+    "mage": {
+        "HelmetSlot": "mage_basic_helmet_02",
+        "ShoulderSlot": "mage_basic_shoulders_02",
+        "TorsoSlot": "mage_basic_torso_02",
+        "GlovesSlot": "mage_basic_gloves_02",
+        "BootsSlot": "mage_basic_boots_02",
+        "CloakSlot": "mage_basic_backitem_02_introduction",
+    },
+    "ranger": {
+        "HelmetSlot": "ranger_basic_helmet_02",
+        "ShoulderSlot": "ranger_basic_shoulders_02",
+        "TorsoSlot": "ranger_basic_torso_02",
+        "GlovesSlot": "ranger_basic_gloves_02",
+        "BootsSlot": "ranger_basic_boots_02",
+        "CloakSlot": "ranger_basic_backitem_02_introduction",
+        "LeftHandSlot": "ranger_basic_lh_defensequiver_02",
+    },
+    "dwarf": {
+        "HelmetSlot": "dwarf_basic_helmet_02",
+        "ShoulderSlot": "dwarf_basic_shoulders_02",
+        "TorsoSlot": "dwarf_basic_torso_02",
+        "GlovesSlot": "dwarf_basic_gloves_02",
+        "BootsSlot": "dwarf_basic_boots_02",
+        "CloakSlot": "dwarf_basic_backitem_02_introduction",
+    },
+}
+
+
+def _chargen_identifier_slot(item_id: str) -> str:
+    lowered = item_id.lower()
+    for token, slot in _CHARGEN_IDENTIFIER_SLOTS:
+        if token in lowered:
+            return slot
+    return ""
+
+
 def _cached_content(method):
     """Cache immutable content results for one explicit database lifetime."""
 
@@ -177,11 +249,19 @@ class StaticGameDatabase:
         for that renderer; ``Items`` contains the separate gameplay starter
         inventory and duplicates the hand slots, so it is deliberately not
         included here.
+
+        A legacy database can carry a preview entry whose ``SlotType`` is not
+        the slot its identifier describes (its contents all point at
+        ``ShoulderSlot``).  The client resolves the slot from that column, so
+        serving such an entry drops the piece instead of drawing it.  Each one
+        is replaced with this class's authored counterpart for its real slot;
+        entries whose slot already agrees are served untouched.
         """
         class_name = CLASS_NAMES.get(int(class_id))
         if class_name is None:
             raise CharacterSelectionError(f"unknown class id {class_id}")
 
+        defaults = _CHARGEN_DEFAULTS.get(class_name, {})
         with closing(self._connect()) as connection:
             row = connection.execute(
                 'SELECT "CharGenItems" FROM "_Template_StartEquipment" '
@@ -209,7 +289,25 @@ class StaticGameDatabase:
                     f"{class_name} start equipment contains unknown items: "
                     + ", ".join(missing)
                 )
-        return [EquipmentRecord(item_id=item_id) for item_id in item_ids]
+            resolved = []
+            for item_id in item_ids:
+                row = connection.execute(
+                    'SELECT "SlotType" FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                    (item_id,),
+                ).fetchone()
+                actual = str(row[0] or "") if row else ""
+                wanted = _chargen_identifier_slot(item_id)
+                replacement = (
+                    defaults.get(wanted)
+                    if wanted and actual != wanted else None
+                )
+                if replacement and self._exists(
+                    connection, "_Template_Item", "Id", replacement
+                ):
+                    resolved.append(replacement)
+                elif item_id not in resolved:
+                    resolved.append(item_id)
+        return [EquipmentRecord(item_id=item_id) for item_id in resolved]
 
     def item_equipment_slots(
         self,

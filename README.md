@@ -40,6 +40,12 @@ The server targets release225_13 by default (`docs/command_ids_rel225_13.json`),
 
 The server provides the account registration/login API over HTTP on port `8080`. The admin panel uses HTTP port `8081` and listens on loopback by default. Game services use UDP ports `80`, `2190`, `2191`, and `2192`. `DSO_PUBLIC_HOST` must be reachable by game clients.
 
+### Map workers and server ticks
+
+The gameplay simulation advances at 25 ticks per second. On Windows, the server requests a 1 ms timer period so timed worker waits can keep that cadence; set `DSO_WINDOWS_TIMER_RESOLUTION_MS=0` in `.env` to leave the operating-system timer period unchanged.
+
+Per-map OS worker processes are optional. To enable the UDP dispatcher and one worker process per active map, add `DSO_MULTIPROCESS_INSTANCES=1` to `.env`. The public game endpoint stays at UDP/2192. `DSO_MAX_INSTANCE_WORKERS` sets the worker limit (default `4`); when the limit is reached, new map handoffs use the in-process gameplay server. Each worker writes its output to `data/logs/map-worker-<port>.log` and is stopped with the main server.
+
 ## Join the game with Launcher GUI
 
 The Windows launcher provides account registration, sign-in, and game startup:

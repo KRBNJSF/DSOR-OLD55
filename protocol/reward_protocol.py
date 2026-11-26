@@ -274,15 +274,29 @@ def ocp_booking_completed_key(instance_guid: bytes) -> str:
 def ocp_booking_notification_payload(
     reward: OCPBookingReward, instance_guid: bytes
 ) -> dict[str, object]:
+    return ocp_booking_notification_payloads((reward,), instance_guid)
+
+
+def ocp_booking_notification_payloads(
+    rewards: tuple[OCPBookingReward, ...], instance_guid: bytes
+) -> dict[str, object]:
+    """Build one OCP booking notification containing multiple rewards."""
     guid = bytes(instance_guid)
     if len(guid) != 16:
         raise ValueError('OCP booking GUID must contain 16 bytes')
+    values = tuple(rewards)
+    if not values:
+        raise ValueError('OCP booking notification must contain a reward')
+    items = tuple(
+        (reward.item_id, reward.amount, reward.rarity)
+        for reward in values
+    )
     transaction_id = int.from_bytes(guid[:4], 'little') & 0x7FFFFFFF
     return {
         'ingameTransactionId': transaction_id or 1,
-        'templates': reward.item_id,
-        'amounts': str(reward.amount),
-        'rarities': reward.rarity,
+        'templates': ';'.join(str(item_id) for item_id, _, _ in items),
+        'amounts': ';'.join(str(amount) for _, amount, _ in items),
+        'rarities': ';'.join(str(rarity) for _, _, rarity in items),
         'addItems': True,
         'playerCanRejectItem': False,
     }

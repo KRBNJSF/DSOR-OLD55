@@ -126,12 +126,13 @@ item and socket index. The R225 server action constants now match those
 operations. R225 socket extension is routed through the existing
 database-backed `unlock_gem_socket` mutation; its wire path still needs a
 live-client confirmation. Item upgrade operation `0x14` applies the static
-database's Smith/Enchanter price rows, debits Andermant as shown by the R225
-`itemupgradewindow2.bxml`, and publishes the upgraded item and currency
-snapshot. The client request carries the upgrade count but no workbench kind,
-so the server selects Enchanter only when the current NPC shop id identifies
-one, otherwise Smith. This transaction still needs a live R225 interaction
-confirmation.
+database's Smith/Enchanter rows to calculate the Glyphs of Power cost. The
+server consumes available Glyphs first and converts only any shortfall from
+Andermant using `_Globals.AndermantGCConversionFactor`, then publishes the
+upgraded item and currency snapshot. The client request carries the upgrade
+count but no workbench kind, so the server selects Enchanter only when the
+current NPC shop id identifies one, otherwise Smith. This transaction still
+needs a live R225 interaction confirmation.
 
 ## R225 socket modifier categories
 
@@ -456,3 +457,22 @@ applies `CurrSkillResource` StartModifiers immediately through
 `consumable-resource-tick` timer for every potion whose tick modifiers contain
 `CurrSkillResource`. Mana/regeneration/combined potions and universal lotions
 now move the resource orb as soon as they are drunk.
+
+## Character-creation preview loadout (2026-11-26)
+
+The editor renders `_Template_StartEquipment.CharGenItems` and draws each piece
+from the slot the client resolves for its item template. In this database
+several preview entries carry `ShoulderSlot` in `_Template_Item.SlotType` even
+though their identifiers name the torso, hands, feet or the ranger cloak and
+quiver, so those pieces all resolved to the shoulder and the body, hands and
+feet never rendered: warrior and ranger showed a shoulderpad and a weapon only.
+Mage and dwarf kept correct slots and were unaffected.
+
+The client loads item templates from its own `static.db4`, so the fix belongs
+on the wire, not in the file: `StaticGameDatabase.character_generation_equipment`
+replaces a mismatched preview entry with the same class's authored counterpart
+for the slot its identifier describes (`_CHARGEN_DEFAULTS`) and leaves entries
+whose slot already agrees untouched. `tests/test_character_roster.py` asserts
+every served entry resolves to the slot its name promises and that no two
+entries share one slot. The database keeps the legacy contents, so a later
+client-data sync cannot reintroduce the collision.
