@@ -25,6 +25,8 @@ from dso_server.protocol.player_init_protocol import (
     CurrencyChanged,
     FIGHTING_CAPABILITY_UPDATE_COMMAND,
     FightingCapability,
+    GROUP_XP_CHANGED_COMMAND,
+    GroupXPChanged,
     NEW_NPC_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
     SKILL_BOOK_INFO_COMMAND,
@@ -1025,6 +1027,21 @@ class PlayerInitializationWorldService:
         # item has a primary slot during LocateItem; replaying the equipment
         # map would apply each equip twice.
         followup_commands = []
+        with s.flow_lock:
+            talent_category_points = tuple(
+                s.gameplay_talent_category_points
+            )
+        if len(talent_category_points) == 4:
+            group_xp = max(0, int(talent_category_points[2]))
+            group_level = self.talent_database.progression_level(2, group_xp)
+            followup_commands.append(ServerCommand(
+                GROUP_XP_CHANGED_COMMAND,
+                GroupXPChanged(
+                    group_xp,
+                    group_level,
+                ),
+                state.local_actor_id,
+            ))
         # R225's NewPlayer schema has no keyed currency wallet. Publish a
         # complete wallet snapshot after PlayerReady so the currency pouch is
         # populated on first login and rebuilt map connections, including

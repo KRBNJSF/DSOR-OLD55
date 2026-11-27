@@ -24,7 +24,12 @@ from dso_server.protocol.commerce_protocol import (
     add_purchased_item,
     load_purchase_item_definition,
 )
-from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
+from dso_server.protocol.inventory_codec import (
+    InventoryInfo,
+    ItemInfo,
+    clear_inventory_storage_allocations,
+    retain_inventory_storage_allocations,
+)
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 
 
@@ -321,12 +326,16 @@ def open_payment_package(
 
     delta = copy.deepcopy(inventory)
     delta.items = copy.deepcopy(changed_items)
+    retain_inventory_storage_allocations(
+        delta, (item.item_id for item in changed_items),
+    )
     delta.changed_item_ids = list(changed_item_ids)
     delta.field_158 = dict(replacements)
     delta.field_1e0 = True
 
     final = copy.deepcopy(inventory)
     final.items = []
+    clear_inventory_storage_allocations(final)
     final.changed_item_ids = []
     final.field_158 = {}
     final.field_1e0 = False

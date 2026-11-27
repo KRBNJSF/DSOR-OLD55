@@ -64,6 +64,7 @@ from dso_server.gameplay.local_monster_state import (
     MonsterAttackDefinition,
     MonsterRuntimeDefinition,
     MonsterSpawnGroup,
+    _lift_sunken_spawn,
     load_player_summon_spawn,
 )
 from dso_server.gameplay.boss_encounter_policy import is_boss_rank
@@ -1252,6 +1253,7 @@ class ActivePlayerTrap:
     yaw: float
     definition: PlayerTrapDefinition
     player_damage_range: tuple[float, float]
+    pvp_damage_range: tuple[float, float]
     critical_hit_chance: float
     critical_damage_multiplier: float
     modifier_sources: tuple[object, ...]
@@ -4363,6 +4365,7 @@ class LocalCombatState:
         position: tuple[float, float, float],
         yaw: float,
         player_damage_range: tuple[float, float],
+        pvp_damage_range: tuple[float, float],
         critical_hit_chance: float,
         critical_damage_multiplier: float,
         modifier_sources: tuple[object, ...] = (),
@@ -4383,6 +4386,7 @@ class LocalCombatState:
             yaw=float(yaw),
             definition=definition,
             player_damage_range=tuple(float(value) for value in player_damage_range),
+            pvp_damage_range=tuple(float(value) for value in pvp_damage_range),
             critical_hit_chance=float(critical_hit_chance),
             critical_damage_multiplier=float(critical_damage_multiplier),
             modifier_sources=tuple(modifier_sources),
@@ -5567,18 +5571,17 @@ class LocalCombatState:
                 if definition.aura is not None
                 else None
             )
-            # Multi-summon skills (notably Wild Pack) must materialize
-            # distinct actors. The old 0.15-unit offset overlapped all three
-            # models/capsules and made three actors look like one wolf.
+            # Keep a pack's spawn formation visibly separated before its
+            # members spread to attack slots around the same target.
             if definition.amount > 1:
                 angle = (
                     float(yaw)
                     + 2.0 * math.pi * ordinal / definition.amount
                 )
                 summon_position = (
-                    grounded[0] + math.cos(angle),
+                    grounded[0] + 2.0 * math.cos(angle),
                     grounded[1],
-                    grounded[2] + math.sin(angle),
+                    grounded[2] + 2.0 * math.sin(angle),
                 )
                 try:
                     summon_position = (
@@ -5858,6 +5861,25 @@ class LocalCombatState:
 
         current_time = time.perf_counter() if now is None else float(now)
         elapsed = max(0.0, min(0.5, float(elapsed_seconds)))
+        formation_groups: dict[tuple[int, str, int], list[int]] = {}
+        for actor_id, summon in self.player_summons.items():
+            if int(getattr(summon.definition, "amount", 1)) <= 1:
+                continue
+            key = (
+                int(summon.owner_actor_id),
+                str(summon.definition.category).casefold(),
+                int(summon.cast_id),
+            )
+            formation_groups.setdefault(key, []).append(int(actor_id))
+        formation_slots = {}
+        for actor_ids in formation_groups.values():
+            ordered_actor_ids = sorted(actor_ids)
+            if len(ordered_actor_ids) <= 1:
+                continue
+            for ordinal, actor_id in enumerate(ordered_actor_ids):
+                formation_slots[actor_id] = (
+                    ordinal, len(ordered_actor_ids),
+                )
         movements = []
         for actor_id, summon in tuple(self.player_summons.items()):
             def stop_if_moving(value):
@@ -5923,6 +5945,26 @@ class LocalCombatState:
                 stop_distance = max(0.75, min(
                     geometry.attack_range * 0.8 if geometry is not None else 2.0,
                     geometry.attack_range if geometry is not None else 1.5))
+                formation_slot = formation_slots.get(actor_id)
+                if formation_slot is not None:
+                    # A pack that chases the same enemy along the same direct
+                    # line converges on one attack point. Give each sibling a
+                    # separate spot around its target and stop near that spot.
+                    ordinal, formation_size = formation_slot
+                    slot_radius = max(
+                        0.75, min(1.75, stop_distance * 0.9)
+                    )
+                    slot_angle = (
+                        float(summon.yaw)
+                        + 2.0 * math.pi * ordinal / formation_size
+                    )
+                    target = (
+                        target[0] + math.cos(slot_angle) * slot_radius,
+                        target[1],
+                        target[2] + math.sin(slot_angle) * slot_radius,
+                    )
+                    distance = self._distance(summon.position, target)
+                    stop_distance = 0.35
             elif follows and owner is not None:
                 target = owner
                 distance = self._distance(summon.position, target)
@@ -6340,7 +6382,7 @@ class LocalCombatState:
                 "COALESCE(AuraHeight, 0), COALESCE(AuraShape, ''), "
                 "COALESCE(StartModifiers, ''), COALESCE(EffectHosts, 'Receiver'), "
                 "COALESCE(AuraTargets, ''), COALESCE(ExclusivityType, 'Replace'), "
-                "COALESCE(Persistent, 0) "
+                "COALESCE(Persistent, 0), COALESCE(TickModifiers, '') "
                 "FROM _Template_StatusEffect "
                 "WHERE Id=? LIMIT 1",
                 (parts[0],),
@@ -6441,7 +6483,8 @@ class LocalCombatState:
                     aura_shape=str(effect_row[5] or ""),
                     modifier_kinds=frozenset(
                         raw_modifier.partition(":")[0].strip().casefold()
-                        for raw_modifier in str(effect_row[6] or "").split(";")
+                        for program in (effect_row[6], effect_row[11])
+                        for raw_modifier in str(program or "").split(";")
                         if raw_modifier.partition(":")[1]
                     ),
                 )
@@ -8231,11 +8274,28 @@ class LocalCombatState:
         for definition in definitions:
             if "currskillresource" not in definition.modifier_kinds:
                 continue
-            for kind, arguments in self._status_modifier_program(
-                int(definition.effect_id)
+            _interval, tick_program, start_program = (
+                self._status_effect_runtime_program(int(definition.effect_id))
+            )
+            # Zero-duration event effects can author their one resource grant
+            # as a tick rather than a start modifier (Ranger's Mightystab
+            # triumph is one such effect).
+            program = start_program
+            if definition.duration_ticks <= 0 and not any(
+                instruction.partition(":")[0].strip().casefold()
+                == "currskillresource"
+                for instruction in str(start_program).split(";")
             ):
+                program = tick_program
+            for raw_instruction in str(program).split(";"):
+                kind, separator, raw_arguments = raw_instruction.partition(":")
+                if not separator:
+                    continue
+                arguments = tuple(
+                    value.strip() for value in raw_arguments.split(",")
+                )
                 if (
-                    kind.casefold() != "currskillresource"
+                    kind.strip().casefold() != "currskillresource"
                     or not arguments
                 ):
                     continue
@@ -9783,34 +9843,41 @@ class LocalCombatState:
         actor_id = int(actor_id)
         fallback = self.monster_positions[actor_id]
         navigation = self.encounter.navigation
+        terrain = self.encounter.terrain
         snap_distance = max(0.0, float(max_horizontal_snap))
+
+        def ground(point, *, max_horizontal_distance=None):
+            projected = navigation.project_position(
+                point,
+                max_horizontal_distance=max_horizontal_distance,
+            )
+            if terrain is None:
+                vertical_offset = self.monster_navigation_offsets.get(
+                    actor_id, 0.0
+                )
+                return (
+                    projected[0],
+                    projected[1] + vertical_offset,
+                    projected[2],
+                )
+            surface = terrain.project_position(
+                projected,
+                reference_height=float(fallback[1]),
+            )
+            return _lift_sunken_spawn(navigation, terrain, surface)
+
         try:
             if not navigation.is_reachable(
                 fallback,
                 position,
                 max_horizontal_snap=snap_distance,
             ):
-                return fallback
-            projected = navigation.project_position(
-                position,
-                max_horizontal_distance=snap_distance,
-            )
+                return ground(fallback) if terrain is not None else fallback
+            return ground(position, max_horizontal_distance=snap_distance)
         except NavigationError:
             return fallback
-        if self.encounter.terrain is not None:
-            try:
-                return self.encounter.terrain.project_position(
-                    projected,
-                    reference_height=float(fallback[1]),
-                )
-            except CollisionTerrainError:
-                return fallback
-        vertical_offset = self.monster_navigation_offsets.get(actor_id, 0.0)
-        return (
-            projected[0],
-            projected[1] + vertical_offset,
-            projected[2],
-        )
+        except CollisionTerrainError:
+            return fallback
 
     def assign_template_teams(self, teams) -> None:
         """Give every monster of these templates (now or later) a team."""
@@ -13195,6 +13262,8 @@ class LocalCombatState:
             return False
         if trigger == "kill" and not killed:
             return False
+        if trigger == "killmarked" and (not killed or not marked_hit):
+            return False
         if trigger == "hitcritical" and not critical_hit:
             return False
         if trigger == "hitlowhealth" and not low_health:
@@ -13216,7 +13285,8 @@ class LocalCombatState:
         if trigger not in {
             "", "hit", "skillstart", "immediate", "immediatemanaged",
             "kill", "hitcritical", "hitlowhealth", "hitfrost",
-            "hitblocked", "hitmarked", "lowhealth", "pickuphealthglobe", "revive120",
+            "hitblocked", "hitmarked", "killmarked", "lowhealth",
+            "pickuphealthglobe", "revive120",
         } and not trigger.startswith("maxstacksize"):
             return False
         if definition.chance <= 0.0:

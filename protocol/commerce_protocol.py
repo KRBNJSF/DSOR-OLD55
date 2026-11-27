@@ -25,8 +25,10 @@ from dso_server.protocol.currency_protocol import (
 from dso_server.protocol.inventory_codec import (
     InventoryInfo,
     ItemInfo,
+    clear_inventory_storage_allocations,
     clone_inventory_info,
     free_inventory_location,
+    retain_inventory_storage_allocations,
 )
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 from dso_server.protocol.shop_protocol import OFFER_RARITY_IDS, ShopOffer
@@ -537,12 +539,16 @@ def add_purchased_item(
     info.field_1e0 = False
 
     delta = clone_inventory_info(info, changed_items)
+    retain_inventory_storage_allocations(
+        delta, (item.item_id for item in changed_items),
+    )
     delta.changed_item_ids = list(replaced_ids)
     delta.field_158 = dict(replacements)
     delta.field_1e0 = True
 
     final = clone_inventory_info(info, ())
     final.items = []
+    clear_inventory_storage_allocations(final)
     final.changed_item_ids = []
     final.field_158 = {}
     final.field_1e0 = False

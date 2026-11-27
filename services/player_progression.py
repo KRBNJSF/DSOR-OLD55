@@ -14,7 +14,9 @@ from typing import Iterable, Mapping
 from dso_server.runtime import progression_queue, resident_content
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.player_init_protocol import (
+    GROUP_XP_CHANGED_COMMAND,
     XP_CHANGED_COMMAND,
+    GroupXPChanged,
     ServerCommand,
     XPChanged,
     encode_server_command_batch,
@@ -409,8 +411,19 @@ class PlayerProgressionService:
             s.gameplay_talent_category_points = updated_points
             categories = tuple(copy.deepcopy(s.gameplay_talent_categories))
 
+        previous_level = database.progression_level(2, current)
+        level = database.progression_level(2, updated_xp)
         packet, packet_bits = encode_server_command_batch(
             (
+                ServerCommand(
+                    GROUP_XP_CHANGED_COMMAND,
+                    GroupXPChanged(
+                        updated_xp,
+                        level,
+                        level > previous_level,
+                    ),
+                    CharacterService._inventory_actor_id(s),
+                ),
                 ServerCommand(
                     TALENT_CATEGORY_POINTS_INFO_COMMAND,
                     TalentCategoryPointsInfo(0xFF, updated_points),

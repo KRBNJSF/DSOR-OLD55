@@ -14,6 +14,7 @@ from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catal
 from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
 from dso_server.runtime import progression_queue
 from dso_server.protocol.currency_protocol import GAME_CURRENCY_BY_NAME, GAME_CURRENCY_CHANGED_COMMAND, GameCurrencyChanged
+from dso_server.protocol.commerce_protocol import load_purchase_item_definition
 from dso_server.protocol.inventory_codec import INVENTORY_INFO_COMMAND, InventoryInfo
 from dso_server.protocol.world_loot_protocol import EQUIPMENT_RARITIES
 from dso_server.protocol.player_init_protocol import (
@@ -88,7 +89,8 @@ def booking_notification_guid(booking_id, index=0):
     return prefix + booking_id.to_bytes(8, 'big')
 
 
-def booking_packet(after, booking, mutation, details=None, *, actor_id, before=None):
+def booking_packet(after, booking, mutation, details=None, *, actor_id, before=None,
+                   static_database_path=None):
     """Build native deltas and receipts from the final committed grant state."""
     entries = json.loads(booking['resource']) if booking['kind'] == 'batch' else [booking]
     mutations = ([entry['mutation'] for entry in (details or {}).get('batch', []) if entry.get('mutation') is not None]
@@ -122,10 +124,24 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
             # objects twice through the legacy client's equipment initializer.
             delta.equipment_slots = {}
             final.equipment_slots = {}
+        grants = []
+        for entry in entries:
+            if entry['kind'] != 'item':
+                continue
+            item_category = (
+                load_purchase_item_definition(
+                    static_database_path, entry['resource'],
+                ).item_category
+                if static_database_path is not None
+                else ""
+            )
+            grants.append(ItemReceiptGrant(
+                entry['resource'], entry['amount'], item_category=item_category,
+            ))
         receipts, _ = build_item_receipts(
             before.inventory if before is not None else InventoryInfo(), after.inventory,
             changed, replacements,
-            tuple(ItemReceiptGrant(entry['resource'], entry['amount']) for entry in entries if entry['kind'] == 'item'),
+            tuple(grants),
             next_item_id=after.next_item_id,
         )
         commands.append(ServerCommand(INVENTORY_INFO_COMMAND, delta, actor_id))
@@ -435,7 +451,8 @@ class LiveAdministration:
                     actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid))
                     grant_packet, grant_bits, notice_packet, notice_bits = booking_packet(
                         after, booking, details.get("mutation"), details=details,
-                        actor_id=actor_id, before=before)
+                        actor_id=actor_id, before=before,
+                        static_database_path=service.static_database_path)
                     def commit():
                         if not server.is_session_current(s):
                             raise ValueError("character session changed; booking remains queued")

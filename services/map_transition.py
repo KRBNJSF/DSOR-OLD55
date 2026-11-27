@@ -27,6 +27,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 from dso_server.gameplay.map_event_state import map_key
 from dso_server.gameplay.map_difficulty_state import (
+    MapEntryKey,
     is_concrete_map_access,
     map_entry_requirements,
     map_teleport_access_group_override,
@@ -60,6 +61,43 @@ def _load_home_teleport_config(database_path: str) -> tuple[int, float]:
 # while the selected MapId or server route points at the hub.
 _LEGACY_EXIT_URL_REDIRECTS = {
     ("f4102_dun", "f4102_exit_to_f4100"): ("f4100_hub", "f4102_dun"),
+}
+
+
+_KEYED_MAP_EXIT_ROUTES = {
+    ("c2302_dun", "c2303_dun"): (
+        "exit_key_lock", "key_from_c2302_to_c2303",
+    ),
+    ("f4101_pve", "f4100_hub"): (
+        "exit_key_lock", "key_from_f4101_to_f4100",
+    ),
+    ("f4102_dun", "f4201_pve"): (
+        "exit_key_lock", "key_from_f4102_to_f4201",
+    ),
+    ("f4201_pve", "f4202_dun"): (
+        "exit_key_lock", "key_from_f4201_to_f4202",
+    ),
+    ("pw028_gleaming_mountains_01_dun", "f4201_pve"): (
+        "exit_key_lock", "key_from_f4102_to_f4201",
+    ),
+    ("g0004_corrupted_jungle_01_pve", "g0005_temple_ice_01_dun"): (
+        "g0004_exit_to_g0005", "key_from_g0004_to_g0005",
+    ),
+    ("g0004_corrupted_jungle_01_pve", "g0006_temple_water_01_dun"): (
+        "g0004_exit_to_g0006", "key_from_g0004_to_g0006",
+    ),
+    ("g0004_corrupted_jungle_01_pve", "g0007_temple_fire_01_dun"): (
+        "g0004_exit_to_g0007", "key_from_g0004_to_g0007",
+    ),
+    ("g0004_corrupted_jungle_01_pve", "g0009_templecity_01_pve"): (
+        "g0004_exit_to_g0009", "key_from_g0004_to_g0009",
+    ),
+    ("g0009_templecity_01_pve", "g0010_temple_life_01_dun"): (
+        "g0009_exit_to_g0010", "key_from_g0009_to_g0010",
+    ),
+    ("g0009_templecity_01_pve", "g0011_temple_death_01_dun"): (
+        "g0009_exit_to_g0011", "key_from_g0009_to_g0011",
+    ),
 }
 
 
@@ -429,8 +467,15 @@ class MapTransitionService:
                     s, command_id
                 )
                 return
+            if getattr(s, "gameplay_exit_transition_started", False):
+                return
         if active is not None:
             CharacterService._cancel_home_teleport(s, "re-triggered")
+        # End an existing ride before the P-key cast, but let an in-flight
+        # mount summon finish so it can overlap with the teleport channel.
+        CharacterService._remove_mount_ride(
+            s, reason="home teleport", label="home-teleport-dismount"
+        )
         with s.flow_lock:
             if getattr(s, "gameplay_exit_transition_started", False):
                 return
@@ -916,7 +961,8 @@ class MapTransitionService:
 
     def _activate_map_exit(
             self, s: Session, definition, *, trigger: str,
-            destination_access_id: str | None = None) -> bool:
+            destination_access_id: str | None = None,
+            unlock_key_id: str | None = None) -> bool:
         consumed_entry_keys = False
         original_inventory = None
         original_next_item_id = 0
@@ -981,6 +1027,11 @@ class MapTransitionService:
             entry_requirements = CharacterService._entry_key_requirements(
                 self, s, destination_access
             )
+            if unlock_key_id:
+                entry_requirements = (
+                    *entry_requirements,
+                    MapEntryKey(str(unlock_key_id), 1),
+                )
             if entry_requirements:
                 with s.flow_lock:
                     original_inventory = copy.deepcopy(s.gameplay_inventory)
@@ -1183,36 +1234,7 @@ class MapTransitionService:
                     # clicked scene entity. The server should accept that
                     # request with its matching key, then remember the map on
                     # entry so later trips no longer need the key.
-                    keyed_routes = {
-                        ("f4101_pve", "f4100_hub"): (
-                            "exit_key_lock", "key_from_f4101_to_f4100",
-                        ),
-                        ("f4102_dun", "f4201_pve"): (
-                            "exit_key_lock", "key_from_f4102_to_f4201",
-                        ),
-                        ("f4201_pve", "f4202_dun"): (
-                            "exit_key_lock", "key_from_f4201_to_f4202",
-                        ),
-                        ("g0004_corrupted_jungle_01_pve", "g0005_temple_ice_01_dun"): (
-                            "g0004_exit_to_g0005", "key_from_g0004_to_g0005",
-                        ),
-                        ("g0004_corrupted_jungle_01_pve", "g0006_temple_water_01_dun"): (
-                            "g0004_exit_to_g0006", "key_from_g0004_to_g0006",
-                        ),
-                        ("g0004_corrupted_jungle_01_pve", "g0007_temple_fire_01_dun"): (
-                            "g0004_exit_to_g0007", "key_from_g0004_to_g0007",
-                        ),
-                        ("g0004_corrupted_jungle_01_pve", "g0009_templecity_01_pve"): (
-                            "g0004_exit_to_g0009", "key_from_g0004_to_g0009",
-                        ),
-                        ("g0009_templecity_01_pve", "g0010_temple_life_01_dun"): (
-                            "g0009_exit_to_g0010", "key_from_g0009_to_g0010",
-                        ),
-                        ("g0009_templecity_01_pve", "g0011_temple_death_01_dun"): (
-                            "g0009_exit_to_g0011", "key_from_g0009_to_g0011",
-                        ),
-                    }
-                    keyed_route = keyed_routes.get((
+                    keyed_route = _KEYED_MAP_EXIT_ROUTES.get((
                         gameplay_map.casefold(),
                         clicked_dest.physical_map_id.casefold()
                         if clicked_dest is not None else "",
@@ -1468,6 +1490,63 @@ class MapTransitionService:
                     destination_access_id = authored_exit_url
                 else:
                     destination_access_id = selected_access.request_map_id
+            unlock_key_id = None
+            try:
+                final_destination = resolve_map_access(
+                    self.static_database_path,
+                    destination_access_id,
+                    player_level=max(
+                        1,
+                        int(getattr(s.gameplay_character, 'level', 1)),
+                    ),
+                )
+            except ValueError:
+                final_destination = None
+            keyed_route = (
+                _KEYED_MAP_EXIT_ROUTES.get((
+                    gameplay_map.casefold(),
+                    final_destination.physical_map_id.casefold(),
+                ))
+                if final_destination is not None else None
+            )
+            if (
+                keyed_route is None
+                and gameplay_map.casefold() == "g0009_templecity_01_pve"
+                and definition.exit_id.casefold() == "g0009_exit_to_g0013"
+            ):
+                keyed_route = (
+                    "g0009_exit_to_g0013",
+                    "key_from_g0009_to_g0013",
+                )
+            if (
+                keyed_route is not None
+                and definition.exit_id.casefold() == keyed_route[0]
+            ):
+                required_key = keyed_route[1].casefold()
+                known_maps = {
+                    map_key(value)
+                    for value in getattr(s, "gameplay_unlocked_maps", ())
+                }
+                already_discovered = bool(
+                    final_destination is not None
+                    and known_maps.intersection({
+                        map_key(final_destination.request_map_id),
+                        map_key(final_destination.access_group_id),
+                        map_key(final_destination.physical_map_id),
+                    })
+                )
+                with s.flow_lock:
+                    inventory = s.gameplay_inventory
+                    matching_key = next((
+                        item.template_id
+                        for item in (inventory.items if inventory else ())
+                        if str(item.template_id).casefold() == required_key
+                    ), None)
+                if matching_key is not None and not already_discovered:
+                    # UnlockKeyId is a one-time door cost. Consume it on the
+                    # first successful use; map discovery then persists the
+                    # opened route so a later visit needs no replacement key.
+                    unlock_key_id = matching_key
             CharacterService._accept_gameplay_state_command(s, 0x0060)
         except ValueError as exc:
             print(
@@ -1481,6 +1560,7 @@ class MapTransitionService:
             definition,
             trigger='client cmd 0x0060',
             destination_access_id=destination_access_id,
+            unlock_key_id=unlock_key_id,
         )
 
     def _handle_map_travel(self, s: Session, payload: bytes) -> None:

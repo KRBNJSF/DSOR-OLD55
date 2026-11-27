@@ -112,7 +112,8 @@ def stage_quest_status_rewards_locked(session, plan, cleanup):
             builder.add_item(definition, amount, item_level=(transition.level if transition else character.level))
         mutation = builder.finish()
         grants = tuple(ItemReceiptGrant(definition.template_id, amount, materialized=True,
-                       include_template_id=definition.item_category in ITEM_RECEIVED_TEMPLATE_CATEGORIES)
+                       include_template_id=definition.item_category in ITEM_RECEIVED_TEMPLATE_CATEGORIES,
+                       item_category=definition.item_category)
                        for definition, amount in plan.items)
         receipts, next_item_id = build_item_receipts(
             inventory, mutation.inventory, (item.item_id for item in mutation.changed_items),

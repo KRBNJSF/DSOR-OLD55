@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from dso_server.gameplay.pvp_match_state import MatchPhase
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -103,6 +105,7 @@ class PlayerTrapService:
         position: tuple[float, float, float],
         yaw: float,
         player_damage_range: tuple[float, float],
+        pvp_damage_range: tuple[float, float],
         critical_hit_chance: float,
         critical_damage_multiplier: float,
         modifier_sources: tuple[object, ...],
@@ -118,6 +121,7 @@ class PlayerTrapService:
                 position=position,
                 yaw=yaw,
                 player_damage_range=player_damage_range,
+                pvp_damage_range=pvp_damage_range,
                 critical_hit_chance=critical_hit_chance,
                 critical_damage_multiplier=critical_damage_multiplier,
                 modifier_sources=modifier_sources,
@@ -170,28 +174,72 @@ class PlayerTrapService:
             )
         now = time.perf_counter()
         pending_hits = ()
+        pvp_timers = ()
+        pvp_snapshot = ((), ())
         tripped = False
+        pve_tripped = False
         trap = None
         with combat.lock:
-            trap = combat.player_traps.get(int(trap_id))
-            if trap is None:
+            active = combat.player_traps.get(int(trap_id))
+            if active is None:
                 return
-            expired = not still_current or now >= trap.expires_at
+            expired = not still_current or now >= active.expires_at
             if not expired:
-                tripped = any(
+                pve_tripped = any(
                     actor_id not in combat.returning_home_actor_ids
                     # An arena team's own structures do not spring its traps.
                     and combat.monster_hostile_to_player(
-                        actor_id, trap.owner_actor_id)
+                        actor_id, active.owner_actor_id)
                     and math.dist(
-                        trap.position, combat.monster_positions[actor_id]
+                        active.position, combat.monster_positions[actor_id]
                     )
                     <= (
-                        trap.definition.trip_radius
+                        active.definition.trip_radius
                         + combat.monsters[actor_id].collision_radius
                     )
                     for actor_id in combat.living_actor_ids
                 )
+
+        if (
+            not expired
+            and s.gameplay_pvp_enabled
+            and s.gameplay_presence_callback is not None
+        ):
+            # Player and summon positions are owned by Presence, so snapshot
+            # them without the combat lock just like ordinary PvP casts.
+            pvp_snapshot = CharacterService._snapshot_pvp_skill_targets(
+                s,
+                combat,
+                skill_index=active.skill_index,
+                modifier_sources=active.modifier_sources,
+            )
+        pvp_tripped = bool(
+            not expired
+            and any(
+                math.dist(active.position, entity.position)
+                <= active.definition.trip_radius + entity.collision_radius
+                for entity in pvp_snapshot[1]
+            )
+        )
+
+        # Presence discovery can take time. Recheck that this trap still
+        # belongs to the active map/round before consuming it.
+        with s.flow_lock:
+            still_current = (
+                s.connected
+                and s.gameplay_combat_state is combat
+                and int(s.gameplay_chase_generation) == int(generation)
+            )
+        with combat.lock:
+            current = combat.player_traps.get(int(trap_id))
+            if current is None:
+                return
+            expired = not still_current or now >= current.expires_at
+            tripped = bool(
+                not expired
+                and current is active
+                and (pve_tripped or pvp_tripped)
+            )
             if not expired and not tripped:
                 trap = None
             else:
@@ -222,6 +270,36 @@ class PlayerTrapService:
                             trap.definition.victim_status_effects
                         ),
                     )
+        if tripped and trap is not None and pvp_snapshot[0]:
+            trap_skill = SimpleNamespace(
+                skill_index=trap.skill_index,
+                cast_id=trap.cast_id,
+                server_tick=trap.server_tick,
+                aim_angle=trap.yaw,
+            )
+            pvp_timers = CharacterService._prepare_pvp_skill_hits(
+                s,
+                combat,
+                trap_skill,
+                source_position=combat.encounter.coordinate_frame.world_to_wire(
+                    trap.position
+                ),
+                source_actor_id=trap.owner_actor_id,
+                player_damage_range=trap.pvp_damage_range,
+                player_critical_hit_chance=trap.critical_hit_chance,
+                player_critical_damage_multiplier=(
+                    trap.critical_damage_multiplier
+                ),
+                attack_speed_multiplier=1.0,
+                modifier_sources=trap.modifier_sources,
+                now=now,
+                target_snapshot=pvp_snapshot,
+                area_radius_override=trap.definition.trip_radius,
+                impact_delay_override=0.0,
+                additional_victim_effects=(
+                    trap.definition.victim_status_effects
+                ),
+            )
         if trap is None:
             CharacterService._schedule_player_trap_poll(
                 s, combat, int(trap_id)
@@ -254,6 +332,8 @@ class PlayerTrapService:
                 timer.daemon = True
                 with s.flow_lock:
                     s.gameplay_projectile_timers[impact_key] = timer
+                timer.start()
+            for timer in pvp_timers:
                 timer.start()
 
         discard_delay = TRAP_TRIGGER_VISUAL_SECONDS if tripped else 0.0

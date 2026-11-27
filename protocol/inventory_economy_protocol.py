@@ -34,7 +34,9 @@ from dso_server.protocol.currency_protocol import (
 from dso_server.protocol.inventory_codec import (
     InventoryInfo,
     ItemInfo,
+    clear_inventory_storage_allocations,
     clone_inventory_info,
+    retain_inventory_storage_allocations,
 )
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 
@@ -999,10 +1001,14 @@ class InventoryMutationBuilder:
         self.inventory.field_158 = {}
         self.inventory.field_1e0 = False
         delta = clone_inventory_info(self.inventory, self.changed_items)
+        retain_inventory_storage_allocations(
+            delta, (item.item_id for item in self.changed_items),
+        )
         delta.changed_item_ids = list(dict.fromkeys(self.removed_item_ids))
         delta.field_158 = dict(self.replacements)
         delta.field_1e0 = True
         final = clone_inventory_info(self.inventory, ())
+        clear_inventory_storage_allocations(final)
         final.changed_item_ids = []
         final.field_158 = {}
         final.field_1e0 = False

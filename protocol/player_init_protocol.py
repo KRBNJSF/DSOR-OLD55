@@ -105,6 +105,9 @@ RECIPE_BOOK_INFO_COMMAND = command_id("Commands::RecipeBookInfoCommand", 0x0137)
 CURRENCY_CHANGED_COMMAND = command_id("Commands::CurrencyChangedCommand", 0x0080)
 PLAYER_LEVEL_UPDATE_COMMAND = command_id("Commands::PlayerLevelUpdateCommand", 0x007C)
 XP_CHANGED_COMMAND = command_id("Commands::XPChangedCommand", 0x007D)
+GROUP_XP_CHANGED_COMMAND = command_id(
+    "Commands::GroupXPChangedCommand", 0x007E
+)
 SKILL_BOOK_INFO_COMMAND = command_id("SkillBookInfoCommand", 0x0058)
 QUICK_SLOTS_INFO_COMMAND = command_id("Commands::QuickSlotsInfoCommand", 0x0050)
 QUICKBAR_INFO_COMMAND = command_id("Commands::QuickbarInfoCommand", 0x0052)
@@ -607,6 +610,15 @@ class XPChanged:
     level_base_xp: int
     next_level_base_xp: int
     level_up: bool
+
+
+@dataclass(frozen=True)
+class GroupXPChanged:
+    """Group XP update; the client wire order mirrors XPChanged: XP, level."""
+
+    xp: int
+    level: int
+    level_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -1388,11 +1400,27 @@ def _read_xp_changed_body(reader: BitReader) -> XPChanged:
     )
 
 
+def _read_group_xp_changed_body(reader: BitReader) -> GroupXPChanged:
+    return GroupXPChanged(
+        reader.read_uint32_le(),
+        reader.read_uint32_le(),
+        reader.read_bool(),
+    )
+
+
 def _write_xp_changed_body(writer: BitWriter, value: XPChanged) -> None:
     writer.write_uint32_le(value.xp)
     writer.write_uint32_le(value.level)
     writer.write_uint32_le(value.level_base_xp)
     writer.write_uint32_le(value.next_level_base_xp)
+    writer.write_bool(value.level_up)
+
+
+def _write_group_xp_changed_body(
+    writer: BitWriter, value: GroupXPChanged,
+) -> None:
+    writer.write_uint32_le(value.xp)
+    writer.write_uint32_le(value.level)
     writer.write_bool(value.level_up)
 
 
@@ -2220,6 +2248,7 @@ _BODY_READERS = {
     GAME_CURRENCY_CHANGED_COMMAND: read_game_currency_changed_body,
     PLAYER_LEVEL_UPDATE_COMMAND: _read_player_level_update_body,
     XP_CHANGED_COMMAND: _read_xp_changed_body,
+    GROUP_XP_CHANGED_COMMAND: _read_group_xp_changed_body,
     SKILL_BOOK_INFO_COMMAND: _read_skill_book_info_body,
     QUICK_SLOTS_INFO_COMMAND: _read_quick_slots_info_body,
     QUICKBAR_INFO_COMMAND: _read_quickbar_info_body,
@@ -2284,6 +2313,7 @@ _BODY_WRITERS = {
     GAME_CURRENCY_CHANGED_COMMAND: write_game_currency_changed_body,
     PLAYER_LEVEL_UPDATE_COMMAND: _write_player_level_update_body,
     XP_CHANGED_COMMAND: _write_xp_changed_body,
+    GROUP_XP_CHANGED_COMMAND: _write_group_xp_changed_body,
     SKILL_BOOK_INFO_COMMAND: _write_skill_book_info_body,
     QUICK_SLOTS_INFO_COMMAND: _write_quick_slots_info_body,
     QUICKBAR_INFO_COMMAND: _write_quickbar_info_body,

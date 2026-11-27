@@ -557,6 +557,11 @@ class PlayerProjectileService:
                     ("frost", "freeze"),
                     now=time.perf_counter(),
                 )
+                marked_hit = combat.monster_has_status_group(
+                    resolution.target_actor_id,
+                    ("mark",),
+                    now=time.perf_counter(),
+                )
                 socket_events.extend(
                     CharacterService._player_impact_socket_events(
                         pending,
@@ -572,7 +577,8 @@ class PlayerProjectileService:
                         in (
                             {
                                 "", "hit", "kill", "hitcritical",
-                                "hitlowhealth", "hitfrost", "hitblocked",
+                                "killmarked", "hitlowhealth", "hitfrost",
+                                "hitblocked",
                             }
                             if resolution.killed
                             else {
@@ -591,6 +597,7 @@ class PlayerProjectileService:
                             critical_hit=bool(resolution.critical_hit),
                             low_health=wearer_low_health,
                             frost_hit=frost_hit,
+                            marked_hit=marked_hit,
                             blocked=bool(getattr(resolution, "blocked", False)),
                         )
                     ):
@@ -602,6 +609,7 @@ class PlayerProjectileService:
                             and event_trigger in {
                                 "hit", "hitcritical", "hitlowhealth",
                                 "hitfrost", "hitblocked", "kill",
+                                "killmarked",
                             }
                         ) or definition.resource_id == "skill_mightystab_buff_attackspeed":
                             # The generic batch deduplicates by effect id.

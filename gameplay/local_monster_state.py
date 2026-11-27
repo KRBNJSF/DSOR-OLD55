@@ -4,7 +4,8 @@ from __future__ import annotations
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 import math
 import os
@@ -13,6 +14,7 @@ from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
 import struct
 import threading
 from pathlib import Path
+from types import MappingProxyType
 
 from dso_server.runtime import resident_content
 from dso_server.runtime.gc_tuning import freeze_long_lived_addition
@@ -77,6 +79,7 @@ from dso_server.gameplay.map_event_state import (
     load_map_event_content,
     load_map_signal_catalog,
 )
+from dso_server.gameplay.quest_task_hosts import ClearRegionSpawn, resolve_clear_region_spawns
 
 
 
@@ -116,6 +119,21 @@ _WARRIORS_DESTINY_GORGON_FALLBACK_SPAWNS = (
 _WARRIORS_DESTINY_GORGON_TEMPLATE = (
     "c2202_normal_s_gorgon_q_WarriorsDestiny_02"
 )
+_WARRIORS_DESTINY_06_TARGET_TEMPLATES = (
+    "c2202_normal_s_beastman_lobster_q_WarriorsDestiny_06",
+    "c2202_normal_s_frogman_q_WarriorsDestiny_06",
+)
+_WARRIORS_DESTINY_06_TARGET_COUNT = 13
+
+# Secret Mysteries asks for Atlantis writings from the library desks, B'Alub,
+# and Jabbax Library Assistants. The extracted c2202 map has B'Alub's fixed
+# spawnpoint, but no assistant spawnpoint; quest-only ``_q_`` monsters are
+# also excluded from the generic density pool. Rebuild a small helper group
+# in the authored library area so that kill objective can progress.
+_SECRET_MYSTERIES_LIBRARY_ASSISTANT_TEMPLATE = (
+    "c2202_normal_s_frogman_q_SecretMysteries_03"
+)
+_SECRET_MYSTERIES_LIBRARY_ASSISTANT_COUNT = 12
 
 LOCAL_MONSTER_ACTOR_BASE = 0x00030000
 _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
@@ -191,6 +209,15 @@ _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
     # server monsters at 0x30000 collides with his client scene actor and hides
     # the mob. Keep this map's server actors in the secondary range.
     "f4102_dun",
+    # Dragonforge's client scene has 1,340 authored SpawnPoints. Its row 4
+    # collides with server actor 0x30003 (196611), which the client registers
+    # before the server's NewMonster arrives. Keep server mobs in the +0x1000
+    # range, including event-spawned quest targets.
+    "f4202_dun",
+    # The Jungle map's 1,088 authored SpawnPoints overlap the server's ordinary
+    # actor IDs. The Tribe's totem guards land on 0x3003A-0x3003F (scene rows
+    # 59-64), so the client rejects their NewMonster packets as duplicate IDs.
+    "g0002_jungle_01_dun",
     # The Great Desert has a large authored SpawnPoint scene population, including
     # the Shadaigan quest enemies. Keep server monsters outside the scene's
     # ordinary actor ID range so those actors can be registered independently.
@@ -271,6 +298,24 @@ TOWER_MONSTER_ACTOR_BASE = LOCAL_MONSTER_ACTOR_BASE + 0x1000
 MONSTER_GROUP_SIZE = 4
 MONSTER_GROUP_RADIUS = 24.0
 MONSTER_SPAWN_MINIMUM_SPACING = 0.75
+_F4201_VURUCULU_DARK_DWARF_TEMPLATE = (
+    "f4201_normal_s_gen_dark_dwarf"
+)
+_F4201_VURUCULU_DARK_DWARF_EXTRA_COUNT = 16
+_FIXED_SPAWNPOINT_RESPAWN_EXCEPTIONS = frozenset({
+    # These f4202 quest targets have authored 300-second respawns on this
+    # closed-PvE map. Preserve the timer so a kill does not leave either
+    # objective absent for the rest of the instance. Keep IDs case-folded:
+    # they are compared against normalized template IDs below.
+    (
+        "f4202_dun",
+        "f4202_normal_g_engineer_q_dragonsforge_02",
+    ),
+    (
+        "f4202_dun",
+        "f4202_normal_g_dragon_brood_warrior_destoryworldsheart_04",
+    ),
+})
 # A collision layer this far below the nearest walkable (PathEngine) layer is
 # scenery under the floor, not ground: tall spawn volumes put their centre
 # near pit bottoms and sub-floor geometry, and grounding against that centre
@@ -574,6 +619,10 @@ _K_SERIES_QUEST_REGION_MONSTERS = (
     "lord_of_ashes",
 )
 _MAP_MONSTER_TEMPLATE_ADDITIONS = {
+    # Yildirimdibi's kill and drop quests target this specific Longhead. Keep
+    # it in the map's density pool even when the client database classifies
+    # it outside the ordinary Rank_monster query.
+    "f4201_pve": (_F4201_VURUCULU_DARK_DWARF_TEMPLATE,),
     "k0002_greylingforest": _K_SERIES_QUEST_REGION_MONSTERS,
     "k0003_tidalwildwood": _K_SERIES_QUEST_REGION_MONSTERS,
     "k0004_hallofparadoxes": _K_SERIES_QUEST_REGION_MONSTERS,
@@ -869,6 +918,9 @@ class LocalMonsterEncounter:
     prematerialized_spawn_area_rows: frozenset[int] = frozenset()
     # The map's difficulty, which picks the skill variants monsters use.
     scaling_difficulty: int = 0
+    quest_clear_regions: Mapping[str, ClearRegionSpawn] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     def player_is_near(self, position: tuple[float, float, float]) -> bool:
         position = self.coordinate_frame.wire_to_world(position)
@@ -1373,7 +1425,15 @@ def _load_monster(
     difficulty_shield = 1.0
     difficulty_damage = 1.0
     difficulty_defense = 1.0
-    if monster_level is not None:
+    target_level = (
+        None if monster_level is None else int(monster_level)
+    )
+    if target_level is not None and target_level <= 0:
+        # A missing map-level value must not become a level-0 actor. Fall back
+        # to the template's authored CharLevel (45 for Dragonforge's quest
+        # engineer and Dragon Brood target) instead of serializing zero.
+        target_level = max(1, int(level))
+    if target_level is not None:
         (
             health_curve,
             shield_curve,
@@ -1385,7 +1445,7 @@ def _load_monster(
             difficulty_defense,
         ) = _load_monster_scaling_factors(
             static_database_path,
-            int(monster_level),
+            target_level,
             int(scaling_difficulty),
         )
         # Legacy templates contain stats already evaluated at CharLevel.
@@ -1408,7 +1468,8 @@ def _load_monster(
             shield_curve /= max(base[1], 1e-9)
             damage_curve /= max(base[2], 1e-9)
             resistance_curve /= max(base[3], 1e-9)
-        level = int(monster_level)
+        level = target_level
+    level = max(1, int(level))
 
     health = (
         float(hit_points)
@@ -2666,6 +2727,7 @@ def _load_spawn_areas(
     enabled_event_sets: frozenset[int] = frozenset(),
     scaling_difficulty: int = 0,
     preload_gated: bool = False,
+    clear_regions_only: bool = False,
 ) -> tuple[_MonsterSpawnArea, ...]:
     """Read density volumes, honouring their EventSet gate.
 
@@ -2688,8 +2750,10 @@ def _load_spawn_areas(
             WHERE COALESCE(SpawnPerMeter, 0)>0
               AND COALESCE(Priority, 0)<999
               AND COALESCE(RespawnTime, 0)<>0
+              AND (? OR LOWER(SpawnListId) LIKE '%clear%' OR LOWER(SpawnListId) LIKE '%claer%')
             ORDER BY Priority DESC, rowid
-            """
+            """,
+            (not clear_regions_only,),
         ).fetchall()
     except sqlite3.OperationalError:
         return ()
@@ -3081,6 +3145,8 @@ def _area_template_pool(
     map_id: str,
     area: _MonsterSpawnArea,
     fallback_templates: tuple[str, ...],
+    *,
+    excluded_templates: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     # Empty lists include no_spawn_entrance and no_spawn_boss_area. Keep their
     # volumes for priority exclusion, but never populate them via a fallback.
@@ -3095,13 +3161,17 @@ def _area_template_pool(
     )
     if override:
         return density_spawn_templates(static_database_path, tuple(override))
-    map_templates = density_spawn_templates(
-        static_database_path,
-        _load_map_monster_templates(static_database_path, map_id),
-    )
-    return map_templates or density_spawn_templates(
-        static_database_path, fallback_templates
-    )
+    map_templates = _load_map_monster_templates(static_database_path, map_id)
+    for source in (map_templates, fallback_templates):
+        pool = density_spawn_templates(
+            static_database_path, tuple(
+                template for template in source
+                if template.casefold() not in excluded_templates
+            ),
+        )
+        if pool:
+            return pool
+    return ()
 
 
 def _canonical_monster_rank(rank: str) -> str:
@@ -3453,8 +3523,14 @@ def _load_dynamic_monster_encounter(
                     str(authored_rank or ""),
                 ))
                 if (
-                    encounter_policy.is_wilderness
-                    and float(respawn_time or 0.0) > 0.0
+                    float(respawn_time or 0.0) > 0.0
+                    and (
+                        encounter_policy.is_wilderness
+                        or (
+                            str(map_id).casefold(),
+                            template_id.casefold(),
+                        ) in _FIXED_SPAWNPOINT_RESPAWN_EXCEPTIONS
+                    )
                 ):
                     fixed_respawn_delays[int(row_id)] = float(respawn_time)
         all_fixed_rows = tuple(all_fixed_rows)
@@ -3597,6 +3673,26 @@ def _load_dynamic_monster_encounter(
             )
             else ()
         )
+        quest_clear_regions = {}
+        if (
+            SPAWN_AREA_MONSTERS_ENABLED and include_spawn_areas
+            and encounter_policy.permits_density_population
+            and not is_tower_layout(map_id)
+        ):
+            # Record authored gated areas before their wave starts as well.
+            # The same binding will be used by the event spawn and tracker.
+            all_areas = {
+                area.row_id: area for area in _load_spawn_areas(
+                    database, enabled_event_sets=enabled_event_sets,
+                    scaling_difficulty=scaling_difficulty, preload_gated=True,
+                    clear_regions_only=True,
+                )
+            }
+            if all_areas:
+                all_areas.update((area.row_id, area) for area in spawn_areas)
+                quest_clear_regions = resolve_clear_region_spawns(
+                    static_database_path, map_id, tuple(all_areas.values()),
+                )
         protected_waypoints = tuple(
             (
                 _spawn_position(bytes(row[0])),
@@ -3741,6 +3837,17 @@ def _load_dynamic_monster_encounter(
                 # The direct fallback normally cannot raise NavigationError;
                 # retain the authored transform if its implementation does.
                 pass
+        if (
+            terrain is not None
+            and not mounted
+            and not hazard
+            and not authored_boss
+            and not terrain.heights_at(position)
+        ):
+            # A PathEngine projection can still land just beyond the rendered
+            # collision floor at map edges. Do not register an ordinary mob
+            # there: it would fall through the visible surface on the client.
+            return False
         if inside_protected_waypoint(position):
             return False
         if not mounted and not hazard and _spawn_position_is_occupied(occupied_positions, position):
@@ -3822,7 +3929,14 @@ def _load_dynamic_monster_encounter(
         used_actor_ids.add(int(actor_id))
         monsters.append(monster)
         runtime_definitions.append(runtime)
-        if wilderness_map and float(respawn_delay_seconds) > 0.0:
+        respawn_key = (str(map_id).casefold(), str(template_id).casefold())
+        if (
+            float(respawn_delay_seconds) > 0.0
+            and (
+                wilderness_map
+                or respawn_key in _FIXED_SPAWNPOINT_RESPAWN_EXCEPTIONS
+            )
+        ):
             respawn_profiles_by_actor[int(actor_id)] = MonsterRespawnProfile(
                 float(respawn_delay_seconds), int(respawn_event_set_row),
             )
@@ -4019,6 +4133,113 @@ def _load_dynamic_monster_encounter(
                     resolve_projected_overlap=True,
                 )
 
+            # The c2202 export has no SpawnPoints for the Zorlobb expedition
+            # soldiers or Jabbax spies used by WarriorsDestiny-06. These
+            # quest-only templates are also absent from the ordinary density
+            # pool, so seed a small respawning group in the authored barracks.
+            barracks_areas = tuple(
+                area for area in spawn_areas
+                if area.spawn_list_id.casefold() == "default_barracks"
+            )
+            barracks_candidates = []
+            for area in barracks_areas:
+                candidates = _grounded_spawn_area_candidates(
+                    navigation,
+                    terrain,
+                    area,
+                    area.candidate_positions(),
+                    allowed_component=allowed_component,
+                    prefer_navigation_height=prefer_navigation_height,
+                )
+                for position in candidates:
+                    if inside_protected_waypoint(position):
+                        continue
+                    if any(
+                        math.dist(position, existing_position) < 0.5
+                        for _existing_area, existing_position
+                        in barracks_candidates
+                    ):
+                        continue
+                    barracks_candidates.append((area, position))
+
+            existing_by_template = {
+                template_id.casefold(): sum(
+                    monster.template_id.casefold() == template_id.casefold()
+                    for monster in monsters
+                )
+                for template_id in _WARRIORS_DESTINY_06_TARGET_TEMPLATES
+            }
+            missing_by_template = {
+                template_id.casefold(): max(
+                    0,
+                    _WARRIORS_DESTINY_06_TARGET_COUNT
+                    - existing_by_template[template_id.casefold()],
+                )
+                for template_id in _WARRIORS_DESTINY_06_TARGET_TEMPLATES
+            }
+            missing_templates = tuple(
+                template_id
+                for ordinal in range(max(missing_by_template.values(), default=0))
+                for template_id in _WARRIORS_DESTINY_06_TARGET_TEMPLATES
+                if ordinal < missing_by_template[template_id.casefold()]
+            )
+            spawn_count = min(len(missing_templates), len(barracks_candidates))
+            for ordinal in range(spawn_count):
+                candidate_index = min(
+                    len(barracks_candidates) - 1,
+                    math.floor(
+                        (ordinal + 0.5) * len(barracks_candidates)
+                        / spawn_count
+                    ),
+                )
+                area, position = barracks_candidates[candidate_index]
+                append_monster(
+                    missing_templates[ordinal],
+                    allocate_fixed_actor_id(),
+                    position,
+                    resolve_projected_overlap=True,
+                    respawn_delay_seconds=area.respawn_time,
+                    respawn_event_set_row=area.event_set_row,
+                )
+
+            library_areas = tuple(
+                area for area in spawn_areas
+                if area.spawn_list_id.casefold() == "default_library"
+            )
+            for area in library_areas:
+                candidates = _grounded_spawn_area_candidates(
+                    navigation,
+                    terrain,
+                    area,
+                    area.candidate_positions(),
+                    allowed_component=allowed_component,
+                    prefer_navigation_height=prefer_navigation_height,
+                )
+                candidates = tuple(
+                    position for position in candidates
+                    if not inside_protected_waypoint(position)
+                )
+                assistant_count = min(
+                    _SECRET_MYSTERIES_LIBRARY_ASSISTANT_COUNT,
+                    len(candidates),
+                )
+                for ordinal in range(assistant_count):
+                    index = min(
+                        len(candidates) - 1,
+                        math.floor(
+                            (ordinal + 0.5) * len(candidates)
+                            / assistant_count
+                        ),
+                    )
+                    append_monster(
+                        _SECRET_MYSTERIES_LIBRARY_ASSISTANT_TEMPLATE,
+                        allocate_fixed_actor_id(),
+                        candidates[index],
+                        resolve_projected_overlap=True,
+                        respawn_delay_seconds=area.respawn_time,
+                        respawn_event_set_row=area.event_set_row,
+                    )
+
     fixed_monster_count = len(monsters)
     authored_templates = tuple(
         dict.fromkeys(
@@ -4056,12 +4277,26 @@ def _load_dynamic_monster_encounter(
             )
             existing_by_area[selected.row_id] += 1
 
+    quest_pools = {
+        area.row_id: region.templates
+        for region in quest_clear_regions.values() for area in region.areas
+    }
+    quest_templates = frozenset(template for pool in quest_pools.values() for template in pool)
     area_candidates = []
     area_template_pools = {}
     for area in spawn_areas:
-        template_pool = _area_template_pool(
-            static_database_path, map_id, area, fallback_templates,
-        )
+        if area.row_id in quest_pools:
+            template_pool = density_spawn_templates(
+                static_database_path, tuple(
+                    template for template in quest_pools[area.row_id]
+                    if "invisible" not in template
+                ),
+            )
+        else:
+            template_pool = _area_template_pool(
+                static_database_path, map_id, area, fallback_templates,
+                excluded_templates=quest_templates,
+            )
         if not template_pool:
             continue
         area_template_pools[area.row_id] = template_pool
@@ -4243,6 +4478,51 @@ def _load_dynamic_monster_encounter(
                 ):
                     spawn_area_monster_count += 1
 
+        # Gold Dust needs fifty quest pouches at 30% per Longhead kill, and
+        # other Yildirimdibi objectives also target this exact mob. The base
+        # density population spreads it across a broad template pool, so add
+        # a modest, respawning group to valid authored areas where this
+        # template is already part of the area's pool.
+        target_key = _F4201_VURUCULU_DARK_DWARF_TEMPLATE.casefold()
+        bonus_candidates = [
+            (area, position)
+            for area, candidates in area_candidates
+            if target_key in {
+                str(template).casefold()
+                for template in area_template_pools.get(area.row_id, ())
+            }
+            for position in candidates
+        ]
+        available_bonus_candidates = [
+            (area, position)
+            for area, position in bonus_candidates
+            if not _spawn_position_is_occupied(occupied_positions, position)
+        ]
+        if available_bonus_candidates:
+            bonus_candidates = available_bonus_candidates
+        bonus_count = min(
+            _F4201_VURUCULU_DARK_DWARF_EXTRA_COUNT,
+            len(bonus_candidates),
+        )
+        for ordinal in range(bonus_count):
+            candidate_index = min(
+                len(bonus_candidates) - 1,
+                math.floor(
+                    (ordinal + 0.5) * len(bonus_candidates) / bonus_count
+                ),
+            )
+            area, position = bonus_candidates[candidate_index]
+            if append_monster(
+                _F4201_VURUCULU_DARK_DWARF_TEMPLATE,
+                allocate_actor_id(),
+                position,
+                resolve_projected_overlap=True,
+                max_navigation_snap_distance=0.10,
+                respawn_delay_seconds=area.respawn_time,
+                respawn_event_set_row=area.event_set_row,
+            ):
+                spawn_area_monster_count += 1
+
     # Some shipped maps place all authored spawn transforms on disconnected
     # event/scenery islands relative to the selected entry point. They remain
     # invalid for this instance. Populate a small, deterministic replacement
@@ -4294,6 +4574,19 @@ def _load_dynamic_monster_encounter(
                     break
 
     if not monsters:
+        if any(
+            area.event_set_row >= 0
+            for region in quest_clear_regions.values() for area in region.areas
+        ):
+            # The region's wave starts after map entry. Keep its bindings
+            # and combat world available even before any monsters spawn.
+            return replace(
+                load_local_player_only_encounter(static_database_path, map_id),
+                navigation=navigation, terrain=terrain,
+                scaling_difficulty=max(0, int(scaling_difficulty)),
+                protected_waypoints=protected_waypoints,
+                quest_clear_regions=MappingProxyType(quest_clear_regions),
+            )
         return None
 
     if ("pvp" not in encounter_policy.area_type.casefold()
@@ -4390,6 +4683,7 @@ def _load_dynamic_monster_encounter(
         prematerialized_spawn_area_rows=frozenset(
             area.row_id for area in spawn_areas if area.event_set_row >= 0
         ),
+        quest_clear_regions=MappingProxyType(quest_clear_regions),
     )
 
 

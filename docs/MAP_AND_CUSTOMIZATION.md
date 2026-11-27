@@ -88,8 +88,10 @@ The former `DSO_UNLOCK_ALL_TRAVEL_MAPS` testing override has been removed.
 `_Template_MapAccessGroup.UnlockingQuest` grants its access IDs/groups when the
 quest is turned in. Initialization also recovers these grants from already closed
 quests in older saves. Normal exits and travel enforce authored quest requirements;
-fast travel additionally requires discovery. Hub-return talents and validated
-travel items retain their destination-specific behavior.
+fast travel additionally requires discovery. The first successful use of an
+authored keyed map exit consumes its one-time unlock key; the saved destination
+discovery lets later trips use that door without another key. Hub-return talents
+and validated travel items retain their destination-specific behavior.
 
 Administrators can use `!unlockmaps [character name]` or **Unlock all maps** under
 the CMS character's Live actions. `AccountState.admin_all_maps` persists this
@@ -313,3 +315,13 @@ The tutorial's quest-gated exits are not a reliable login-time hub graph:
 without their map events the old search fell back to Kingscity. A saved hub
 login keeps its position, and new characters without a saved world state
 still begin in `a0001_start_tutorial_dun`.
+
+## Cardhun account unlock
+
+The live travel-map row marks `pw000_hub` with `AccountUnlock`. Once any
+character on an account reaches level 50, Cardhun is advertised as discovered
+for that account's characters from level 10 onward. The grant is derived from
+the account roster when building the travel-map access bits and when validating
+map travel; it does not add a false map visit to each character's saved state.
+The existing level-50 Parallel World introduction continues to start from its
+authored quest data.

@@ -595,14 +595,23 @@ def _supreme_runes(database: sqlite3.Connection, class_name: str) -> tuple[sqlit
 
 
 def _all_jewels(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.Row, ...]:
-    """Return all unique/event and highest-tier craftable jewels."""
+    """Return unique/event jewels and the Magic variant of ranked jewels."""
     rows = database.execute(
         "SELECT * FROM _Template_Item WHERE ItemCategory='EquipmentGem' "
         "AND Id NOT LIKE 'gem_%' AND Name NOT LIKE '%rune%' AND Id NOT LIKE '%rune%' AND Obsolete=0 "
         "ORDER BY Id"
     ).fetchall()
     groups: dict[str, list[tuple[int, sqlite3.Row]]] = {}
-    rarity_order = {"common": 0, "uncommon": 1, "magic": 2, "rare": 3, "epic": 4, "unique": 5}
+    # The jeweler should offer the Magic version of ranked jewel families,
+    # rather than selecting their stronger Epic variant.
+    rarity_order = {
+        "common": 0,
+        "uncommon": 1,
+        "rare": 2,
+        "epic": 3,
+        "magic": 4,
+        "unique": 5,
+    }
     for j in rows:
         jid = str(j["Id"])
         item_class = str(j["CharClass"] or "").lower()

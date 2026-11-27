@@ -20,6 +20,44 @@ def map_unlock_catalog(path):
     return travel, accesses
 
 
+@lru_cache(maxsize=4)
+def account_unlock_travel_map_ids(path):
+    """Travel destinations authored for account-level discovery.
+
+    R225 marks Cardhun with ``_Template_TravelMap.AccountUnlock``. The flag
+    makes that destination discoverable by every character on an account
+    after the account-level requirement is met; it is separate from a
+    character's saved map visits.
+    """
+
+    with closing(connect_with_legacy_maps(f"file:{path}?mode=ro", uri=True)) as db:
+        columns = {str(row[1]) for row in db.execute(
+            'PRAGMA table_info("_Template_TravelMap")'
+        )}
+        if "AccountUnlock" not in columns:
+            return ()
+        return tuple(str(row[0]) for row in db.execute(
+            'SELECT Id FROM _Template_TravelMap '
+            'WHERE IsLive<>0 AND COALESCE(AccountUnlock, 0)<>0 '
+            'ORDER BY MapLookupIndex, rowid'
+        ))
+
+
+@lru_cache(maxsize=4)
+def _live_map_access_ids(path):
+    """Return live map IDs, including maps that have no travel point.
+
+    A map can still have a one-time ``UnlockKeyId`` even when it is not a
+    fast-travel destination. Its discovery bit must reach the client so the
+    client remembers that the door has already been opened.
+    """
+
+    with closing(connect_with_legacy_maps(f"file:{path}?mode=ro", uri=True)) as db:
+        return tuple(str(row[0]) for row in db.execute(
+            'SELECT Id FROM _Template_TravelMap WHERE IsLive<>0 '
+            'ORDER BY MapLookupIndex, rowid'))
+
+
 def restored_map_unlocks(saved, current_maps=()):
     # Legacy saves establish only their last location, never the old global
     # testing travel list. Keep real discoveries separate from admin access.
@@ -50,6 +88,33 @@ def unlocked_travel_map_ids(path, unlocked_maps, *, admin_all_maps=False):
     known = {map_key(value) for value in unlocked_maps}
     known.update(map_key(group) for access, group, _ in accesses if map_key(access) in known)
     return tuple(map_id for map_id in travel if map_key(map_id) in known)
+
+
+def discovered_map_access_ids(path, unlocked_maps, *, admin_all_maps=False):
+    """Return discovered map IDs for the client's access bitset.
+
+    ``HasTravelPoint`` controls whether a map can be selected for fast travel;
+    it does not control whether the client should remember that its one-time
+    door key has already unlocked the map. Keep those two lists separate.
+    """
+
+    if admin_all_maps:
+        # Admin travel access retains its existing scope. The access bits for
+        # ordinary visited maps below include no-travel-point key doors.
+        return unlocked_travel_map_ids(
+            str(path), (), admin_all_maps=True,
+        )
+    known = {map_key(value) for value in unlocked_maps}
+    accesses = map_unlock_catalog(str(path))[1]
+    known.update(
+        map_key(group)
+        for access, group, _ in accesses
+        if map_key(access) in known
+    )
+    return tuple(
+        map_id for map_id in _live_map_access_ids(str(path))
+        if map_key(map_id) in known
+    )
 
 
 def map_unlocking_quests(path, map_id):

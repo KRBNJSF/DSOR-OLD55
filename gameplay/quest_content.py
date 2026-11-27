@@ -89,14 +89,21 @@ KHALYS_DESK_MAP_ANCHORS = MappingProxyType({
     "a0403_culttower02": "a0401_CultProduction_03_bookdesk",
 })
 
-# Telepolos' main story asks the player to collect four Catapult Stones from
-# Wandering Stone Golems, but the extracted quest XML sets this story drop to
-# only 10%. Keep this required progression item deterministic in the server
-# runtime so the catapult objective cannot stall on repeated failed rolls.
+# Required story progression items can be authored with low retail drop rates,
+# leaving a finite quest encounter unable to complete. Keep these quest-only
+# drops deterministic so the objective cannot stall on repeated failed rolls.
 _QUEST_DROP_CHANCE_OVERRIDES = MappingProxyType({
     (
         "pw205-a-helios-war-07-n",
         "pw205_a_helios_war_07_stone",
+    ): 1.0,
+    (
+        "c2200-warriorsdestiny-02-n",
+        "quest_c2200_warriorsdestiny_02_key",
+    ): 1.0,
+    (
+        "c2200-secretmysteries-05-n",
+        "quest_c2200_secretmysteries_02_book",
     ): 1.0,
 })
 
@@ -453,7 +460,11 @@ def _parse_guards(element: ET.Element) -> tuple[Guard, ...]:
 
 
 def _parse_task(
-    index: int, element: ET.Element, *, quest_id: str = "",
+    index: int,
+    element: ET.Element,
+    *,
+    quest_id: str = "",
+    guarantee_collection_drops: bool = False,
 ) -> TaskDefinition:
     title = str(element.get("title", ""))
     task_maps = {
@@ -483,6 +494,7 @@ def _parse_task(
                     amount=int(d.get("amount", 1) or 1),
                     chance=max(
                         float(d.get("chance", 1) or 1),
+                        1.0 if guarantee_collection_drops else 0.0,
                         _QUEST_DROP_CHANCE_OVERRIDES.get((
                             str(quest_id).casefold(),
                             str(d.get("value", "")).casefold(),
@@ -599,8 +611,20 @@ def _parse_quest(element: ET.Element) -> QuestDefinition:
         for r in element.findall("Reward")
     )
     quest_id = str(element.get("id", ""))
+    quest_type = str(element.get("type", "")).casefold()
+    has_campaign_chapter = bool(str(element.get("chapterId", "")).strip())
     tasks = tuple(
-        _parse_task(index, task, quest_id=quest_id)
+        _parse_task(
+            index,
+            task,
+            quest_id=quest_id,
+            guarantee_collection_drops=(
+                quest_type in {"local", "world"}
+                and has_campaign_chapter
+                and str(task.get("tasktype", "")).casefold()
+                == "collecttask"
+            ),
+        )
         for index, task in enumerate(element.findall("Task"))
     )
     return QuestDefinition(

@@ -7,6 +7,7 @@ the accept / encounter / turn-in sequence is replayed through the service.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import random
 import sqlite3
@@ -23,7 +24,10 @@ from dso_server.gameplay.local_map_state import (
     load_local_npc_definitions,
     load_map_coordinate_frame,
 )
-from dso_server.gameplay.local_monster_state import load_local_player_only_encounter
+from dso_server.gameplay.local_monster_state import (
+    load_local_monster_encounter,
+    load_local_player_only_encounter,
+)
 from dso_server.gameplay.map_event_state import (
     PropRuntimeState,
     SignalContext,
@@ -374,6 +378,119 @@ class QuestServiceTests(unittest.TestCase):
             and command.actor_id == emissary_spawn.actor_id
             for command in commands
         ))
+
+    def test_quest_npcs_remain_available_after_their_entry_quest_closes(self):
+        cases = (
+            ("g0000_outpost_01_hub", "g0001_quest_dwarf_emissary",
+             "g0000_emissary_to_minihub", ("g0001-TheExpedition-02-n",),
+             "g0001-TheExpedition-03-n"),
+            ("g0001_beach_01_dun", "g0001_quest_spellweaver_01",
+             "g0001_activate_kaylin",
+             ("g0001-TheExpedition-04-n", "g0001-InvestigateCorruption-01-n"),
+             "g0001-InvestigateCorruption-02-n"),
+            ("g0002_jungle_01_dun", "g0002_quest_spellweaver_01",
+             "g0002_thetribe_spawn_spellweaver_01", ("g0001-InvestigateCorruption-05-n",),
+             "g0002-TheTribe-01-n"),
+            ("g0004_corrupted_jungle_01_pve", "g0004_quest_spellweaver_01",
+             "g0004_spawn_spellweaver_01", ("g0002-ArtifactOfLife-03-n",),
+             "g0002-TheThreeTemples-01-n"),
+        )
+        for index, (map_id, actor, flag, prerequisites, followup) in enumerate(cases):
+            with self.subTest(map=map_id, quest=followup):
+                session = self._session(map_id, 50182 + index, class_id=2)
+                session.gameplay_character.level = 55
+                log = session.gameplay_quest_log
+                self.assertNotIn(flag, self.server._quest_reveal_flags(session, map_id))
+                for prerequisite in prerequisites:
+                    log[prerequisite] = QuestProgress(prerequisite, state=QUEST_STATE_CLOSED)
+                self.assertIn(flag, self.server._quest_reveal_flags(session, map_id))
+
+                log[followup] = QuestProgress(followup)
+                self.assertIn(flag, self.server._quest_reveal_flags(session, map_id))
+
+                log[followup].state = QUEST_STATE_FINISHED
+                definition, = (
+                    n for n in self.server._active_npc_definitions(session)
+                    if n.template_id == actor
+                )
+                info = next(
+                    command.value for command in self.server._quest_npc_info_commands(session)
+                    if command.actor_id == definition.actor_id
+                )
+                self.assertTrue(any(
+                    interaction.field_08 == NPC_QUEST_DIALOG
+                    and interaction.source == followup
+                    for interaction in info.interactions
+                ))
+
+    def test_recovered_npc_scene_respects_its_ending_quest(self):
+        map_id = "g0002_jungle_01_dun"
+        session = self._session(map_id, 50186, class_id=2)
+        session.gameplay_character.level = 55
+        log = session.gameplay_quest_log
+        first = "g0002-TheTribe-02-n"
+        second = "g0002-TheTribe-03-n"
+        flag = "g0002_thetribe_wounded_tribe_member_01"
+        log[first] = QuestProgress(first, state=QUEST_STATE_CLOSED)
+        log[second] = QuestProgress(second)
+        self.assertIn(flag, self.server._quest_reveal_flags(session, map_id))
+
+        log[second].state = QUEST_STATE_CLOSED
+        flags = self.server._quest_reveal_flags(session, map_id)
+        self.assertNotIn(flag, flags)
+        self.assertIn("g0002_thetribe_03_wounded_member_01", flags)
+
+    def test_clear_region_uses_authored_spawn_area_for_population_and_progress(self):
+        map_id = "g0002_jungle_01_dun"
+        quest = self.server._quest_catalog().quest("g0002-TheTribe-02-n")
+        explore, clear, _ = quest.tasks
+        region_id = next(iter(clear.clear_regions))
+        session = self._session(map_id, 50187, class_id=2)
+        for difficulty in (0, 3):
+            with self.subTest(difficulty=difficulty):
+                encounter = load_local_monster_encounter(
+                    DEFAULT_STATIC_DB_PATH, map_id,
+                    monster_level=45, scaling_difficulty=difficulty,
+                )
+                scope = encounter.quest_clear_regions[region_id.casefold()]
+                combat = LocalCombatState(
+                    encounter, player_actor_id=session.gameplay_remote_actor_id,
+                    player_health=1000, initially_active=False,
+                )
+                local = [monster for monster in combat.monsters.values()
+                         if monster.template_id in scope.templates]
+                self.assertEqual({monster.template_id for monster in local}, set(scope.templates))
+                self.assertTrue(all(scope.contains(monster.position) for monster in local))
+
+        session.gameplay_combat_state = combat
+        progress = QuestProgress(
+            quest.quest_id, finished_mask=1 << explore.index,
+            tokens={token: 1 for token in explore.returns},
+        )
+        session.gameplay_quest_log[quest.quest_id] = progress
+        session.gameplay_quest_tracking = (quest.quest_id, clear.index)
+        outside_position = (80.0, 2.0, 70.0)
+        outside = replace(
+            local[0], actor_id=max(combat.monsters) + 1, position=outside_position,
+        )
+        self.assertFalse(scope.contains(outside_position))
+        combat.monsters[outside.actor_id] = outside
+        combat.monster_health[outside.actor_id] = outside.maximum_health
+        combat.monster_positions[local[0].actor_id] = outside_position
+        with patch.object(self.server, "_send_quest_commands") as send:
+            self.server._quest_send_monster_indication(session)
+        markers = send.call_args.args[1][0].value.monsters
+        self.assertEqual({marker.actor_id for marker in markers},
+                         {monster.actor_id for monster in local})
+
+        for monster in local[:-1]:
+            combat.monster_health[monster.actor_id] = 0
+        self.server._quest_check_cleared_regions(session)
+        self.assertFalse(progress.task_finished(clear.index))
+        combat.monster_health[local[-1].actor_id] = 0
+        self.server._quest_check_cleared_regions(session)
+        self.assertTrue(progress.task_finished(clear.index))
+        self.assertGreater(combat.monster_health[outside.actor_id], 0)
 
     def test_map_entry_trigger_npc_spawns_for_each_pilgrimpath_quest_phase(self):
         phases = (

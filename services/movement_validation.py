@@ -88,6 +88,28 @@ def walkable_path(navigation, start_world, end_world) -> bool:
     return True
 
 
+def connected_route_distance(navigation, start_world, end_world) -> float | None:
+    """Return route length over authored ground links, or None if disconnected."""
+
+    try:
+        navigation.project_position(end_world, max_horizontal_distance=NAVMESH_SNAP)
+        if not navigation.is_reachable(
+            start_world, end_world, max_horizontal_snap=NAVMESH_SNAP,
+            all_connections=True,
+        ):
+            return None
+        route = navigation.find_route(
+            start_world, end_world, all_connections=True
+        )
+        route_length = sum(
+            _flat_distance(left, right)
+            for left, right in zip(route.points, route.points[1:])
+        )
+    except (NavigationError, ValueError, TypeError, IndexError):
+        return None
+    return max(_flat_distance(start_world, end_world), route_length)
+
+
 def _on_corridor(point, start, end, width) -> bool:
     """Return whether point lies within width of the X/Z segment."""
 
@@ -150,13 +172,33 @@ def check_move(session, move, now: float | None = None):
         session.gameplay_move_budget = budget
         return f"moved {distance:.2f} m with {budget:.2f} m of running allowed"
     if navigation is not None and distance > 1e-3:
-        if frame is None or not walkable_path(
-            navigation,
-            frame.wire_to_world(previous_wire),
-            frame.wire_to_world(new_wire),
-        ):
+        if frame is None:
             session.gameplay_move_budget = budget
             return "off the walkable ground or through a wall"
+        start_world = frame.wire_to_world(previous_wire)
+        end_world = frame.wire_to_world(new_wire)
+        if walkable_path(navigation, start_world, end_world):
+            route_distance = distance
+        elif str(getattr(session, "gameplay_map", "")).casefold() == "c2303_dun":
+            # This map's authored ground has many narrow triangle links. A
+            # packet can skip a corner and make its straight chord appear to
+            # cross a wall; allow the real all-links ground route, but charge
+            # its full length against the movement budget.
+            route_distance = connected_route_distance(
+                navigation, start_world, end_world
+            )
+        else:
+            route_distance = None
+        if route_distance is None:
+            session.gameplay_move_budget = budget
+            return "off the walkable ground or through a wall"
+        if route_distance > budget + POSITION_TOLERANCE:
+            session.gameplay_move_budget = budget
+            return (
+                f"moved {route_distance:.2f} m along walkable ground "
+                f"with {budget:.2f} m of running allowed"
+            )
+        distance = route_distance
 
     # Keep tolerance debt so a client cannot spend the free positional slack
     # repeatedly on every tick to exceed the speed cap.

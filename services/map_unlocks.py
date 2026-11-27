@@ -1,13 +1,48 @@
 """Persistent map grants shared by quests, travel, chat and the CMS."""
 
 from dso_server.gameplay.map_unlocks import (
-    map_unlocking_quests, quest_map_unlocks, unlocked_travel_map_ids,
+    account_unlock_travel_map_ids, map_unlocking_quests, quest_map_unlocks,
+    unlocked_travel_map_ids,
 )
+from dso_server.gameplay.map_event_state import map_key
 from dso_server.gameplay.quest_content import QUEST_STATE_CLOSED
 from dso_server.services.base import CharacterService
 
 
 class MapUnlockService:
+    def _account_level_unlocked_maps(self, character_id, character_level):
+        """Return account-discovered destinations unlocked by a level-50 toon.
+
+        Cardhun is authored with ``AccountUnlock`` in the travel-map table.
+        Retail lets any character on that account enter from level 10 after
+        one character reaches level 50. Resolve this from the account roster
+        without turning the unlock into a fabricated character visit.
+        """
+
+        character_id = int(character_id)
+        character_level = max(1, int(character_level))
+        if character_level < 10:
+            return ()
+
+        account_has_level_50 = character_level >= 50
+        registry = getattr(self, "account_registry", None)
+        store = getattr(self, "account_store", None)
+        if not account_has_level_50 and registry is not None and store is not None:
+            ownership = registry.wallet_owner(character_id)
+            if ownership is not None:
+                for owned_id in ownership[1]:
+                    profile = store.get_profile(owned_id)
+                    level = int(getattr(profile, "level", 1) or 1)
+                    if int(owned_id) == character_id:
+                        level = max(level, character_level)
+                    if level >= 50:
+                        account_has_level_50 = True
+                        break
+
+        if not account_has_level_50:
+            return ()
+        return account_unlock_travel_map_ids(self.static_database_path)
+
     def _unlock_all_maps(self, s):
         with s.flow_lock:
             if (not s.connected or not s.gameplay_mode or s.gameplay_character is None
@@ -30,17 +65,33 @@ class MapUnlockService:
         with s.flow_lock:
             if s.gameplay_admin_all_maps:
                 return True
+            character = s.gameplay_character
             closed = {q.casefold() for q, p in getattr(s, "gameplay_quest_log", {}).items()
                       if p.state == QUEST_STATE_CLOSED}
+        if character is not None:
+            account_maps = self._account_level_unlocked_maps(
+                character.character_id, character.level,
+            )
+            if map_key(map_id) in {map_key(value) for value in account_maps}:
+                return True
         requirements = map_unlocking_quests(self.static_database_path, map_id)
         return not requirements or any(q.casefold() in closed for q in requirements)
 
     def _travel_map_unlocked(self, s, map_id):
         from dso_server.gameplay.map_difficulty_state import resolve_map_access
+        with s.flow_lock:
+            character = s.gameplay_character
+        if character is None:
+            return False
         access = resolve_map_access(self.static_database_path, map_id,
-                                    player_level=max(1, s.gameplay_character.level))
+                                    player_level=max(1, character.level))
         with s.flow_lock:
             known, admin_all_maps = tuple(s.gameplay_unlocked_maps), s.gameplay_admin_all_maps
+        account_maps = self._account_level_unlocked_maps(
+            character.character_id, character.level,
+        )
         available = unlocked_travel_map_ids(
-            self.static_database_path, known, admin_all_maps=admin_all_maps)
+            self.static_database_path, (*known, *account_maps),
+            admin_all_maps=admin_all_maps,
+        )
         return (access.access_group_id in available or access.physical_map_id in available)

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'">
+  <title>DSOR Launcher</title>
+  <link rel="icon" type="image/png" href="assets/icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="translations.js" defer></script>
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="crest" viewBox="0 0 36 36"><path d="M18 2.6 31.4 9v9.1c0 7.1-6.3 12.3-13.4 15.2C10.9 30.4 4.6 25.2 4.6 18.1V9Z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M18 7.2 21 15l6.4 3L21 21l-3 7.8L15 21l-6.4-3 6.4-3Z" fill="currentColor"/><path d="M18 11v14M12 18h12" stroke="#46251d" stroke-width=".8" opacity=".8"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.4 3.7 5.5 3.7 9s-1.3 6.6-3.7 9c-2.4-2.4-3.7-5.5-3.7-9s1.3-6.6 3.7-9Z"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/><circle cx="8" cy="7" r="2.2" fill="var(--header)"/><circle cx="16" cy="17" r="2.2" fill="var(--header)"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2.5 12s3.8-6 9.5-6 9.5 6 9.5 6-3.8 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10 6.2c.7-.1 1.3-.2 2-.2 5.7 0 9.5 6 9.5 6a19 19 0 0 1-2.6 3.1m-2.8 2C14.8 17.7 13.4 18 12 18c-5.7 0-9.5-6-9.5-6a20 20 0 0 1 4.3-4.6m3.4 2.8a2.6 2.6 0 0 0 3.6 3.6"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></symbol>
+    <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.3"/><path d="M5 20v-1.5c0-2.5 2.4-4.5 5.2-4.5h3.6c2.8 0 5.2 2 5.2 4.5V20"/></symbol>
+    <symbol id="play-icon" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="minimize" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="maximize" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="brand"><svg aria-hidden="true"><use href="#crest"/></svg><span>DSOR <small>LAUNCHER</small></span></div>
+    <nav class="navigation" aria-label="DSOR">
+      <button type="button" data-view="home" class="nav-button current"><svg class="ico"><use href="#play-icon"/></svg><span data-t="play"></span></button>
+      <button type="button" data-view="settings" class="nav-button"><svg class="ico"><use href="#sliders"/></svg><span data-t="settings"></span></button>
+    </nav>
+    <div class="topbar-right">
+      <div class="locale-select">
+        <svg class="ico" aria-hidden="true"><use href="#globe"/></svg>
+        <select id="locale" data-label="language"></select>
+        <svg class="ico chevron" aria-hidden="true"><use href="#chevron"/></svg>
+      </div>
+      <div class="window-controls">
+        <button type="button" data-command="minimize" data-label="minimize"><svg class="ico"><use href="#minimize"/></svg></button>
+        <button type="button" data-command="maximize" data-label="maximize"><svg class="ico"><use href="#maximize"/></svg></button>
+        <button type="button" data-command="close" data-label="close"><svg class="ico"><use href="#close"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <aside class="hero" aria-label="DSOR">
+      <div class="hero-image"></div>
+      <div class="hero-caption">
+        <div class="edition"><span></span> R225</div>
+        <p class="realm-title">DSOR<span>.</span></p>
+        <span class="hero-subtitle" data-t="subtitle"></span>
+      </div>
+    </aside>
+    <section id="panel" class="panel" data-local-dir>
+      <div id="home" class="page">
+        <div id="auth-pane">
+          <div class="page-mark" aria-hidden="true"><svg class="ico"><use href="#user"/></svg></div>
+          <div class="page-heading">
+            <h1 id="auth-title"></h1>
+            <p id="auth-hint"></p>
+          </div>
+          <form id="auth-form">
+            <label class="field">
+              <span data-t="username"></span>
+              <input id="username" dir="ltr" autocomplete="username" maxlength="24" required>
+            </label>
+            <label class="field">
+              <span data-t="password"></span>
+              <span class="input-action">
+                <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+                <button id="reveal" class="icon-button" type="button" data-label="passwordVisibility" aria-pressed="false"><svg class="ico"><use href="#eye"/></svg></button>
+              </span>
+            </label>
+            <label class="field" id="repeat-field" hidden>
+              <span data-t="password2"></span>
+              <input id="password-repeat" type="password" autocomplete="new-password" maxlength="256">
+            </label>
+            <label class="checkbox" id="remember-row"><input id="remember" type="checkbox"><span data-t="rememberSession"></span></label>
+            <button type="submit" class="primary" id="auth-submit"><span id="auth-submit-label"></span><svg class="ico direction"><use href="#arrow"/></svg></button>
+          </form>
+          <button type="button" id="switch-auth" class="link-button"></button>
+        </div>
+        <div id="play-pane" hidden>
+          <div class="page-mark" aria-hidden="true"><svg class="ico"><use href="#crest"/></svg></div>
+          <div class="page-heading"><h1 data-t="play"></h1><p data-t="signedIn"></p></div>
+          <div class="profile-card">
+            <div class="avatar" id="avatar" aria-hidden="true"></div>
+            <div class="profile-detail"><strong id="account-name" dir="auto"></strong><span data-t="account"></span></div>
+          </div>
+          <button class="primary" type="button" id="play-button"><span id="play-label"></span><svg class="ico"><use href="#play-icon"/></svg></button>
+          <div class="account-actions">
+            <button class="link-button" id="change-password" type="button" data-t="changePassword"></button>
+            <button class="link-button" id="logout" type="button" data-t="logout"></button>
+          </div>
+        </div>
+        <p class="feedback" id="home-feedback" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div id="settings" class="page" hidden>
+        <div class="page-mark" aria-hidden="true"><svg class="ico"><use href="#sliders"/></svg></div>
+        <div class="page-heading"><h1 data-t="settings"></h1></div>
+        <form id="settings-form">
+          <label class="field">
+            <span data-t="serverAddress"></span>
+            <input id="server" dir="ltr" autocomplete="off" placeholder="http://127.0.0.1:8080" required>
+          </label>
+          <label class="field">
+            <span data-t="clientFile"></span>
+            <span class="input-action">
+              <input id="client" dir="ltr" autocomplete="off" placeholder="dro_client64.exe">
+              <button id="browse" class="icon-button" type="button" data-label="browse"><svg class="ico"><use href="#folder"/></svg></button>
+            </span>
+          </label>
+          <label class="field">
+            <span data-t="resolution"></span>
+            <select id="resolution" dir="ltr">
+              <option value="1024x768">1024 × 768</option>
+              <option value="1280x720">1280 × 720</option>
+              <option value="1600x900">1600 × 900</option>
+              <option value="1920x1080">1920 × 1080</option>
+              <option value="2560x1440">2560 × 1440</option>
+            </select>
+          </label>
+          <label class="checkbox"><input id="minimize-on-play" type="checkbox"><span data-t="minimizeOnPlay"></span></label>
+          <button type="submit" class="primary" id="save-settings"><span data-t="save_settings"></span><svg class="ico direction"><use href="#arrow"/></svg></button>
+        </form>
+        <button id="test-connection" type="button" class="link-button" data-t="test_connection"></button>
+        <p class="feedback" id="settings-feedback" role="status" aria-live="polite" hidden></p>
+      </div>
+    </section>
+  </main>
+  <footer class="footer">
+    <div class="footer-status" data-local-dir>
+      <span class="status" id="server-status"><i></i><span id="server-label"></span></span>
+      <span class="divider"></span>
+      <span class="status" id="client-status"><svg class="ico"><use href="#device"/></svg><span id="client-label"></span></span>
+    </div>
+    <span class="version" id="version"></span>
+  </footer>
+  <dialog id="password-dialog" data-local-dir aria-labelledby="password-title">
+    <div class="dialog-heading"><h2 id="password-title" data-t="changePassword"></h2><button type="button" class="icon-button" id="cancel-password" data-label="close"><svg class="ico"><use href="#close"/></svg></button></div>
+    <form id="password-form">
+      <label class="field"><span data-t="password"></span><input id="old-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <label class="field"><span data-t="newPassword"></span><input id="new-password" type="password" autocomplete="new-password" maxlength="256" required></label>
+      <label class="field"><span data-t="password2"></span><input id="confirm-password" type="password" autocomplete="new-password" maxlength="256" required></label>
+      <p class="feedback" id="password-feedback" role="status" aria-live="polite" hidden></p>
+      <button type="submit" class="primary" id="save-password"><span data-t="changePassword"></span><svg class="ico direction"><use href="#arrow"/></svg></button>
+    </form>
+  </dialog>
+</body>
+</html>

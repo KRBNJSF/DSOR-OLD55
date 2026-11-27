@@ -48,6 +48,10 @@ from dso_server.protocol.inventory_codec import (
     write_inventory_info_body,
     free_inventory_location,
 )
+from dso_server.protocol.item_categories import (
+    EQUIPMENT_ITEM_CATEGORIES,
+    is_equipment_item_category,
+)
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 from dso_server.gameplay.item_economy_values import equipment_melt_value, item_stack_vc_value
 
@@ -90,41 +94,6 @@ ENCHANTMENT_FREE_TRINKET_CATEGORIES = frozenset((
 MERCENARY_EQUIPMENT_CATEGORIES = frozenset((
     'MercenaryDefenseBackitem',
     'MercenaryJewelry',
-))
-# Every ItemCategory this content revision authors under an
-# ``item_equipment_*`` IconConfiguration.
-#
-# The world-drop generator only ever picks templates whose icon is one of
-# those, so an icon test is enough to recognize equipment that dropped. It is
-# not enough for equipment that arrived some other way: 440 slotted templates
-# carry an equipment category with no IconConfiguration at all, including most
-# of the older uniques a vendor can sell. Recognizing them by category instead
-# is what lets a purchase roll the same stats as a drop, while still excluding
-# the 102 Consumable and 3 Ammunition templates that also carry a SlotType.
-EQUIPMENT_ITEM_CATEGORIES = frozenset((
-    'Absorber',
-    'AncientTrinket',
-    'Armor',
-    'Book',
-    'DefenseBackitem',
-    'DefenseQuiver',
-    'EquipmentJewel',
-    'JewelTrinket',
-    'Jewelry',
-    'LootGenItem',
-    'MercenaryDefenseBackitem',
-    'MercenaryJewelry',
-    'OffenseBackitem',
-    'OffenseQuiver',
-    'OffenseShield',
-    'Orb',
-    'RuneTrinket',
-    'Shield',
-    'SkinConsumable',
-    'SmallWeapon',
-    'Weapon',
-    'WeaponModifier',
-    'Wrench',
 ))
 BASE_WISDOM_DROP_CHANCE = 0.12
 # CMS-editable Possible Rewards drop rates. ``possible_reward_rates`` returns
@@ -2215,6 +2184,31 @@ def generate_monster_loot(
             tuple[LootItemDefinition, int, int, str, int]
         ] = []
 
+        # These boss arenas include helper actors that either have ordinary
+        # ranks or are authored as worldbosses (such as the Destructor
+        # turrets). Only the encounter's actual boss template may produce loot.
+        arena_boss_prefixes = None
+        map_ids = tuple(
+            str(candidate).strip().casefold()
+            for candidate in (map_access_id, map_id)
+            if candidate
+        )
+        if any(candidate.startswith("pw018_") for candidate in map_ids):
+            arena_boss_prefixes = (
+                "pw018_01_boss_herald",
+                "pw018_02_boss_herald",
+                "pw018_03_boss_herald",
+            )
+        elif any(candidate.startswith("f4203_boss") for candidate in map_ids):
+            arena_boss_prefixes = ("f4203_boss_destruktor_",)
+        if arena_boss_prefixes is not None and (
+            profile.rank_kind not in {"boss", "worldboss"}
+            or not str(template_id).strip().casefold().startswith(
+                arena_boss_prefixes
+            )
+        ):
+            return WorldLootGeneration(profile, (), int(next_item_id))
+
         for health_template in _health_drops(
             profile, generator, force_drops=force_drops
         ):
@@ -3209,20 +3203,26 @@ def encode_world_pickup_response(
     elif inventory is None or currency is not None:
         raise ValueError("inventory pickup requires only inventory mutation")
 
+    is_equipment = is_equipment_item_category(drop.item_category)
     writer = BitWriter()
     writer.write_uint8(0x85)
     if currency is not None or game_currency is not None:
         _write_loot_received(writer, drop, actor_id)
-    elif inventory is not None and loot_text_type is not None:
+    elif inventory is not None and loot_text_type is not None and not is_equipment:
         _write_loot_received(writer, drop, actor_id, loot_text_type)
 
     writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(int(drop.item.item_id))
     writer.write_uint32_le(0)
     writer.write_uint8(0xFF)
-    writer.write_bytes(PICKUP_INFO_COMMAND.to_bytes(2, "little"))
-    writer.write_string(drop.item.template_id)
-    writer.write_uint32_le(0)
+    # PickupInfo is what makes the client show the "new equipment acquired"
+    # notification. The inventory state below is still authoritative, so skip
+    # only that staging command for equipment categories.
+    include_pickup_info = not is_equipment
+    if include_pickup_info:
+        writer.write_bytes(PICKUP_INFO_COMMAND.to_bytes(2, "little"))
+        writer.write_string(drop.item.template_id)
+        writer.write_uint32_le(0)
 
     if currency is not None:
         writer.write_uint8(0xFF)
@@ -3256,13 +3256,29 @@ def encode_world_pickup_response(
             # client to assert in UI::InventoryWidget::UpdateItemInIngredientBag
             # when the ingredient bag widget is uninitialized or not open.
             # Resend one authoritative full view with field_1e0=False.
-            writer.write_uint8(0xFF)
+            if include_pickup_info:
+                writer.write_uint8(0xFF)
             writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
             write_inventory_info_body(writer, inventory.inventory)
             writer.write_uint32_le(int(actor_id))
+        elif is_equipment:
+            # Keep the allocation incremental. Replaying the full inventory
+            # as an allocation attempts to place already-occupied storage
+            # slots again and asserts in the client.
+            equipment_delta = copy.deepcopy(inventory.delta)
+            # Preserve changed_item_ids: when the pickup rekeys an existing
+            # stack, the client must release the old ID's occupied slot
+            # before allocating the replacement ID in that same slot.
+            for state_index, state in enumerate((equipment_delta, inventory.final)):
+                if state_index:
+                    writer.write_uint8(0xFF)
+                writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
+                write_inventory_info_body(writer, state)
+                writer.write_uint32_le(int(actor_id))
         else:
-            for state in (inventory.delta, inventory.final):
-                writer.write_uint8(0xFF)
+            for state_index, state in enumerate((inventory.delta, inventory.final)):
+                if include_pickup_info or state_index > 0:
+                    writer.write_uint8(0xFF)
                 writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
                 write_inventory_info_body(writer, state)
                 writer.write_uint32_le(int(actor_id))
@@ -3319,23 +3335,31 @@ def decode_world_pickup_response(
     if reader.read_uint8() != 0xFF:
         raise ValueError("DiscardItem is not followed by a marker")
     command_id = int.from_bytes(reader.read_bytes(2), "little")
-    if command_id != PICKUP_INFO_COMMAND:
-        raise ValueError(
-            f"expected PickupInfo 0x0065, got 0x{command_id:04x}"
-        )
-    template_id = reader.read_string()
-    pickup_actor_id = reader.read_uint32_le()
+    template_id = ""
+    pickup_actor_id = 0
+    pending_state_command = None
+    if command_id == PICKUP_INFO_COMMAND:
+        template_id = reader.read_string()
+        pickup_actor_id = reader.read_uint32_le()
+    else:
+        # Equipment pickup responses omit PickupInfo and begin their inventory
+        # state immediately after DiscardItem's separator marker.
+        pending_state_command = command_id
 
     currency = None
     game_currency = None
     inventory_states = []
     state_actor_ids = []
     while True:
-        if reader.read_uint8() != 0xFF:
-            raise ValueError("pickup command is not followed by a marker")
-        if not reader.remaining:
-            break
-        command_id = int.from_bytes(reader.read_bytes(2), "little")
+        if pending_state_command is None:
+            if reader.read_uint8() != 0xFF:
+                raise ValueError("pickup command is not followed by a marker")
+            if not reader.remaining:
+                break
+            command_id = int.from_bytes(reader.read_bytes(2), "little")
+        else:
+            command_id = pending_state_command
+            pending_state_command = None
         if command_id == CURRENCY_CHANGED_COMMAND:
             if currency is not None or game_currency is not None or inventory_states:
                 raise ValueError("duplicate or mixed pickup destination state")
@@ -3359,7 +3383,7 @@ def decode_world_pickup_response(
     if loot_received is not None:
         if loot_received.item_id != item_id:
             raise ValueError("loot message and discard item ids disagree")
-        if loot_received.template_id != template_id:
+        if template_id and loot_received.template_id != template_id:
             raise ValueError("loot message and pickup templates disagree")
     return WorldPickupResponse(
         loot_received,

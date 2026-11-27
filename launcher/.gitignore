@@ -1,0 +1,11 @@
+# Rust/Cargo build output
+/native/target/
+
+# Generated packaging and release output
+/.build-tools/
+/build/
+/dist/
+/release/
+
+# Local build logs
+*.log

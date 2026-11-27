@@ -2123,6 +2123,28 @@ class MapEventRuntime:
                 replace(chosen, position=selected_position)
                 if selected_position is not None else chosen
             )
+        if map_key(self.map_id) == "c2102_dun":
+            # This map exports several copies of the Pleiades quest vases
+            # under different parent nodes at the same transform. Without
+            # the optional MVR metadata, each copy becomes a separate actor
+            # id, so one visible vase can award the quest item more than once.
+            seen_vase_locations = set()
+            deduplicated = []
+            for definition in selected:
+                if (
+                    definition.kind == "scene"
+                    and definition.template_id.casefold()
+                    == "c2100_fallbackofthepleiades_01_ruine_vase_01"
+                ):
+                    location = (
+                        int(definition.event_set_row),
+                        *(round(float(axis), 3) for axis in definition.position),
+                    )
+                    if location in seen_vase_locations:
+                        continue
+                    seen_vase_locations.add(location)
+                deduplicated.append(definition)
+            selected = deduplicated
         return tuple(selected)
 
     def _space_close_bloodshed_chests(

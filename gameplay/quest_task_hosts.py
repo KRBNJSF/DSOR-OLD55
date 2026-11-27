@@ -22,14 +22,27 @@ Explore triggers need no relocation: PlayerHitTrigger feeds the quest event
 by trigger id on any map.
 """
 
+from __future__ import annotations
+
 from contextlib import closing
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import sqlite3
+from typing import TYPE_CHECKING
 
 from dso_server.runtime import resident_content
 from dso_server.gameplay.local_map_state import map_database_path
-from dso_server.gameplay.map_event_state import map_key
+from dso_server.gameplay.map_event_state import (
+    load_map_event_content,
+    load_map_signal_catalog,
+    map_key,
+)
+from dso_server.gameplay.quest_content import explore_trigger_for_task, load_quest_catalog
+from dso_server.paths import DEFAULT_QUESTS_PATH
+
+if TYPE_CHECKING:
+    from dso_server.gameplay.local_monster_state import _MonsterSpawnArea
 
 
 def _signature(path):
@@ -129,4 +142,168 @@ def clear_region_relocated_to(static_database_path, quest, task, map_id):
     return bool(found) and all(found)
 
 
-__all__ = ["clear_region_relocated_to"]
+@dataclass(frozen=True)
+class ClearRegionSpawn:
+    templates: tuple[str, ...]
+    areas: tuple[_MonsterSpawnArea, ...]
+
+    def contains(self, position: tuple[float, float, float]) -> bool:
+        return any(area.contains(position) for area in self.areas)
+
+
+def _clear_spawn_list(name: str) -> str:
+    # The R225 Jungle list spells one variant "areaclaer"; higher
+    # difficulties use scale_areaclear with the same placement.
+    name = name.casefold().removeprefix("scale_").replace("_", "")
+    name = name.replace("areaclaer", "areaclear")
+    return name if any(part in name for part in ("areaclear", "cleararea", "clearregion")) else ""
+
+
+def _region_templates(monsters: str, known: frozenset[str]) -> tuple[str, ...]:
+    result = []
+    for template in _tokens(monsters.casefold()):
+        if template in known:
+            result.append(template)
+            continue
+        # Some Lor'Tac ClearRegion entries lost their semicolons. Recover
+        # adjacent IDs only if every piece exists in the monster catalog.
+        prefix = template.partition("_")[0] + "_"
+        pieces = template.split(prefix)
+        if len(pieces) > 2 and not pieces[0]:
+            parts = tuple(prefix + part for part in pieces[1:])
+            if all(part in known for part in parts):
+                result.extend(parts)
+    return tuple(dict.fromkeys(result))
+
+
+def resolve_clear_region_spawns(
+    static_database_path, map_id: str, areas: tuple[_MonsterSpawnArea, ...],
+) -> dict[str, ClearRegionSpawn]:
+    """Bind quest-specific density lists to map evidence for their objectives."""
+
+    by_list: dict[str, list[_MonsterSpawnArea]] = {}
+    for area in areas:
+        name = _clear_spawn_list(area.spawn_list_id)
+        if name:
+            by_list.setdefault(name, []).append(area)
+    if not by_list:
+        return {}
+
+    map_id = map_key(map_id)
+    catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
+    objectives = [
+        (quest, tasks)
+        for quest in catalog.quests.values()
+        if not quest.bound_to_map
+        and (tasks := tuple(
+            task for task in quest.tasks if task.clear_regions and map_id in task.maps
+        ))
+    ]
+    if not objectives:
+        return {}
+    content = load_map_event_content(static_database_path, map_id)
+    signals = load_map_signal_catalog(static_database_path)
+    triggers: dict[str, list[tuple[float, float, float]]] = {}
+    for volume in content.trigger_volumes:
+        if volume.triggered_event_id:
+            triggers.setdefault(volume.triggered_event_id.casefold(), []).append(volume.matrix[12:15])
+    props: dict[str, list[tuple[float, float, float]]] = {}
+    for prop in content.props:
+        props.setdefault(prop.instance_id.casefold(), []).append(prop.position)
+    # A gated list may also identify its quest through its start signals.
+    event_rules = {}
+    for name, placements in by_list.items():
+        event_rules[name] = tuple(
+            rule
+            for area in placements
+            if (event_set := content.event_sets.get(area.event_set_row)) is not None
+            for flag in event_set.required
+            if (event := signals.event(flag)) is not None
+            for start in event.start_signals
+            if (rule := signals.rule(start)) is not None and rule.enabled
+        )
+
+    claims: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    for quest, tasks in objectives:
+        for task in tasks:
+            parents = {title.casefold() for title in task.pre_tasks}
+            title = task.title.casefold()
+            explored = []
+            anchors = []
+            for related in quest.tasks:
+                if related.maps and map_id not in related.maps:
+                    continue
+                is_parent = related.title.casefold() in parents
+                if is_parent:
+                    trigger_ids = {
+                        event.value.casefold()
+                        for event in related.events if event.kind == "trigger"
+                    }
+                    trigger_ids.add(explore_trigger_for_task(quest, related).casefold())
+                    explored.extend(point for trigger in trigger_ids for point in triggers.get(trigger, ()))
+                if is_parent or any(before.casefold() == title for before in related.pre_tasks):
+                    anchors.extend(
+                        point for switch in related.switch_definitions
+                        for point in props.get(switch.prop.casefold(), ())
+                    )
+            own_task = f"{quest.key}:{title}"
+            previous_tasks = {f"{quest.key}:{parent}" for parent in parents}
+            # An explicit task dependency on the start is stronger evidence
+            # than the generic quest guard used by several successive waves.
+            scripted = {
+                name for name, rules in event_rules.items()
+                if any(previous_tasks.intersection(rule.quest_task_done) for rule in rules)
+            }
+            if not scripted and len(tasks) == 1:
+                scripted = {
+                    name for name, rules in event_rules.items()
+                    if any(
+                        own_task in rule.quest_task_not_done
+                        or quest.key in rule.quest_accepted
+                        or (rule.event_type == "playeropenedquest" and quest.key in rule.params)
+                        for rule in rules
+                    )
+                }
+            if not scripted and len(tasks) > 1:
+                # The first wave can be gated by the next clear task still
+                # being pending, before any clear task is finished.
+                next_tasks = {
+                    f"{quest.key}:{other.title.casefold()}" for other in tasks
+                    if title in {before.casefold() for before in other.pre_tasks}
+                }
+                scripted = {
+                    name for name, rules in event_rules.items()
+                    if any(
+                        quest.key in rule.quest_accepted
+                        and next_tasks.intersection(rule.quest_task_not_done)
+                        for rule in rules
+                    )
+                }
+            candidates = {
+                name for name, placements in by_list.items()
+                if any(area.contains(point) for area in placements for point in (explored or anchors))
+                and (not event_rules[name] or name in scripted)
+            } or scripted
+            if len(candidates) == 1:
+                claims.setdefault(next(iter(candidates)), []).extend(task.clear_regions.items())
+
+    if not claims:
+        return {}
+    with closing(sqlite3.connect(Path(static_database_path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        known = frozenset(
+            str(row[0]).casefold() for row in _rows(db, "SELECT Id FROM _Template_Monster")
+        )
+    bindings = {}
+    for name, regions in claims.items():
+        pools = {region.casefold(): _region_templates(monsters, known) for region, monsters in regions}
+        # If distinct objectives disagree on a list's population, there is
+        # insufficient evidence to override the map's spawn list.
+        if len({frozenset(templates) for templates in pools.values()}) != 1:
+            continue
+        for region, templates in pools.items():
+            if templates:
+                bindings[region] = ClearRegionSpawn(templates, tuple(by_list[name]))
+    return bindings
+
+
+__all__ = ["ClearRegionSpawn", "clear_region_relocated_to", "resolve_clear_region_spawns"]

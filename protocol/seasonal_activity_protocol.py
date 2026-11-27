@@ -1350,6 +1350,7 @@ def apply_reward_mutation(
             include_template_id=(
                 definition.item_category in ITEM_RECEIVED_TEMPLATE_CATEGORIES
             ),
+            item_category=definition.item_category,
         ))
 
     changed_ids = tuple(int(item.item_id) for item in builder.changed_items)

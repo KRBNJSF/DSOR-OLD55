@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from dso_server.protocol.gameplay_protocol import Message, MessageArgument
 from dso_server.protocol.inventory_codec import InventoryInfo
+from dso_server.protocol.item_categories import is_equipment_item_category
 
 
 ITEM_RECEIVED_MESSAGE_TYPE = 2
@@ -22,12 +23,13 @@ ITEM_RECEIVED_TEMPLATE_CATEGORIES = frozenset({
 
 @dataclass(frozen=True)
 class ItemReceiptGrant:
-    """One authoritative reward before it is mapped to a receipt item id."""
+    """One authoritative reward, including its category for toast filtering."""
 
     template_id: str
     amount: int
     materialized: bool = True
     include_template_id: bool = False
+    item_category: str = ""
 
 
 @dataclass(frozen=True)
@@ -90,9 +92,10 @@ def build_item_receipts(
     """Resolve reward amounts to final item ids used by the client.
 
     A stack update is published under a new item id and contains the final
-    stack amount.  Receipt text must show only the awarded delta.  Virtual
-    currencies have no inventory object, so retail reserves a transient item
-    id and includes the template string for icon resolution.
+    stack amount. Receipt text must show only the awarded delta. Equipment
+    grants still update inventory, but do not produce the item-received toast.
+    Virtual currencies have no inventory object, so retail reserves a transient
+    item id and includes the template string for icon resolution.
     """
 
     before_by_id = {
@@ -122,17 +125,19 @@ def build_item_receipts(
     for grant in grants:
         template_id = str(grant.template_id)
         remaining = int(grant.amount)
+        show_receipt = not is_equipment_item_category(grant.item_category)
         if not template_id or remaining <= 0:
             raise ValueError("item receipt grant is invalid")
         if not grant.materialized:
-            receipts.append(
-                ItemReceipt(
-                    transient_id,
-                    template_id,
-                    remaining,
-                    True,
+            if show_receipt:
+                receipts.append(
+                    ItemReceipt(
+                        transient_id,
+                        template_id,
+                        remaining,
+                        True,
+                    )
                 )
-            )
             transient_id += 1
             continue
         for candidate in available.get(template_id, ()):
@@ -142,14 +147,15 @@ def build_item_receipts(
             if unreported <= 0:
                 continue
             amount = min(remaining, unreported)
-            receipts.append(
-                ItemReceipt(
-                    item_id,
-                    template_id,
-                    amount,
-                    bool(grant.include_template_id),
+            if show_receipt:
+                receipts.append(
+                    ItemReceipt(
+                        item_id,
+                        template_id,
+                        amount,
+                        bool(grant.include_template_id),
+                    )
                 )
-            )
             candidate[1] -= amount
             remaining -= amount
         if remaining:

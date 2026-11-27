@@ -12,6 +12,7 @@ from dso_server.protocol.world_loot_protocol import (
     inventory_loot_text_type,
 )
 from dso_server.protocol.gameplay_protocol import MOVE_COMMAND
+from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP, PREMIUM_MEMBERSHIP, membership_is_active,
 )
@@ -79,6 +80,15 @@ _PIRILTIDAG_SLAVKOFF_TEMPLATE = (
 # scene actor as an unrendered placeholder if it skips ActorRequest.
 _PIRILTIDAG_SLAVKOFF_VISIBILITY_ENTER_RADIUS = 250.0
 _PIRILTIDAG_SLAVKOFF_VISIBILITY_EXIT_RADIUS = 275.0
+_F4202_DRAGON_FORGE_MAP = "f4202_dun"
+_F4202_DRAGON_FORGE_QUEST_MOB_TEMPLATES = frozenset({
+    "f4202_normal_g_engineer_q_dragonsforge_02",
+    "f4202_normal_g_dragon_brood_warrior_destoryworldsheart_04",
+})
+# These authored quest targets are far from the f4202 entry. Keep their
+# NewMonster payloads available along the route so the client renders them.
+_F4202_DRAGON_FORGE_VISIBILITY_ENTER_RADIUS = 250.0
+_F4202_DRAGON_FORGE_VISIBILITY_EXIT_RADIUS = 275.0
 _TIME_HARP_MAP = "c2302_dun"
 _TIME_HARP_QUEST_MOB_TEMPLATES = frozenset({
     "c2302_normal_g_gorgon_q_templeofeternity_03a",
@@ -252,6 +262,18 @@ class WorldService:
                 _TEGAN_GRAVE_SMITH_VISIBILITY_EXIT_RADIUS
                 if exiting
                 else _TEGAN_GRAVE_SMITH_VISIBILITY_ENTER_RADIUS
+            )
+        if (
+            encounter is not None
+            and encounter.map_id.casefold() == _F4202_DRAGON_FORGE_MAP
+            and monster is not None
+            and monster.template_id.casefold()
+            in _F4202_DRAGON_FORGE_QUEST_MOB_TEMPLATES
+        ):
+            return (
+                _F4202_DRAGON_FORGE_VISIBILITY_EXIT_RADIUS
+                if exiting
+                else _F4202_DRAGON_FORGE_VISIBILITY_ENTER_RADIUS
             )
         if (
             encounter is not None
@@ -545,7 +567,15 @@ class WorldService:
                         field_28=max(
                             1, int(combat.monsters[actor_id].maximum_health)
                         ),
-                        field_30=int(monsters_by_actor[actor_id].field_98),
+                        # R225's three-word MonsterUpdate carries the level in
+                        # its third word. NewMonster uses field_9c for that
+                        # release; field_98 is absent from its R225 wire body
+                        # and remains zero on these server-built actors.
+                        field_30=int(
+                            monsters_by_actor[actor_id].field_9c
+                            if is_release225()
+                            else monsters_by_actor[actor_id].field_98
+                        ),
                         field_34=0,
                         field_38=100,
                     ),
@@ -982,6 +1012,12 @@ class WorldService:
                                 == _PIRILTIDAG_SLAVKOFF_TEMPLATE
                             )
                             or (
+                                encounter.map_id.casefold()
+                                == _F4202_DRAGON_FORGE_MAP
+                                and combat.monsters[actor_id].template_id.casefold()
+                                in _F4202_DRAGON_FORGE_QUEST_MOB_TEMPLATES
+                            )
+                            or (
                                 encounter.map_id.casefold() == _TIME_HARP_MAP
                                 and combat.monsters[actor_id].template_id.casefold()
                                 in _TIME_HARP_QUEST_MOB_TEMPLATES
@@ -1078,6 +1114,15 @@ class WorldService:
                             scripted_group.actor_ids
                         )
                         s.gameplay_monsters_spawned = True
+                    sent_monster_levels = tuple(
+                        (
+                            command.value.actor_id,
+                            command.value.template_id,
+                            command.value.field_9c,
+                        )
+                        for command in batch.commands
+                        if isinstance(command, NewMonsterServerCommand)
+                    )
                     delivered_positions = {
                         actor_id: current_positions[actor_id]
                         for actor_id in scripted_group.actor_ids
@@ -1087,7 +1132,8 @@ class WorldService:
                         f"[{GAMEPLAY_SERVICE_NAME}] proactively sent authored "
                         f"priority NewMonster actor(s) "
                         f"{scripted_group.actor_ids} at "
-                        f"{tuple(delivered_positions.values())!r} to {s.addr}"
+                        f"{tuple(delivered_positions.values())!r} to {s.addr}; "
+                        f"template/level={sent_monster_levels!r}"
                     )
             # Register the selected champion before vicinity creates the
             # client's placeholder. Other monsters keep the ordinary

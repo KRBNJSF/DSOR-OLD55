@@ -174,6 +174,11 @@ def event_area_spawn_rows(
         )
     if not areas:
         return ()
+    quest_pools = {
+        area.row_id: region.templates
+        for region in getattr(encounter, "quest_clear_regions", {}).values()
+        for area in region.areas
+    }
     overrides = {
         area.row_id: (
             _EVENT_AREA_TEMPLATE_OVERRIDES.get(
@@ -217,6 +222,7 @@ def event_area_spawn_rows(
         if not area.spawn_list_id.strip():
             continue
         override = overrides.get(area.row_id)
+        quest_pool = quest_pools.get(area.row_id)
         if override:
             if (
                 map_key(runtime.map_id) == "pw212_elysium_dun"
@@ -235,6 +241,14 @@ def event_area_spawn_rows(
                     encounter.static_database_path, template, 0,
                 ) is not None
             )
+        elif quest_pool:
+            pool = tuple(
+                template for template in density_spawn_templates(
+                    encounter.static_database_path, quest_pool,
+                )
+                if "invisible" not in template
+                and _load_runtime_definition(encounter.static_database_path, template, 0) is not None
+            )
         else:
             pool = (
                 _area_template_pool(encounter.static_database_path, runtime.map_id, area, ())
@@ -247,7 +261,7 @@ def event_area_spawn_rows(
         # points in the same script. Explicit leader/sentinel areas keep them.
         rank = ("sentinel" if "sentinel" in name and "add" not in name else
                 "leader" if "leader" in name and "add" not in name else "monster")
-        if not override:
+        if not override and not quest_pool:
             ranked = tuple(t for t in pool if rank in metadata.get(t, "rank_monster"))
             pool = ranked or pool
             tokens = set(name.split("_")) - {
@@ -280,10 +294,16 @@ def event_area_spawn_rows(
             )[:max(0, int(a_mighty_threat_max_adds))])
         if override:
             positions = positions[:1]
+        ordinal = 0
         for position in positions:
             if any((position[0]-p[0])**2 + (position[2]-p[2])**2 < 1.0 for p in occupied):
                 continue
             occupied.append(position)
+            template = (
+                pool[(area.row_id + ordinal) % len(pool)]
+                if quest_pool and not override else random.choice(pool)
+            )
             result.append(GatedSpawnRow(-area.row_id, area.event_set_row,
-                                       random.choice(pool), position))
+                                       template, position))
+            ordinal += 1
     return tuple(result)

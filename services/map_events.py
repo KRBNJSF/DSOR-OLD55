@@ -1782,6 +1782,7 @@ class MapEventService:
                 s.gameplay_trigger_volumes_inside = set()
                 s.gameplay_trigger_volumes_last_position = None
             s.gameplay_quest_props_visible = set()
+            s.gameplay_quest_prop_operations = {}
             return None
         key = CharacterService._gameplay_instance_key(s)
         if CharacterService._is_fractured_planes_run(self, s):
@@ -1822,6 +1823,7 @@ class MapEventService:
             s.gameplay_trigger_volumes_inside = set()
             s.gameplay_trigger_volumes_last_position = None
             s.gameplay_quest_props_visible = set()
+            s.gameplay_quest_prop_operations = {}
         return runtime
 
     def _map_event_runtime_is_live(self, runtime: MapEventRuntime) -> bool:
@@ -2099,6 +2101,23 @@ class MapEventService:
                 s, runtime, context.params,
             )
         rules = runtime.catalog.evaluate(kind, context)
+        if (
+            kind == "playerenteredmap"
+            and map_key(runtime.map_id) == "g0004_corrupted_jungle_01_pve"
+            and (
+                map_key("g0008_altar_01_boss") in unlocked_maps
+                or "g0004-artifactofdeath-01-n" in quests_solved
+            )
+        ):
+            # This authored signal reopens the key-gated Alliance Hall exit
+            # after the player has already used it. That exit overlaps the
+            # ordinary boss gate, so keep the latter as the sole portal once
+            # the boss room has been discovered.
+            rules = tuple(
+                rule for rule in rules
+                if rule.signal_id.casefold()
+                != "g0004_activatebarrier_signal"
+            )
         if map_key(runtime.map_id) == "pw214_mortis_boss":
             # The legacy selector names obsolete starter variants and can
             # clear after only the archers die. Count the actual wave actors.
@@ -4501,12 +4520,32 @@ class MapEventService:
                 )
                 return
         with runtime.lock:
-            existing = runtime.props.get(int(request.prop_id))
-            definition = existing.definition if existing is not None else None
-            quest_operation = (
-                CharacterService._quest_prop_operation(s, definition)
-                if definition is not None else ""
+            requested_state = runtime.props.get(int(request.prop_id))
+        if requested_state is None:
+            _log(
+                f"PropInteraction for unknown prop {request.prop_id} "
+                f"({request.operation!r}) on {runtime.map_id}"
             )
+            return
+        requested_state, requested_operation = (
+            CharacterService._quest_prop_state_for_player(s, requested_state)
+        )
+        requested_definition = requested_state.definition
+        quest_variant = False
+        with runtime.lock:
+            existing = runtime.props.get(int(request.prop_id))
+            if existing is None:
+                _log(
+                    f"PropInteraction for unknown prop {request.prop_id} "
+                    f"({request.operation!r}) on {runtime.map_id}"
+                )
+                return
+            quest_variant = bool(
+                requested_definition != existing.definition
+                and requested_operation
+            )
+            definition = requested_definition
+            quest_operation = requested_operation
             if quest_operation is None:
                 _log(
                     f"PropInteraction on quest prop {definition.instance_id!r} "
@@ -4523,7 +4562,13 @@ class MapEventService:
                 and (definition.one_shot or definition.individual_usage)
                 and not (definition.loot_list_id or definition.chest_id)
             )
-            if definition is not None and (definition.individual_usage or quest_usage):
+            if quest_variant:
+                # This scene variant shares an actor id with another quest
+                # phase. Consume it for this character only; mutating the
+                # shared runtime winner would hide the other phase's prop.
+                quest_usage = True
+                result = (PropRuntimeState(definition, PROP_STATE_USED), True)
+            elif definition is not None and (definition.individual_usage or quest_usage):
                 usage_key = (
                     _individual_prop_player_id(s), int(definition.prop_id),
                 )
@@ -4616,7 +4661,7 @@ class MapEventService:
                 # stores only one authored switch ID, while the live switch
                 # depends on this player's active quest state. Resolve that
                 # switch dynamically so later tasks receive their own event.
-                quest_operation or request.operation,
+                quest_operation or request.operation, definition=definition,
             )
             self._fire_map_signal(
                 s, "PlayerInteractedProp",
@@ -6644,7 +6689,22 @@ class MapEventService:
                         max_horizontal_distance=EVENT_SPAWN_SNAP_DISTANCE,
                     )
                 except (NavigationError, CollisionTerrainError, ValueError):
-                    position = tuple(float(value) for value in row.position)
+                    _log(
+                        f"skipped gated monster {row.template_id!r} on "
+                        f"{runtime.map_id}: spawn position {row.position!r} "
+                        "does not project to walkable ground"
+                    )
+                    continue
+                if (
+                    encounter.terrain is not None
+                    and not encounter.terrain.heights_at(position)
+                ):
+                    _log(
+                        f"skipped gated monster {row.template_id!r} on "
+                        f"{runtime.map_id}: no collision floor at "
+                        f"{position!r}"
+                    )
+                    continue
             mirror_owner = (
                 next((
                     viewer for viewer in sessions

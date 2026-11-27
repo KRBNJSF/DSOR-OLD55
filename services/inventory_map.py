@@ -1713,6 +1713,7 @@ class InventoryMapService:
                             reward.definition.item_category
                             in ITEM_RECEIVED_TEMPLATE_CATEGORIES
                         ),
+                        item_category=reward.definition.item_category,
                     )
                     for reward in contents.rewards
                 )
@@ -1773,6 +1774,7 @@ class InventoryMapService:
                             reward.definition.item_category
                             in ITEM_RECEIVED_TEMPLATE_CATEGORIES
                         ),
+                        item_category=reward.definition.item_category,
                     )
                     for reward in contents.rewards
                 )

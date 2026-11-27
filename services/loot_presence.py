@@ -231,6 +231,11 @@ class LootPresenceService:
             rank_guaranteed_drops=full_loot_config.get(
                 "rank_guaranteed_drops", {}
             ),
+            map_id=str(
+                getattr(encounter, "map_id", None)
+                or getattr(session, "gameplay_map", None)
+                or ""
+            ),
             map_access_id=str(
                 getattr(session, "gameplay_map_access_id", None) or ""
             ),

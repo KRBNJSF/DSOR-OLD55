@@ -44,7 +44,8 @@ from dso_server.protocol.inventory_codec import (
     repair_consumable_slot_allocations,
 )
 from dso_server.gameplay.map_unlocks import (
-    restored_map_unlocks, saved_quest_map_unlocks, unlocked_travel_map_ids,
+    discovered_map_access_ids, restored_map_unlocks,
+    saved_quest_map_unlocks, unlocked_travel_map_ids,
 )
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.status_runtime_catalog import (
@@ -501,16 +502,30 @@ class PlayerInitializationStateService:
             map_exit_definitions,
             selected_map_access_id=map_access.request_map_id,
         ))
+        known_maps = restored_map_unlocks(persisted_state, (
+            gameplay_map, map_access.request_map_id, map_access.access_group_id,
+        )) | saved_quest_map_unlocks(self.static_database_path, persisted_state)
+        known_maps.update(CharacterService._account_level_unlocked_maps(
+            self,
+            getattr(character, "character_id", 0),
+            getattr(character, "level", 1),
+        ))
+        admin_all_maps = bool(
+            getattr(persisted_state, "admin_all_maps", False)
+        )
         unlocked_travel_maps = unlocked_travel_map_ids(
             self.static_database_path,
-            restored_map_unlocks(persisted_state, (
-                gameplay_map, map_access.request_map_id, map_access.access_group_id,
-            )) | saved_quest_map_unlocks(self.static_database_path, persisted_state),
-            admin_all_maps=bool(getattr(persisted_state, "admin_all_maps", False)),
+            known_maps,
+            admin_all_maps=admin_all_maps,
+        )
+        map_access_unlocks = discovered_map_access_ids(
+            self.static_database_path,
+            known_maps,
+            admin_all_maps=admin_all_maps,
         )
         travel_map_unlocks = (
             self.static_database.travel_map_unlock_words(
-                unlocked_travel_maps
+                map_access_unlocks
             )
             if self.static_database is not None
             else (0, 0, 0, 0)

@@ -463,6 +463,97 @@ class CombatResolutionService:
         return recovered
 
     @staticmethod
+    def _apply_player_instant_status_healing(s: Session, definitions) -> int:
+        """Apply zero-duration self-heals from skill-triggered effects."""
+
+        combat = getattr(s, "gameplay_combat_state", None)
+        character = getattr(s, "gameplay_character", None)
+        inventory = getattr(s, "gameplay_inventory", None)
+        if combat is None or character is None or inventory is None:
+            return 0
+        candidates = tuple(
+            definition for definition in definitions
+            if int(getattr(definition, "duration_ticks", 0)) <= 0
+            and "currhealthpoints" in getattr(
+                definition, "modifier_kinds", ()
+            )
+        )
+        if not candidates:
+            return 0
+        actor_id = int(
+            (
+                getattr(s, "gameplay_remote_actor_id", 0)
+                or CharacterService._remote_actor_id(character.character_id)
+            )
+            if s.gameplay_presence_callback is not None
+            else combat.player_actor_id
+        )
+        with combat.lock:
+            health = combat.player_health.get(actor_id)
+            if health is None or health[0] <= 0:
+                return 0
+            previous, maximum = int(health[0]), int(health[1])
+            for definition in candidates:
+                _interval, tick_program, start_program = (
+                    combat._status_effect_runtime_program(
+                        int(definition.effect_id)
+                    )
+                )
+                program = start_program
+                if definition.duration_ticks <= 0 and not any(
+                    instruction.partition(":")[0].strip().casefold()
+                    == "currhealthpoints"
+                    for instruction in str(start_program).split(";")
+                ):
+                    program = tick_program
+                for raw_instruction in str(program).split(";"):
+                    kind, separator, raw_arguments = raw_instruction.partition(":")
+                    if not separator or kind.strip().casefold() != "currhealthpoints":
+                        continue
+                    arguments = tuple(
+                        value.strip() for value in raw_arguments.split(",")
+                    )
+                    if not arguments:
+                        continue
+                    amount = combat._modifier_amount(
+                        None, arguments[0], tuple(definition.values)
+                    )
+                    if amount is None or amount <= 0:
+                        continue
+                    relative = any(
+                        value.casefold() == "relative"
+                        for value in arguments[1:]
+                    )
+                    recovery = (
+                        round(maximum * float(amount))
+                        if relative else round(float(amount))
+                    )
+                    if recovery > 0:
+                        combat.heal_player_amount(actor_id, recovery)
+            current = int(combat.player_health[actor_id][0])
+            recovered = current - previous
+        if recovered <= 0:
+            return 0
+        server_tick = max(
+            int(s.gameplay_chase_server_tick),
+            int(s.gameplay_last_heal_server_tick) + 1,
+        ) & 0xFFFFFFFF
+        with s.flow_lock:
+            if s.gameplay_inventory is not inventory:
+                return 0
+            inventory.health_points = float(current)
+            s.gameplay_last_heal_server_tick = server_tick
+        CharacterService._send_player_heal_transition(
+            s,
+            current_health=current,
+            maximum_health=maximum,
+            recovered=recovered,
+            server_tick=server_tick,
+            label="player-skill-instant-heal",
+        )
+        return recovered
+
+    @staticmethod
     def _combat_commands_for_resolution(resolution):
         commands = []
         # Status-only skills (for example mage ``frostwind``) deliberately
@@ -1804,9 +1895,6 @@ class CombatResolutionService:
                 for definition in definitions
             ):
                 finish_effect_step(CharacterService._refresh_player_combat_vitals, s, inventory_changed=False)
-            finish_effect_step(CharacterService._apply_player_status_resource,
-                s, definitions
-            )
         for instance_id, definition in periodic_effects:
             runtime = s.gameplay_runtime_status_effects.get(instance_id)
             if runtime is not None and runtime[1] is not None and not definition.item_set_program:
@@ -1830,6 +1918,25 @@ class CombatResolutionService:
                 s, tuple((instance_id, definition) for instance_id, definition in periodic_effects),
                 server_tick=server_tick, effect_position=effect_position,
             )
+        resource_definitions = (
+            definitions
+            if commands
+            else tuple(
+                definition for definition in definitions
+                if not definition.item_set_program
+            )
+        )
+        finish_effect_step(
+            CharacterService._apply_player_status_resource,
+            s, resource_definitions
+        )
+        finish_effect_step(
+            CharacterService._apply_player_instant_status_healing,
+            s, tuple(
+                definition for definition in definitions
+                if not definition.item_set_program
+            )
+        )
         if output_error is not None:
             raise output_error
 

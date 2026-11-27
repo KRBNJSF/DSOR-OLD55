@@ -609,7 +609,10 @@ class PVPCombatService:
             modifier_sources: tuple[object, ...],
             explicit_target_actor_ids: tuple[int, ...] = (),
             target_position: tuple[float, float, float] | None = None,
-            now: float | None = None, hit_plan=None, target_snapshot=None
+            now: float | None = None, hit_plan=None, target_snapshot=None,
+            area_radius_override: float | None = None,
+            impact_delay_override: float | None = None,
+            additional_victim_effects: tuple = (),
     ) -> tuple[GameplayDeadlineHandle, ...]:
         """Queue authoritative per-projectile hits against hostile actors."""
 
@@ -636,6 +639,8 @@ class PVPCombatService:
                     target_position=target_position, explicit_target_actor_ids=explicit_target_actor_ids,
                     modifier_sources=modifier_sources, additional_entities=entities,
                     attack_speed_multiplier=attack_speed_multiplier, now=now,
+                    area_radius_override=area_radius_override,
+                    impact_delay_override=impact_delay_override,
                     require_explicit_target=isinstance(skill, TargetBulletSkill),
                 )
         if hit_plan is None:
@@ -758,6 +763,7 @@ class PVPCombatService:
                 for effect in impact_status_effects(
                     target_geometry, projectile=isinstance(
                         skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)),
+                    additional=additional_victim_effects,
                 )
                 if combat._effect_applies(
                     effect,

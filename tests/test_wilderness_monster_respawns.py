@@ -38,9 +38,10 @@ def test_dungeons_do_not_receive_wilderness_respawn_profiles(map_id):
     assert not encounter.respawn_profiles
 
 
-def test_authored_respawn_timer_recreates_the_dead_mob(monkeypatch):
+@pytest.mark.parametrize("map_id", ("a0302_wildforest", "h0002_desert_pve"))
+def test_authored_respawn_timer_recreates_the_dead_mob(monkeypatch, map_id):
     encounter = load_local_monster_encounter(
-        DEFAULT_STATIC_DB_PATH, "a0302_wildforest",
+        DEFAULT_STATIC_DB_PATH, map_id,
     )
     assert encounter is not None
     actor_id, profile = next(

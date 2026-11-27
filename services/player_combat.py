@@ -1259,6 +1259,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 position=location_position_world,
                 yaw=float(client_skill.aim_angle),
                 player_damage_range=player_damage_range,
+                pvp_damage_range=player_pvp_damage_range,
                 critical_hit_chance=player_critical_hit_chance,
                 critical_damage_multiplier=(
                     player_critical_damage_multiplier

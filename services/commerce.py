@@ -363,6 +363,7 @@ class CommerceService:
                         item.item_category
                         in ITEM_RECEIVED_TEMPLATE_CATEGORIES
                     ),
+                    item_category=item.item_category,
                 )
             )
             mutation = add_purchased_item(

@@ -22,6 +22,7 @@ data/db/static.db4.bak_*
 *.db4-shm
 
 data/diagnostics/
+data/release225_extracted/
 data/state/
 data/tools/
 data/exports/

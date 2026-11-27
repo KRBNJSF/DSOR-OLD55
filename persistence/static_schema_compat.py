@@ -67,6 +67,9 @@ LEGACY_OPEN_PVE_MAPS = frozenset({
     'c2101_pve', 'c2201_pve', 'c2202_pve',
     'f4101_pve', 'f4201_pve',
     'g0004_corrupted_jungle_01_pve', 'g0009_templecity_01_pve',
+    # The Great Desert is outdoor PvE despite using MapAccessWindow. Its
+    # authored SpawnArea and SpawnPoint rows carry 120s/200s respawn timers.
+    'h0002_desert_pve',
 })
 
 

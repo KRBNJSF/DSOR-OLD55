@@ -505,6 +505,43 @@ def clone_inventory_info(
     return clone
 
 
+_INVENTORY_STORAGE_MAPS = (
+    "storage_58",
+    "storage_80",
+    "storage_a8",
+    "storage_d0",
+)
+
+
+def retain_inventory_storage_allocations(
+    info: InventoryInfo, item_ids: Iterable[int],
+) -> InventoryInfo:
+    """Keep only the named items' slots in an incremental inventory view.
+
+    ``InventoryInfo`` allocation maps are applied as slot additions by the
+    client. Replaying slots for unchanged items can hit its occupied-slot
+    assertion, so a delta must carry allocations only for its changed items.
+    """
+
+    retained_ids = {int(item_id) for item_id in item_ids}
+    for name in _INVENTORY_STORAGE_MAPS:
+        allocations = getattr(info, name)
+        setattr(info, name, {
+            int(item_id): int(slot)
+            for item_id, slot in allocations.items()
+            if int(item_id) in retained_ids
+        })
+    return info
+
+
+def clear_inventory_storage_allocations(info: InventoryInfo) -> InventoryInfo:
+    """Clear storage-slot maps on the closing inventory view."""
+
+    for name in _INVENTORY_STORAGE_MAPS:
+        setattr(info, name, {})
+    return info
+
+
 def owned_inventory_items(info: InventoryInfo):
     """Iterate every owned item, including unavailable premium overflow."""
 

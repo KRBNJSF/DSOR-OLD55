@@ -159,6 +159,8 @@ class PathEngineNavigationMesh:
         )
         adjacency: list[list[int]] = [[] for _ in triangles]
         portals: dict[tuple[int, int], tuple[int, int]] = {}
+        ground_adjacency: list[list[int]] = [[] for _ in triangles]
+        ground_portals: dict[tuple[int, int], tuple[int, int]] = {}
         for triangle_id, triangle in enumerate(triangles):
             for edge_index, other in enumerate(triangle.connections):
                 if other is None:
@@ -169,6 +171,12 @@ class PathEngineNavigationMesh:
                     )
                 start = triangle.vertices[edge_index]
                 end = triangle.vertices[(edge_index + 1) % 3]
+                if other not in ground_adjacency[triangle_id]:
+                    ground_adjacency[triangle_id].append(other)
+                if triangle_id not in ground_adjacency[other]:
+                    ground_adjacency[other].append(triangle_id)
+                ground_portals[(triangle_id, other)] = (start, end)
+                ground_portals[(other, triangle_id)] = (end, start)
                 left = self.vertices[start]
                 right = self.vertices[end]
                 width = math.hypot(left[0] - right[0], left[2] - right[2])
@@ -182,6 +190,10 @@ class PathEngineNavigationMesh:
                 portals[(other, triangle_id)] = (end, start)
         self._adjacency = tuple(tuple(values) for values in adjacency)
         self._portals = portals
+        self._ground_adjacency = tuple(
+            tuple(values) for values in ground_adjacency
+        )
+        self._ground_portals = ground_portals
         component_by_triangle = [-1] * len(triangles)
         components = []
         for seed in range(len(triangles)):
@@ -637,6 +649,7 @@ class PathEngineNavigationMesh:
         *,
         search_center: tuple[float, float, float] | None = None,
         max_search_distance: float | None = None,
+        all_connections: bool = False,
     ) -> NavigationRoute:
         if (search_center is None) != (max_search_distance is None):
             raise ValueError(
@@ -657,6 +670,13 @@ class PathEngineNavigationMesh:
         if start_triangle == goal_triangle:
             return NavigationRoute((projected_start, projected_goal), (start_triangle,))
 
+        adjacency = (
+            self._ground_adjacency if all_connections else self._adjacency
+        )
+        portals_by_triangle = (
+            self._ground_portals if all_connections else self._portals
+        )
+
         frontier = [(0.0, start_triangle)]
         came_from: dict[int, int | None] = {start_triangle: None}
         cost_so_far = {start_triangle: 0.0}
@@ -664,7 +684,7 @@ class PathEngineNavigationMesh:
             _priority, current = heapq.heappop(frontier)
             if current == goal_triangle:
                 break
-            for neighbour in self._adjacency[current]:
+            for neighbour in adjacency[current]:
                 if (
                     search_center is not None
                     and neighbour != goal_triangle
@@ -700,7 +720,7 @@ class PathEngineNavigationMesh:
         portals = []
         for left_triangle, right_triangle in zip(triangle_path, triangle_path[1:]):
             try:
-                first, second = self._portals[(left_triangle, right_triangle)]
+                first, second = portals_by_triangle[(left_triangle, right_triangle)]
             except KeyError as exc:
                 raise NavigationError(
                     f"missing portal {left_triangle}->{right_triangle}"
