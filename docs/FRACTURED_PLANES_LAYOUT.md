@@ -393,13 +393,10 @@ trap lifted over its head. Membership is now the authored home position of
 every non-mechanism actor in the room; a room with a living member that has not
 been rendered yet announces that member instead of opening.
 
-## Reproduce the audit
+## Audit outputs
 
-```powershell
-python tools/analyze_fractured_planes.py
-```
-
-Outputs are under `data/diagnostics/fractured_planes/`:
+Generated audit outputs are stored locally under
+`data/diagnostics/fractured_planes/` and are excluded from Git:
 
 - `layout.json`: all floor routes, generated actor coordinates, source rows,
   events, navigation triangles, profiles, and skill/aura parameters.
