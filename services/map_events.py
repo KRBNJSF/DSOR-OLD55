@@ -36,6 +36,7 @@ from dso_server.gameplay.fractured_planes_layout import (
 )
 from dso_server.gameplay.local_map_state import (
     LOCAL_NPC_ACTOR_BASE,
+    _active_client_map_database_path,
     active_local_map_event_flags,
     _exit_info_entries_for_access,
     filter_parallel_world_exits_for_access,
@@ -45,6 +46,7 @@ from dso_server.gameplay.local_map_state import (
     local_npc_info,
     map_database_path,
     native_scene_exit_variation_entries,
+    native_scene_npc_variation_entries,
 )
 from dso_server.gameplay.boss_encounter_policy import (
     APPROACH_BOSS_MAPS,
@@ -82,6 +84,7 @@ from dso_server.gameplay.map_event_state import (
     map_key,
     prop_visible_to_player,
     selected_map_difficulty,
+    selected_map_level,
 )
 from dso_server.gameplay.quest_content import (
     QUEST_STATE_ACCEPTED,
@@ -1344,29 +1347,36 @@ class MapEventService:
                 and getattr(viewer, "gameplay_map_event_runtime", None)
                 is runtime
             ):
-                with viewer.flow_lock:
-                    viewer.gameplay_spawned_monster_actor_ids.discard(
-                        int(actor_id)
-                    )
-                    viewer.gameplay_announced_monster_actor_ids.discard(
-                        int(actor_id)
-                    )
-                    viewer.gameplay_requested_actor_ids.discard(
-                        int(actor_id)
-                    )
-                    viewer.gameplay_delivered_monster_positions.pop(
-                        int(actor_id), None
-                    )
-                    viewer.gameplay_monsters_spawned = bool(
-                        viewer.gameplay_spawned_monster_actor_ids
-                    )
-                    CharacterService._forget_published_monsters(
-                        viewer, (int(actor_id),),
-                    )
-                CharacterService._send_world_loot_state_batch(
-                    viewer, packet, packet_bits,
-                    label="monster-death-discard",
-                )
+                with CharacterService._monster_publication_lock(viewer):
+                    with viewer.flow_lock:
+                        # A death timer keeps its original viewer snapshot,
+                        # but the actor may have been culled before it fires.
+                        published = int(actor_id) in getattr(
+                            viewer, "gameplay_new_monster_sent_actor_ids", set()
+                        )
+                        viewer.gameplay_spawned_monster_actor_ids.discard(
+                            int(actor_id)
+                        )
+                        viewer.gameplay_announced_monster_actor_ids.discard(
+                            int(actor_id)
+                        )
+                        viewer.gameplay_requested_actor_ids.discard(
+                            int(actor_id)
+                        )
+                        viewer.gameplay_delivered_monster_positions.pop(
+                            int(actor_id), None
+                        )
+                        viewer.gameplay_monsters_spawned = bool(
+                            viewer.gameplay_spawned_monster_actor_ids
+                        )
+                        CharacterService._forget_published_monsters(
+                            viewer, (int(actor_id),),
+                        )
+                    if published:
+                        CharacterService._send_world_loot_state_batch(
+                            viewer, packet, packet_bits,
+                            label="monster-death-discard",
+                        )
 
     def _update_fractured_planes_clear_state(self, s: Session, monsters) -> None:
         """Resolve room clears and the spawned Rift Lord independently."""
@@ -1785,7 +1795,18 @@ class MapEventService:
         with self.gameplay_world_lock:
             registry = self._map_event_registry()
             runtime = registry.get(key)
-            if runtime is None or fresh_instance:
+            # A private run's instance identity is allocated before player
+            # initialization. Party members can therefore reach this point
+            # together, while neither is presence-ready; ``fresh_instance``
+            # is true for both even though they share the same run key. Never
+            # replace an existing runtime for that identity, or the second
+            # member resets the group's kill/re-entry state.
+            has_private_instance = bool(
+                getattr(s, "gameplay_instance_id", "")
+            )
+            if runtime is None or (
+                fresh_instance and not has_private_instance
+            ):
                 runtime = MapEventRuntime(
                     content,
                     catalog,
@@ -2763,28 +2784,106 @@ class MapEventService:
                 self.static_database_path, runtime.map_id,
             )
             if is_dungeon_map:
-                with runtime.lock:
-                    runtime.map_access_kill_count += len(monsters)
-                    seal_now = (
-                        runtime.map_access_kill_count
-                        >= MAP_ACCESS_UNLOCK_KILLS
-                        and not runtime.reentry_sealed
+                runtimes = {id(runtime): runtime}
+                store = getattr(self, "social_store", None)
+                character = getattr(s, "gameplay_character", None)
+                group = (
+                    store.group_for(int(character.character_id))
+                    if store is not None and character is not None else None
+                )
+                if group is not None:
+                    group_id = int(group.group_id)
+                    instance_scope = (
+                        CharacterService._gameplay_instance_key(s)[:-1]
                     )
+                    # The kill callback is raised by the killer's session.
+                    # Normally every group member references the same
+                    # runtime; also synchronize any same-tier party runtime
+                    # left behind by an overlapping map entry.
+                    for peer in self._map_session_candidates(
+                        runtime.map_id,
+                    ):
+                        peer_character = getattr(
+                            peer, "gameplay_character", None,
+                        )
+                        if (
+                            peer is s
+                            or not peer.connected
+                            or not peer.gameplay_mode
+                            or peer.gameplay_presence_departed
+                            or peer_character is None
+                            or (
+                                CharacterService._gameplay_instance_key(peer)[:-1]
+                                != instance_scope
+                            )
+                        ):
+                            continue
+                        peer_group = store.group_for(
+                            int(peer_character.character_id)
+                        )
+                        if (
+                            peer_group is None
+                            or int(peer_group.group_id) != group_id
+                        ):
+                            continue
+                        peer_runtime = getattr(
+                            peer, "gameplay_map_event_runtime", None,
+                        )
+                        if (
+                            peer_runtime is not None
+                            and _is_dungeon_instance_map(
+                                self.static_database_path,
+                                peer_runtime.map_id,
+                            )
+                        ):
+                            runtimes[id(peer_runtime)] = peer_runtime
+
+                killed_actor_ids = tuple(dict.fromkeys(
+                    int(getattr(monster, "actor_id", 0) or 0)
+                    for monster in monsters
+                    if int(getattr(monster, "actor_id", 0) or 0) > 0
+                ))
+                for dungeon_runtime in runtimes.values():
+                    with dungeon_runtime.lock:
+                        if killed_actor_ids:
+                            new_kills = tuple(
+                                actor_id for actor_id in killed_actor_ids
+                                if actor_id not in
+                                dungeon_runtime.map_access_killed_monster_ids
+                            )
+                            dungeon_runtime.map_access_killed_monster_ids.update(
+                                new_kills
+                            )
+                            dungeon_runtime.map_access_kill_count += len(
+                                new_kills
+                            )
+                        else:
+                            dungeon_runtime.map_access_kill_count += len(
+                                monsters
+                            )
+                        seal_now = (
+                            dungeon_runtime.map_access_kill_count
+                            >= MAP_ACCESS_UNLOCK_KILLS
+                            and not dungeon_runtime.reentry_sealed
+                        )
+                        if seal_now:
+                            dungeon_runtime.reentry_sealed = True
+                        unlock_now = (
+                            seal_now
+                            and not dungeon_runtime.map_access_unlock_sent
+                        )
+                        if unlock_now:
+                            dungeon_runtime.map_access_unlock_sent = True
+                        kill_count = dungeon_runtime.map_access_kill_count
                     if seal_now:
-                        runtime.reentry_sealed = True
-                    unlock_now = (
-                        seal_now and not runtime.map_access_unlock_sent
-                    )
-                    if unlock_now:
-                        runtime.map_access_unlock_sent = True
-                    kill_count = runtime.map_access_kill_count
-                if seal_now:
-                    if unlock_now:
-                        self._announce_map_access_locked(runtime)
-                    _log(
-                        f"map-access unlocked after {kill_count} monster "
-                        f"kills on {runtime.map_id}"
-                    )
+                        if unlock_now:
+                            self._announce_map_access_locked(
+                                dungeon_runtime,
+                            )
+                        _log(
+                            f"map-access unlocked after {kill_count} monster "
+                            f"kills on {dungeon_runtime.map_id}"
+                        )
             if CharacterService._is_fractured_planes_run(self, s):
                 with runtime.lock:
                     runtime.fractured_planes_kill_seen = True
@@ -3430,6 +3529,7 @@ class MapEventService:
         """
 
         loot_list_id = str(definition.loot_list_id or definition.chest_id).casefold()
+        equipment_rolls = []
         is_a_mighty_sentinel_chest = (
             "sentinel_lootchest_" in (
                 f"{definition.instance_id} {definition.template_id}"
@@ -3447,6 +3547,47 @@ class MapEventService:
                 difficulty = 0
             key_count = 1 + max(0, min(9, difficulty)) // 2
             specifications = [("scaling_dungeon_boss_key_01", key_count)]
+        elif (
+            str(definition.instance_id).casefold()
+            in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
+        ):
+            from dso_server.gameplay.parallel_world_rewards import (
+                parallel_world_chest_rewards,
+            )
+            from dso_server.protocol.world_loot_protocol import (
+                _difficulty_scaled_stack_amount,
+                roll_equipment_reward,
+            )
+
+            rng = random.SystemRandom()
+            with s.flow_lock:
+                character = s.gameplay_character
+                difficulty = selected_map_difficulty(s)
+                player_level = selected_map_level(s)
+            class_id = int(getattr(character, "class_id", 0))
+            class_name = CLASS_NAMES[class_id].lower()
+            static_loot = prime_world_loot_cache(self.static_database_path)
+            specifications = []
+            for template_id, amount in parallel_world_chest_rewards(
+                difficulty=difficulty,
+                player_level=player_level,
+                rng=rng,
+            ):
+                if template_id == "money_vc":
+                    amount = _difficulty_scaled_stack_amount(
+                        static_loot, template_id, amount, difficulty,
+                    )
+                specifications.append((template_id, amount))
+            equipment_rolls = [
+                roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=player_level,
+                    rarity="Rare",
+                    rng=rng,
+                )
+                for _ in range(rng.randint(4, 5))
+            ]
         elif is_ingredient_prop(definition):
             specifications = self._roll_ingredient_loot(s, definition)
         elif loot_list_id in {"chest_umbra_stone_01", "chest_umbra_stone_02"}:
@@ -3550,11 +3691,15 @@ class MapEventService:
             origin = encounter.coordinate_frame.wire_to_world(
                 last_move.relative_position
             )
-        positions = chest_drop_positions(origin, len(specifications))
+        positions = chest_drop_positions(
+            origin, len(specifications) + len(equipment_rolls),
+        )
         try:
             item_rows = prime_world_loot_cache(self.static_database_path).items_by_id
             drops = []
-            for (template_id, amount), position in zip(specifications, positions):
+            for (template_id, amount), position in zip(
+                specifications, positions[:len(specifications)],
+            ):
                 item_definition = load_purchase_item_definition(
                     self.static_database_path, template_id,
                 )
@@ -3579,6 +3724,64 @@ class MapEventService:
                 drops.append(WorldLootDrop(
                     item, item_definition.item_category, auto_pick_up,
                 ))
+            if equipment_rolls:
+                from dso_server.protocol.inventory_codec import InventoryInfo
+                from dso_server.protocol.inventory_economy_protocol import (
+                    refresh_inventory_economy_values,
+                )
+                from dso_server.protocol.world_loot_protocol import (
+                    roll_new_equipment_enchantments,
+                )
+
+                with s.flow_lock:
+                    character = s.gameplay_character
+                    class_name = CLASS_NAMES[
+                        int(getattr(character, "class_id", 0))
+                    ].lower()
+                    difficulty = selected_map_difficulty(s)
+                for roll, position in zip(
+                    equipment_rolls, positions[len(specifications):],
+                ):
+                    item_definition = load_purchase_item_definition(
+                        self.static_database_path, roll.template_id,
+                    )
+                    item = _new_item(
+                        item_definition, 0, 1, int(roll.item_level),
+                    )
+                    item.field_08 = int(roll.rarity)
+                    item.item_level = int(roll.item_level)
+                    item.field_18 = rng.randrange(1, 0x8000)
+                    item.field_3c = bool(
+                        roll.rarity > 0
+                    and item_rows.get(roll.template_id, {}).get(
+                        "NeedsIdentify"
+                    )
+                    )
+                    item.field_80 = str(roll.appearance or "")
+                    item.field_100 = position
+                    temporary_inventory = InventoryInfo(items=[item])
+                    roll_new_equipment_enchantments(
+                        self.static_database_path,
+                        temporary_inventory,
+                        (int(item.item_id),),
+                        class_name=class_name,
+                        map_difficulty=difficulty,
+                        rng=rng,
+                    )
+                    refresh_inventory_economy_values(
+                        self.static_database_path,
+                        temporary_inventory,
+                        item_ids=(int(item.item_id),),
+                        force_melt_value=True,
+                    )
+                    drops.append(WorldLootDrop(
+                        item,
+                        item_definition.item_category,
+                        str(
+                            item_rows.get(roll.template_id, {}).get("AutoPickUp")
+                            or "None"
+                        ),
+                    ))
         except (OSError, ValueError, sqlite3.Error) as exc:
             _log(
                 f"cannot build rewards for chest {definition.instance_id!r}: "
@@ -5900,6 +6103,7 @@ class MapEventService:
                 )
             commands = []
             new_actor_ids = []
+            new_definitions = []
             for definition in definitions:
                 actor_id = local_npc_actor_id(definition)
                 # ActorManager::RegisterActor() rejects a duplicate id and
@@ -5907,6 +6111,7 @@ class MapEventService:
                 # would take the quest offers with it.
                 if actor_id not in announced:
                     new_actor_ids.append(actor_id)
+                    new_definitions.append(definition)
                     commands.append(NewNPC(
                         template_id=definition.template_id,
                         instance_guid=definition.instance_guid,
@@ -5923,6 +6128,37 @@ class MapEventService:
                     local_npc_info(definition, actor_id=actor_id),
                     definition.template_id,
                 ))
+            variation_entries = native_scene_npc_variation_entries(
+                new_definitions,
+                map_db_path=(
+                    _active_client_map_database_path(runtime.map_id)
+                    or map_database_path(
+                        self.static_database_path, runtime.map_id,
+                    )
+                ),
+                selected_map_difficulty=getattr(
+                    viewer,
+                    "gameplay_map_difficulty",
+                    getattr(runtime, "scaling_difficulty", 0),
+                ),
+            )
+            if variation_entries:
+                var_packet, var_bits = encode_server_command_batch(
+                    (
+                        ServerCommand(
+                            VARIATION_INFO_COMMAND,
+                            VariationInfo(variation_entries),
+                            0,
+                        ),
+                    ),
+                    include_terminator=True,
+                )
+                CharacterService._send_world_loot_state_batch(
+                    viewer,
+                    var_packet,
+                    var_bits,
+                    label="map-event-npc-variation-info",
+                )
             # Register dynamic NPC ids in their own reliable-ordered frame.
             # Map-entry actors use this same ordering; keeping registration
             # inside the NewNPC batch can leave late-created actors visible
@@ -6781,16 +7017,13 @@ class MapEventService:
                 scripted_spawn_ids, positions=positions
             )
             if spawn_group is not None:
-                batch = CharacterService._new_monster_batch_for_viewer(
+                batch = CharacterService._publish_monster_spawn_batch(
                     viewer, combat, spawn_group.spawn_batch,
                     label="map-event-forced-monster-spawn",
                 )
             else:
                 batch = None
             if batch is not None:
-                CharacterService._send_monster_spawn_batch(
-                    viewer, batch, label="map-event-forced-monster-spawn",
-                )
                 with combat.lock:
                     combat.activate_monsters(scripted_spawn_ids)
                     # A blocker can die after the alive snapshot above but
@@ -6809,39 +7042,48 @@ class MapEventService:
                         and actor_id not in dead_after_spawn
                     }
                 if dead_after_spawn:
-                    with viewer.flow_lock:
-                        if viewer.gameplay_combat_state is combat:
-                            viewer.gameplay_spawned_monster_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            CharacterService._forget_published_monsters(
-                                viewer, dead_after_spawn
-                            )
-                            viewer.gameplay_announced_monster_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            viewer.gameplay_requested_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            for actor_id in dead_after_spawn:
-                                viewer.gameplay_delivered_monster_positions.pop(
-                                    actor_id, None
+                    with CharacterService._monster_publication_lock(viewer):
+                        with viewer.flow_lock:
+                            if viewer.gameplay_combat_state is combat:
+                                published_dead = tuple(
+                                    actor_id for actor_id in dead_after_spawn
+                                    if actor_id in viewer.gameplay_new_monster_sent_actor_ids
                                 )
-                            viewer.gameplay_monsters_spawned = bool(
-                                viewer.gameplay_spawned_monster_actor_ids
+                                viewer.gameplay_spawned_monster_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                CharacterService._forget_published_monsters(
+                                    viewer, dead_after_spawn
+                                )
+                                viewer.gameplay_announced_monster_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                viewer.gameplay_requested_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                for actor_id in dead_after_spawn:
+                                    viewer.gameplay_delivered_monster_positions.pop(
+                                        actor_id, None
+                                    )
+                                viewer.gameplay_monsters_spawned = bool(
+                                    viewer.gameplay_spawned_monster_actor_ids
+                                )
+                                viewer.gameplay_vicinity_announced = bool(
+                                    viewer.gameplay_announced_monster_actor_ids
+                                )
+                            else:
+                                published_dead = ()
+                        if published_dead:
+                            viewer.send_reliable_ordered(
+                                encode_discard_monster_batch(published_dead),
+                                track=True,
+                                label="map-event-monster-spawn-race-discard",
                             )
-                            viewer.gameplay_vicinity_announced = bool(
-                                viewer.gameplay_announced_monster_actor_ids
-                            )
-                    viewer.send_reliable_ordered(
-                        encode_discard_monster_batch(dead_after_spawn),
-                        track=True,
-                        label="map-event-monster-spawn-race-discard",
-                    )
-                    _log(
-                        "discarded blocker(s) killed during map-event "
-                        f"NewMonster retry: {dead_after_spawn!r}"
-                    )
+                    if published_dead:
+                        _log(
+                            "discarded blocker(s) killed during map-event "
+                            f"NewMonster retry: {published_dead!r}"
+                        )
                 with viewer.flow_lock:
                     if viewer.gameplay_combat_state is combat:
                         viewer.gameplay_delivered_monster_positions.update(
@@ -6886,24 +7128,25 @@ class MapEventService:
         _log(f"retired {len(retired)} monster(s) on {runtime.map_id}")
         retired_set = set(retired)
         for viewer in sessions:
-            with viewer.flow_lock:
-                if viewer.gameplay_combat_state is not combat:
-                    continue
-                discard = tuple(sorted(
-                    retired_set & viewer.gameplay_spawned_monster_actor_ids
-                ))
-                viewer.gameplay_spawned_monster_actor_ids.difference_update(retired_set)
-                CharacterService._forget_published_monsters(viewer, retired_set)
-                viewer.gameplay_announced_monster_actor_ids.difference_update(retired_set)
-                viewer.gameplay_requested_actor_ids.difference_update(retired_set)
-                for actor_id in retired_set:
-                    viewer.gameplay_delivered_monster_positions.pop(actor_id, None)
-            if discard:
-                viewer.send_reliable_ordered(
-                    encode_discard_monster_batch(discard),
-                    track=True,
-                    label="map-event-discard-monster",
-                )
+            with CharacterService._monster_publication_lock(viewer):
+                with viewer.flow_lock:
+                    if viewer.gameplay_combat_state is not combat:
+                        continue
+                    discard = tuple(sorted(
+                        retired_set & viewer.gameplay_new_monster_sent_actor_ids
+                    ))
+                    viewer.gameplay_spawned_monster_actor_ids.difference_update(retired_set)
+                    CharacterService._forget_published_monsters(viewer, retired_set)
+                    viewer.gameplay_announced_monster_actor_ids.difference_update(retired_set)
+                    viewer.gameplay_requested_actor_ids.difference_update(retired_set)
+                    for actor_id in retired_set:
+                        viewer.gameplay_delivered_monster_positions.pop(actor_id, None)
+                if discard:
+                    viewer.send_reliable_ordered(
+                        encode_discard_monster_batch(discard),
+                        track=True,
+                        label="map-event-discard-monster",
+                    )
 
 
 __all__ = ["MapEventService"]

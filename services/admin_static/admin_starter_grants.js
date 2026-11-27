@@ -1,4 +1,4 @@
-import { $, esc, human, rarities, api, table, confirmAction, notice, formError, isLegacyInterface } from "./admin_ui.js";
+import { $, esc, human, rarities, api, table, confirmAction, notice, formError, requireSearchQuery, isLegacyInterface } from "./admin_ui.js";
 
 const CLASS_KEYS = [
   { key: "warrior", label: "Dragonknight" },
@@ -321,7 +321,7 @@ export async function starterGrantsPage(route) {
     const searchResults = $("#item-search-results");
 
     async function executeSearch() {
-      const q = (searchInput.value || "").trim();
+      const q = requireSearchQuery(searchInput, searchResults);
       if (!q) return;
       searchBtn.disabled = true;
       searchResults.innerHTML = '<p class="muted">Searching catalog...</p>';

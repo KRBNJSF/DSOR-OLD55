@@ -415,7 +415,16 @@ class MonsterActivityService:
                         if attack.execution_context_tick is not None
                         else attack.impact_tick
                     ),
-                    hit_frame=attack.hit_frame,
+                    # ShiftedSkillVisualizer derives one visualization phase
+                    # from this frame. Some authored monster skills have a
+                    # zero LoopStartFrame; unlike player shifted casts, that
+                    # used to reach CalculateSequenceFPS as a zero-length
+                    # phase and trigger the client's 0 < phaseLength assert.
+                    hit_frame=(
+                        max(1, int(attack.hit_frame))
+                        if attack.command_id == SHIFTED_SKILL_COMMAND
+                        else attack.hit_frame
+                    ),
                     motion_unblock_frame=attack.motion_unblock_frame,
                     skill_unblock_frame=attack.skill_unblock_frame,
                     reserved=0,

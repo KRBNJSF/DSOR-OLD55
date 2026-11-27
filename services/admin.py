@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from urllib.parse import unquote
 import secrets
@@ -50,14 +51,17 @@ from dso_server.protocol.membership_protocol import (
     parse_membership_expiry,
 )
 from dso_server.protocol.player_init_protocol import (
-    CHAPTER_PROGRESS_COMMAND, ServerCommand, encode_server_command_batch,
+    CHAPTER_PROGRESS_COMMAND, ServerCommand, TalentCategorySelection,
+    encode_server_command_batch,
 )
+from dso_server.protocol.talent_protocol import ACTIVE_SKILL_TALENT_PRESELECTION
 from dso_server.protocol.quest_protocol import QUEST_UPDATE_COMMAND, QuestUpdate
 from dso_server.runtime.admin_commands import call_admin_command
 from dso_server.services.accounts import FailureThrottle
 from dso_server.services.admin_bookings import BookingDelivery
 from dso_server.services.admin_items import (
-    item_catalog, item_metadata, item_search_match, item_slot_catalog,
+    item_catalog, item_metadata, item_search_match_normalized,
+    item_slot_catalog, normalize_item_search,
 )
 from dso_server.services.admin_live import (
     LiveAdministration, map_catalog, ready, state_token,
@@ -86,7 +90,7 @@ ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
 ADMIN_REMEMBERED_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 # The NewPlayer administrator flags stored on a character profile.
 GAME_PRIVILEGES = frozenset({"admin_privileges", "admin_name_color"})
-IDENTITY_FIELDS = frozenset({"name", "level"})
+IDENTITY_FIELDS = frozenset({"name", "level", "gender", "class_id"})
 # CharacterGeneration rejects exactly these names, so a CMS rename must not
 # produce one the client would refuse the next time the character is created.
 CHARACTER_NAME_MAX_BYTES = 32
@@ -120,6 +124,154 @@ def character_name(value):
     if len(encoded) > CHARACTER_NAME_MAX_BYTES:
         raise ValueError(f"character name must be at most {CHARACTER_NAME_MAX_BYTES} bytes")
     return value
+
+
+def convert_class_incompatible_items(
+    info, *, static_database_path, class_name, source_class="",
+):
+    """Convert class-locked items to matching variants without losing gear."""
+    class_name = str(class_name or "").casefold()
+    source_class = str(source_class or "").casefold()
+    if not class_name or class_name == source_class:
+        return 0, ()
+
+    items = tuple(owned_inventory_items(info))
+    template_ids = tuple(dict.fromkeys(
+        str(item.template_id) for item in items if item.template_id
+    ))
+    if not template_ids:
+        return 0, ()
+
+    rows_by_id = {}
+    uri = Path(static_database_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as database:
+        for offset in range(0, len(template_ids), 800):
+            batch = template_ids[offset:offset + 800]
+            marks = ",".join("?" for _ in batch)
+            rows = database.execute(
+                f'SELECT Id, CharClass, DefaultRarity, SlotType, ItemCategory, '
+                f'TemplateCollection FROM "_Template_Item" WHERE Id IN ({marks})',
+                batch,
+            ).fetchall()
+            rows_by_id.update({str(row[0]): row for row in rows})
+        target_rows = database.execute(
+            'SELECT Id, CharClass, DefaultRarity, SlotType, ItemCategory, '
+            'TemplateCollection FROM "_Template_Item" WHERE lower(CharClass)=?',
+            (class_name,),
+        ).fetchall()
+
+    class_tokens = {str(value).casefold() for value in CLASS_NAMES.values()} | {"niwalk"}
+
+    def item_signature(template_id, slot):
+        value = str(template_id).casefold()
+        for token in class_tokens:
+            value = re.sub(
+                rf"(^|_){re.escape(token)}(?=_|$)",
+                lambda match: match.group(1) + "class",
+                value,
+            )
+        archetypes = (
+            "shortbow", "longbow", "defensequiver", "offensequiver",
+            "offenseshield", "defenseshield", "absorber", "staff",
+            "sword", "shield", "quiver", "rifle", "pistol", "mace",
+            "bow", "orb", "axe", "wrench",
+        )
+        replacement = "weapon" if slot == "RightHandSlot" else "offhand"
+        for token in archetypes:
+            value = re.sub(
+                rf"(^|_){re.escape(token)}(?=_|$)",
+                lambda match: match.group(1) + replacement,
+                value,
+            )
+        return value
+
+    def collection_signature(collection):
+        value = str(collection or "").casefold()
+        for token in class_tokens:
+            value = re.sub(
+                rf"(^|_){re.escape(token)}(?=_|$)",
+                lambda match: match.group(1) + "class",
+                value,
+            )
+        return value
+
+    target_by_id = {str(row[0]): row for row in target_rows}
+    target_by_family = {}
+    for row in target_rows:
+        key = (
+            str(row[2] or "").casefold(), str(row[3] or ""),
+            collection_signature(row[5]), item_signature(row[0], str(row[3] or "")),
+        )
+        target_by_family.setdefault(key, []).append(row)
+
+    converted = 0
+    missing = set()
+    for item in items:
+        item_id = int(item.item_id)
+        source = rows_by_id.get(str(item.template_id))
+        if source is None:
+            continue
+        allowed = {
+            value.strip().casefold()
+            for value in str(source[1] or "").replace(",", ";").split(";")
+            if value.strip()
+        }
+        if not allowed or "all" in allowed or class_name in allowed:
+            continue
+
+        target = None
+        source_tokens = [
+            token for token in allowed
+            if token in class_tokens and re.search(
+                rf"(?i)(^|_){re.escape(token)}(?=_|$)", str(item.template_id),
+            )
+        ]
+        if source_class in source_tokens:
+            source_tokens.remove(source_class)
+            source_tokens.insert(0, source_class)
+        for token in source_tokens:
+            candidate_id = re.sub(
+                rf"(?i)(^|_){re.escape(token)}(?=_|$)",
+                lambda match: match.group(1) + class_name,
+                str(item.template_id),
+            )
+            candidate = target_by_id.get(candidate_id)
+            if (candidate is not None
+                    and str(candidate[3] or "") == str(source[3] or "")
+                    and str(candidate[2] or "").casefold() == str(source[2] or "").casefold()):
+                target = candidate
+                break
+        if target is None:
+            family_key = (
+                str(source[2] or "").casefold(), str(source[3] or ""),
+                collection_signature(source[5]),
+                item_signature(item.template_id, str(source[3] or "")),
+            )
+            equivalents = target_by_family.get(family_key, ())
+            if equivalents:
+                target = sorted(equivalents, key=lambda row: str(row[0]))[0]
+
+        if target is not None:
+            item.template_id = str(target[0])
+            converted += 1
+            continue
+
+        missing.add(str(item.template_id))
+        if item_id not in info.equipment_slots:
+            continue
+        info.equipment_slots.pop(item_id, None)
+        for storage_name in ("storage_58", "storage_80", "storage_a8", "storage_d0"):
+            getattr(info, storage_name).pop(item_id, None)
+        location = free_inventory_location(info)
+        if location is not None:
+            storage_name, slot = location
+            getattr(info, storage_name)[item_id] = slot
+        elif item in info.items:
+            info.items.remove(item)
+            if item not in info.premium_inventory_overflow:
+                info.premium_inventory_overflow.append(item)
+
+    return converted, tuple(sorted(missing))
 
 
 class AdminError(Exception):
@@ -295,6 +447,9 @@ class AdminService:
                     if character is not None and session.connected and session.gameplay_mode:
                         if not session.gameplay_presence_departed:
                             result[int(character.character_id)] = session.gameplay_map
+            instance_manager = getattr(app, "instance_manager", None)
+            if instance_manager is not None:
+                result.update(instance_manager.live_character_snapshot())
         return result
 
     def status(self):
@@ -657,7 +812,7 @@ class AdminService:
                 "gameplay_sessions": int(target is not None)}
 
     def set_identity(self, cid, changes, account, reason):
-        """Rename a character or move it to another level.
+        """Update identity fields and safely apply offline class changes.
 
         The roster record is what every account save rebuilds the profile from,
         and an online session holds its own copy whose level is carried back
@@ -665,14 +820,39 @@ class AdminService:
         the live copies all have to change together.
         """
         if not isinstance(changes, dict) or not changes or set(changes) - IDENTITY_FIELDS:
-            raise ValueError("choose a new name, a new level, or both")
+            raise ValueError("choose a new name, level, gender, or class")
         profile = self.store.get_profile(cid)
+        owner = self.registry.character_owner(cid)
+        if profile is None or owner is None:
+            raise ValueError("character must exist and belong to an account")
+        class_id = profile.class_id
         class_name = CLASS_NAMES.get(profile.class_id, "")
         values = {}
+        class_change = False
         if "name" in changes:
             values["name"] = character_name(changes["name"])
+        if "class_id" in changes:
+            target_class_id = changes["class_id"]
+            if type(target_class_id) is not int:
+                raise ValueError("class must be a playable character class")
+            class_change = target_class_id != profile.class_id
+            if class_change and target_class_id not in CLASS_NAMES:
+                raise ValueError("choose a playable character class")
+            if class_change:
+                if cid in self.online_characters():
+                    raise ValueError("class can only be changed while the character is offline")
+                target_class_name = CLASS_NAMES[target_class_id]
+                bounds = self.level_range(target_class_id)
+                if bounds is None or not bounds[0] <= profile.level <= bounds[1]:
+                    raise ValueError(
+                        f"current level {profile.level} is not available for {target_class_name}; "
+                        "change the level first"
+                    )
+                class_id = target_class_id
+                class_name = target_class_name
+                values["class_id"] = target_class_id
         if "level" in changes:
-            bounds = self.level_range(profile.class_id)
+            bounds = self.level_range(class_id)
             if type(changes["level"]) is not int:
                 raise ValueError("level must be a whole number")
             if bounds is None:
@@ -681,11 +861,61 @@ class AdminService:
             if not lowest <= changes["level"] <= highest:
                 raise ValueError(f"level must be between {lowest} and {highest} for this class")
             values["level"] = changes["level"]
+        if "gender" in changes:
+            if type(changes["gender"]) is not int or changes["gender"] not in (0, 1):
+                raise ValueError("gender must be 0 or 1")
+            values["gender"] = changes["gender"]
         saved = dict(values)
-        if "level" in values:
+        if "level" in values or class_change:
+            target_level = values.get("level", profile.level)
             saved["progression_u32"] = player_level_xp(self.static_database_path,
-                                                       class_name, values["level"])[0]
-        application, roster, chat_sessions, gameplay_sessions = self.application, False, 0, 0
+                                                       class_name, target_level)[0]
+        state = self.store.get(cid) if class_change else None
+        converted_items = 0
+        unconverted_items = ()
+        if state is not None:
+            inventory = clone_inventory_info(state.inventory)
+            converted_items, unconverted_items = convert_class_incompatible_items(
+                inventory,
+                static_database_path=self.static_database_path,
+                class_name=class_name,
+                source_class=CLASS_NAMES.get(profile.class_id, ""),
+            )
+            # The saved QuickSlotsInfo embeds skill IDs from the old class.
+            # Drop it so the next login builds a bar for the new class.
+            saved_state = replace(
+                state,
+                inventory=inventory,
+                quick_slots=None,
+                talent_categories=(
+                    TalentCategorySelection(
+                        ACTIVE_SKILL_TALENT_PRESELECTION, (), ()
+                    ),
+                    TalentCategorySelection(0, (), ()),
+                    TalentCategorySelection(0, (), ()),
+                    TalentCategorySelection(0, (), ()),
+                ),
+                skill_talent_presets={},
+                category_talent_presets={},
+            )
+        else:
+            saved_state = None
+        if class_change:
+            saved["quickbar_skill_slots"] = None
+        application = self.application
+        class_template_row = class_selection_equipment = None
+        if class_change and application is not None:
+            service = application.characters
+            static_database = getattr(service, "static_database", None)
+            if static_database is not None:
+                try:
+                    class_template_row = static_database.player_template_row_index(class_id)
+                    class_selection_equipment = static_database.character_generation_equipment(
+                        class_id
+                    )
+                except (OSError, ValueError) as exc:
+                    raise ValueError("target class assets are unavailable") from exc
+        roster, chat_sessions, gameplay_sessions = False, 0, 0
         if "name" in values and any(other.character_id != cid
                                     and other.name.casefold() == values["name"].casefold()
                                     for other in self.store.profiles()):
@@ -704,12 +934,28 @@ class AdminService:
                     roster = True
                     for key, value in values.items():
                         setattr(character, key, value)
-                    if "level" in values:
+                    if class_change:
+                        character.quickbar_skill_slots = None
+                    if "level" in values or class_change:
                         character.progression_u32 = saved["progression_u32"]
                     service.character_roster_revision += 1
+            if class_change and not roster:
+                raise ValueError("character is not in the loaded roster; refresh the CMS and try again")
+            if class_change:
+                if class_template_row is not None:
+                    service.player_template_rows[class_id] = class_template_row
+                if state is None:
+                    if class_selection_equipment is None:
+                        service.character_equipment.pop(cid, None)
+                    else:
+                        service.character_equipment[cid] = class_selection_equipment
             if roster:
                 service._reencode_character_selection()
-        self.store.put_profile(replace(profile, **saved), flush=True)
+        updated_profile = replace(profile, **saved)
+        if saved_state is not None:
+            self.store.put(saved_state, profile=updated_profile, flush=True)
+        else:
+            self.store.put_profile(updated_profile, flush=True)
         if application is not None:
             chat = getattr(application, "chat", None)
             if chat is not None:
@@ -727,9 +973,15 @@ class AdminService:
                 self.live.refresh_progress(cid, previous_level=profile.level)
         details = {**values, "reason": reason, "experience": saved.get("progression_u32"),
                    "roster": roster, "chat_sessions": chat_sessions,
-                   "gameplay_sessions": gameplay_sessions}
+                   "gameplay_sessions": gameplay_sessions,
+                   "items_converted": converted_items,
+                   "item_templates_without_class_variant": list(unconverted_items)}
         self.repository.audit(account.username, "character.identity", cid, details)
-        return {"ok": True, "chat_sessions": chat_sessions, "gameplay_sessions": gameplay_sessions}
+        return {"ok": True, "chat_sessions": chat_sessions,
+                "gameplay_sessions": gameplay_sessions,
+                "class_id": class_id if class_change else profile.class_id,
+                "items_converted": converted_items,
+                "item_templates_without_class_variant": list(unconverted_items)}
 
     @staticmethod
     def _update_session_character(server, session, cid, changes, *, progression_xp=None):
@@ -966,7 +1218,20 @@ class AdminService:
             raise ValueError("character is changing maps or initializing; try again shortly")
 
         completed = 0
-        if target is None:
+        if online and target is None:
+            instance_manager = getattr(self.application, "instance_manager", None)
+            if instance_manager is None:
+                raise ValueError("character is changing maps or initializing; try again shortly")
+            remote_result = instance_manager.admin_quest_action(
+                cid, "complete_ammon_pw", {
+                    "quest_ids": [quest.quest_id for quest in quests],
+                    "stamp": stamp,
+                },
+            )
+            if remote_result is None:
+                raise ValueError("character session changed; refresh and retry")
+            completed = int(remote_result.get("newly_completed", 0))
+        elif target is None:
             state = self.store.get(cid)
             if state is None:
                 raise ValueError("character must enter the game once before quests can be changed")
@@ -1144,6 +1409,66 @@ class AdminService:
         })
         return {"ok": True, "undone": len(undone), "online": target is not None}
 
+    def replay_character_quest(self, cid, quest_id, actor, reason):
+        """Reset one closed quest record so the character can play it again."""
+        profile = self.store.get_profile(cid)
+        if profile is None or self.registry.character_owner(cid) is None:
+            raise ValueError("character must exist and belong to an account")
+        if not isinstance(quest_id, str) or not quest_id.strip():
+            raise ValueError("select a completed quest")
+        quest = load_quest_catalog(DEFAULT_QUESTS_PATH).quest(quest_id.strip())
+        if quest is None:
+            raise ValueError("selected quest is not in the quest catalog")
+
+        online = cid in self.online_characters()
+        target = self.live.find(cid) if online else None
+        if online and target is None:
+            instance_manager = getattr(self.application, "instance_manager", None)
+            if instance_manager is None:
+                raise ValueError("character is changing maps or initializing; try again shortly")
+            result = instance_manager.admin_quest_action(
+                cid, "replay_quest", {"quest_id": quest.quest_id},
+            )
+            if result is None:
+                raise ValueError("character is changing maps or initializing; try again shortly")
+        elif target is None:
+            state = self.store.get(cid)
+            if state is None:
+                raise ValueError("character must enter the game once before quests can be changed")
+            quest_log = dict(state.quest_log or {})
+            stored_id = next(
+                (key for key in quest_log if str(key).casefold() == quest.key), None,
+            )
+            progress = quest_log.get(stored_id) if stored_id is not None else None
+            if not isinstance(progress, dict):
+                raise ValueError("selected quest is no longer completed")
+            if int(progress.get("state", -1)) != QUEST_STATE_CLOSED:
+                raise ValueError("selected quest is no longer completed")
+            del quest_log[stored_id]
+            self.store.put(replace(state, quest_log=quest_log), flush=True)
+            result = {"ok": True, "quest_id": quest.quest_id, "online": False}
+        else:
+            server, session = target
+
+            def commit():
+                from dso_server.services.admin_quest_actions import (
+                    replay_completed_quest_locked,
+                )
+                return replay_completed_quest_locked(
+                    server, session, cid, quest.quest_id,
+                )
+
+            result = call_admin_command(
+                server.admin_commands, commit, session=session,
+            )
+            if not result:
+                raise ValueError("character session changed; refresh and retry")
+
+        self.repository.audit(actor.username, "character.quests.replay_one", cid, {
+            "quest_id": quest.quest_id, "online": online, "reason": reason,
+        })
+        return result
+
     def unlock_character_all_recipes(self, cid, actor, reason):
         if self.registry.character_owner(cid) is None or self.store.get_profile(cid) is None:
             raise ValueError("owned character not found")
@@ -1294,61 +1619,27 @@ class AdminService:
             ), flush=True)
         else:
             server, session = target
-            from dso_server.services.quests import _quest_log
             def commit():
-                nonlocal completed
-                if not server.is_session_current(session):
-                    raise ValueError("character session changed; refresh and retry")
-                with session.flow_lock:
-                    if not ready(session, cid):
-                        raise ValueError("character must remain fully loaded in a map")
-                    log = _quest_log(session)
-                    commands = []
-                    for quest in quests:
-                        progress = log.get(quest.quest_id)
-                        if progress is None or progress.state != QUEST_STATE_CLOSED:
-                            completed += 1
-                        finished_mask = sum(1 << task.index for task in quest.tasks)
-                        if progress is None:
-                            progress = QuestProgress(quest.quest_id)
-                            log[quest.quest_id] = progress
-                        progress.state = QUEST_STATE_CLOSED
-                        progress.finished_mask = finished_mask
-                        progress.completed_at = stamp
-                        progress.tokens.clear()
-                        commands.append(ServerCommand(
-                            QUEST_UPDATE_COMMAND,
-                            QuestUpdate.quest_state(quest.quest_id, QUEST_STATE_CLOSED, stamp),
-                            1,
-                        ))
-                    commands.extend(server._quest_npc_info_commands(session))
-                    commands.append(ServerCommand(
-                        CHAPTER_PROGRESS_COMMAND,
-                        server._quest_chapter_progress(session), 1,
-                    ))
-                for quest in quests:
-                    server._quest_unlock_maps(session, quest.quest_id)
-                server._quest_spawn_revealed_npcs(session)
-                server._quest_refresh_map_phases(session)
-                server._quest_sync_props(session)
-                PlayerPersistenceService._persist_gameplay_session(
-                    server, session, reason="CMS Ammon Parallel Worlds quests completed", flush=True
+                from dso_server.services.admin_quest_actions import (
+                    complete_ammon_parallel_world_quests_locked,
                 )
-                server._send_quest_commands(
-                    session, commands, label="admin-ammon-pw-quests-completed"
+                return complete_ammon_parallel_world_quests_locked(
+                    server, session, cid,
+                    [quest.quest_id for quest in quests], stamp,
                 )
-                return True
-            if not call_admin_command(server.admin_commands, commit, session=session):
+            live_result = call_admin_command(server.admin_commands, commit, session=session)
+            if not live_result:
                 raise ValueError("character session changed; refresh and retry")
+            completed = int(live_result["newly_completed"])
         self.repository.audit(actor.username, "character.quests.complete_ammon_parallel_worlds", cid, {
             "quest_count": len(quests), "newly_completed": completed,
             "gate_quest_count": len(gate_quest_ids),
-            "online": target is not None, "reason": reason,
+            "online": online, "reason": reason,
         })
         return {"ok": True, "quest_count": len(quests),
                 "newly_completed": completed,
                 "gate_quest_count": len(gate_quest_ids),
-                "online": target is not None}
+                "online": online}
 
     def complete_character_active_quests(self, cid, actor, reason):
         """Hand in every open quest through the regular turn-in path.
@@ -1358,50 +1649,39 @@ class AdminService:
         """
         if self.store.get_profile(cid) is None or self.registry.character_owner(cid) is None:
             raise ValueError("character must exist and belong to an account")
-        target = self.live.find(cid)
+        online = cid in self.online_characters()
+        target = self.live.find(cid) if online else None
+        if online and target is None:
+            instance_manager = getattr(self.application, "instance_manager", None)
+            if instance_manager is None:
+                raise ValueError("character must be online and fully loaded into a map")
+            result = instance_manager.admin_quest_action(
+                cid, "complete_active", {},
+            )
+            if result is None:
+                raise ValueError("character must be online and fully loaded into a map")
+            self.repository.audit(actor.username, "character.quests.complete_active", cid, {
+                "completed": result.get("completed", 0),
+                "failed": result.get("failed", []), "reason": reason,
+            })
+            return result
         if target is None:
             raise ValueError("character must be online and fully loaded into a map")
         server, session = target
-        from dso_server.services.quests import _quest_log
-        active, completed, failed = [], [], []
-
         def commit():
-            if not server.is_session_current(session):
-                raise ValueError("character session changed; refresh and retry")
-            catalog = server._quest_catalog()
-            with session.flow_lock:
-                if not ready(session, cid):
-                    raise ValueError("character must remain fully loaded in a map")
-                for quest_id, progress in _quest_log(session).items():
-                    if progress.state not in (QUEST_STATE_ACCEPTED, QUEST_STATE_FINISHED):
-                        continue
-                    quest = catalog.quest(quest_id)
-                    if quest is None:
-                        failed.append(quest_id)
-                        continue
-                    # Finish every task so the turn-in accepts the quest.
-                    progress.finished_mask = sum(1 << task.index for task in quest.tasks)
-                    active.append(quest.quest_id)
-            if not active and not failed:
-                raise ValueError("character has no active quests")
-            # Snapshot only: follow-up quests opened by these turn-ins stay open.
-            for quest_id in active:
-                try:
-                    closed = server._quest_turn_in(session, quest_id)
-                except Exception:
-                    closed = False
-                (completed if closed else failed).append(quest_id)
-            PlayerPersistenceService._persist_gameplay_session(
-                server, session, reason="CMS active quests completed", flush=True
+            from dso_server.services.admin_quest_actions import (
+                complete_active_quests_locked,
             )
-            return True
+            return complete_active_quests_locked(server, session, cid)
 
-        if not call_admin_command(server.admin_commands, commit, session=session):
+        result = call_admin_command(server.admin_commands, commit, session=session)
+        if not result:
             raise ValueError("character session changed; refresh and retry")
         self.repository.audit(actor.username, "character.quests.complete_active", cid, {
-            "completed": completed, "failed": failed, "reason": reason,
+            "completed": result.get("completed", 0),
+            "failed": result.get("failed", []), "reason": reason,
         })
-        return {"ok": True, "completed": len(completed), "failed": failed}
+        return result
 
     def delete_character_item(self, cid, item_id, actor, reason):
         if type(item_id) is not int or item_id <= 0:
@@ -1859,26 +2139,29 @@ class AdminService:
             if sort not in orders:
                 raise ValueError("invalid item catalog sort order")
             rows = []
+            normalized_search = normalize_item_search(search)
             for row in item_catalog(self.static_database_path):
                 row_slots = {value.strip().casefold() for value in
                              str(row["slot_types"] or "").replace(";", ",").split(",") if value.strip()}
                 if query.get("slot") and query["slot"].casefold() not in row_slots:
                     continue
                 localized_matches = [
-                    (locale, name) for locale, name in row["localized_names"]
-                    if search and item_search_match(search, name)
+                    (locale, name, normalized_name) for locale, name, normalized_name
+                    in row["normalized_localized_names"]
+                    if normalized_search and item_search_match_normalized(
+                        normalized_search, normalized_name
+                    )
                 ]
-                search_values = (
-                    row["template_id"], row["category"], row["name"],
-                    row["template_name"], *row["search_names"],
-                )
-                if search and not any(item_search_match(search, name) for name in search_values):
+                if normalized_search and not any(
+                    item_search_match_normalized(normalized_search, name)
+                    for name in row["normalized_search_values"]
+                ):
                     continue
                 if localized_matches:
-                    _, matched_name = min(localized_matches, key=lambda item: (
-                        item[1].casefold() != search,
+                    _, matched_name, _ = min(localized_matches, key=lambda item: (
+                        item[2] != normalized_search,
                         item[0].casefold() != "en",
-                        not item[1].casefold().startswith(search),
+                        not item[2].startswith(normalized_search),
                         item[0].casefold(),
                     ))
                     row = {**row, "name": matched_name}
@@ -1887,7 +2170,8 @@ class AdminService:
             key, reverse = orders[sort]
             rows.sort(key=key, reverse=reverse)
             return page([{key: value for key, value in row.items()
-                          if key not in {"search_names", "localized_names"}}
+                          if key not in {"search_names", "localized_names",
+                                         "normalized_search_values", "normalized_localized_names"}}
                          for row in rows], query)
         if path == "/api/sessions":
             # Do not expose game bearer tokens in the CMS.
@@ -2152,6 +2436,10 @@ class AdminService:
                 )
             if parts[3] == "undo-main-quests":
                 return self.undo_character_main_quests(cid, account, reason)
+            if parts[3] == "replay-quest":
+                return self.replay_character_quest(
+                    cid, payload.get("quest_id"), account, reason,
+                )
             if parts[3] == "complete-ammon-pw-quests":
                 return self.complete_character_ammon_parallel_world_quests(cid, account, reason)
             if parts[3] == "complete-active-quests":

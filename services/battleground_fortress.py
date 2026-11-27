@@ -310,23 +310,24 @@ class BattlegroundFortressService:
         if not retired:
             return
         for viewer in match.live_sessions():
-            with viewer.flow_lock:
-                if viewer.gameplay_combat_state is not combat:
-                    continue
-                discard = tuple(sorted(
-                    retired & viewer.gameplay_spawned_monster_actor_ids
-                ))
-                viewer.gameplay_spawned_monster_actor_ids.difference_update(retired)
-                CharacterService._forget_published_monsters(viewer, retired)
-                viewer.gameplay_announced_monster_actor_ids.difference_update(retired)
-                viewer.gameplay_requested_actor_ids.difference_update(retired)
-                for actor_id in retired:
-                    viewer.gameplay_delivered_monster_positions.pop(actor_id, None)
-            if discard:
-                server._send_pvp(
-                    viewer, encode_discard_monster_batch(discard),
-                    label="pvp-fortress-discard-monster",
-                )
+            with CharacterService._monster_publication_lock(viewer):
+                with viewer.flow_lock:
+                    if viewer.gameplay_combat_state is not combat:
+                        continue
+                    discard = tuple(sorted(
+                        retired & viewer.gameplay_new_monster_sent_actor_ids
+                    ))
+                    viewer.gameplay_spawned_monster_actor_ids.difference_update(retired)
+                    CharacterService._forget_published_monsters(viewer, retired)
+                    viewer.gameplay_announced_monster_actor_ids.difference_update(retired)
+                    viewer.gameplay_requested_actor_ids.difference_update(retired)
+                    for actor_id in retired:
+                        viewer.gameplay_delivered_monster_positions.pop(actor_id, None)
+                if discard:
+                    server._send_pvp(
+                        viewer, encode_discard_monster_batch(discard),
+                        label="pvp-fortress-discard-monster",
+                    )
 
     @staticmethod
     def _fortress_refresh_captures(server, match: PVPMatch) -> None:

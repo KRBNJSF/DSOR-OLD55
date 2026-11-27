@@ -16,8 +16,10 @@ import pytest
 from dso_server.tests.skill_index_helpers import skill_index as db_skill_index
 
 from dso_server.persistence.social_state import SocialStateStore
+from dso_server.gameplay.local_map_state import load_map_coordinate_frame
 from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.protocol.gameplay_protocol import Move, decode_move_batch
+from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.runtime.context import (
     NAK_RETRANSMIT_GRACE_SECONDS,
     RELIABLE_RTO_INITIAL_SECONDS,
@@ -209,6 +211,60 @@ def test_tick_relay_refreshes_standing_and_far_players_on_a_schedule(world):
         actor != peer.gameplay_remote_actor_id
         for batch in _batched(viewer) for actor, _ in batch
     )
+
+
+def test_tick_relay_discards_the_remote_actor_after_it_leaves_visibility(world):
+    server, viewer, peer = world
+    viewer.gameplay_last_move = _at(0.0)
+    peer.gameplay_last_move = _at(5.0)
+    actor_id = CharacterServer._remote_actor_id(
+        peer.gameplay_character.character_id,
+    )
+    viewer_actor_id = CharacterServer._remote_actor_id(
+        viewer.gameplay_character.character_id,
+    )
+    peer.gameplay_remote_actor_id = actor_id
+    viewer.gameplay_remote_actor_id = viewer_actor_id
+    viewer.gameplay_remote_player_actor_ids.add(actor_id)
+    peer.gameplay_remote_player_actor_ids.add(viewer_actor_id)
+    server._publish_presence_movement(3000)
+
+    peer.gameplay_last_move = _at(200.0, tick=1001)
+    server._publish_presence_movement(3001)
+
+    assert actor_id not in viewer.gameplay_remote_player_actor_ids
+    assert any(
+        label == f"remote-player-out-of-range-{actor_id}"
+        for _payload, _bits, label in viewer.recorder.messages
+    )
+
+
+def test_new_remote_player_uses_absolute_map_world_position(world):
+    server, _viewer, peer = world
+    frame = load_map_coordinate_frame(
+        DEFAULT_STATIC_DB_PATH, "a0200_kingscity",
+    )
+    expected_world_position = (125.0, 15.0, 80.0)
+    peer.gameplay_coordinate_frame = frame
+    peer.gameplay_spawn_position = expected_world_position
+    peer.gameplay_inventory = SimpleNamespace(items=[], equipment_slots={})
+    for name, value in (
+        ("gender", 0), ("hair_style", 0), ("beard_style", 0),
+        ("body_style", 0), ("body_stature", 0),
+        ("admin_privileges", False), ("admin_name_color", False),
+    ):
+        setattr(peer.gameplay_character, name, value)
+
+    # Map entry usually announces a player before their first accepted move.
+    remote = server._remote_player_for(peer)
+    assert remote.position == pytest.approx(expected_world_position, abs=0.01)
+
+    peer.gameplay_last_move = Move.from_values(
+        frame.world_to_wire(expected_world_position),
+        0.0, 0.0, 0.0, 1000, 0,
+    )
+    remote = server._remote_player_for(peer)
+    assert remote.position == pytest.approx(expected_world_position, abs=0.01)
 
 
 def test_wrapped_zero_speed_byte_is_relayed_at_the_measured_speed():

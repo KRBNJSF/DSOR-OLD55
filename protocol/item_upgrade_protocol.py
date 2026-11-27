@@ -10,6 +10,7 @@ import sqlite3
 from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
 from dso_server.protocol.inventory_economy_protocol import (
     InventoryMutationBuilder,
+    refresh_item_economy_values,
 )
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 
@@ -21,6 +22,9 @@ _RARITY_PRICE_COLUMNS = {
     "Uncommon": "UncommonPrice",
     "Common": "CommonPrice",
 }
+_ROLLED_UPGRADE_RARITIES = (
+    "Common", "Uncommon", "Magic", "Rare", "Epic",
+)
 
 # These indices match the equipment-slot enum used by the release225 client.
 # The price-row accessor uses the slot id as its category-factor index. Paired
@@ -148,26 +152,13 @@ def _item_upgrade_glyph_cost(
     rarity_column = _RARITY_PRICE_COLUMNS
     template = connection.execute(
         "SELECT ItemUpgradeSmith, ItemUpgradeEnchanter, "
-        "ItemUpgradePriceSmith, ItemUpgradePriceEnchanter, SlotType "
+        "ItemUpgradePriceSmith, ItemUpgradePriceEnchanter, SlotType, "
+        "DefaultRarity "
         "FROM _Template_Item WHERE Id=? LIMIT 1",
         (str(item.template_id),),
     ).fetchone()
     if template is None:
         raise ValueError(f"unknown item template {item.template_id!r}")
-
-    enabled = str(template[f"ItemUpgrade{kind}"] or "")
-    rarity = str(template[f"ItemUpgradePrice{kind}"] or "")
-    if not enabled.casefold().startswith("enabled"):
-        raise ValueError(
-            f"item {item.template_id!r} cannot be upgraded at the {kind}"
-        )
-    try:
-        price_column = rarity_column[rarity]
-    except KeyError as exc:
-        raise ValueError(
-            f"item {item.template_id!r} has unsupported {kind} price rarity "
-            f"{rarity!r}"
-        ) from exc
 
     slot_types = {
         token.strip()
@@ -176,6 +167,33 @@ def _item_upgrade_glyph_cost(
         .split(",")
         if token.strip()
     }
+    enabled = str(template[f"ItemUpgrade{kind}"] or "")
+    rarity = str(template[f"ItemUpgradePrice{kind}"] or "")
+    if not enabled.casefold().startswith("enabled"):
+        # Generic equipment templates use DefaultRarity=Common even when a
+        # cube/drop rolls a better per-item rarity into ItemInfo.field_08.
+        # Those templates omit the per-workbench flags and price rarity, so
+        # use the rolled rarity only for supported equipment slots. Explicit
+        # non-empty disabled values and fixed-rarity items remain ineligible.
+        rarity_id = int(getattr(item, "field_08", 0))
+        if (
+            enabled.strip()
+            or str(template["DefaultRarity"] or "").casefold() != "common"
+            or not 0 < rarity_id < len(_ROLLED_UPGRADE_RARITIES)
+            or not any(slot in _SLOT_IDS for slot in slot_types)
+        ):
+            raise ValueError(
+                f"item {item.template_id!r} cannot be upgraded at the {kind}"
+            )
+        rarity = _ROLLED_UPGRADE_RARITIES[rarity_id]
+    try:
+        price_column = rarity_column[rarity]
+    except KeyError as exc:
+        raise ValueError(
+            f"item {item.template_id!r} has unsupported {kind} price rarity "
+            f"{rarity!r}"
+        ) from exc
+
     if not slot_types:
         raise ValueError(f"item {item.template_id!r} has no equipment slot")
     if {"RightHandSlot", "LeftHandSlot"}.issubset(slot_types):
@@ -216,12 +234,54 @@ def _item_upgrade_glyph_cost(
         * max(0.0, float(row[2] or 0))
         for row in rows
     )
+    if total <= 0 and kind == "Smith":
+        # The R225 Smith table leaves jewelry and weapon-mod slot factors at
+        # zero below its high-level range. The Enchanter table supplies the
+        # matching slot factor for those item levels.
+        fallback_rows = connection.execute(
+            f'SELECT Level, "{price_column}", "{factor_column}" '
+            'FROM "_Template_ItemUpgradePriceEnchanter" '
+            'WHERE Level>? AND Level<=? ORDER BY Level',
+            (start_level, target_level),
+        ).fetchall()
+        if len(fallback_rows) == upgrade_count:
+            fallback_total = sum(
+                max(0.0, float(row[1] or 0))
+                * max(0.0, float(row[2] or 0))
+                for row in fallback_rows
+            )
+            if fallback_total > 0:
+                total = fallback_total
     cost = max(0, int(total + 0.5))
     if cost <= 0:
         raise ValueError(
             f"item {item.template_id!r} has no positive {kind} upgrade cost"
         )
     return cost
+
+
+def item_upgrade_glyph_spend_for_item(
+    item: ItemInfo,
+    *,
+    static_database_path: str | Path,
+    price_kind: str,
+) -> int:
+    """Calculate cumulative upgrade glyph spend from the tracked base level."""
+
+    base_level = int(getattr(item, "upgrade_base_level", 0))
+    current_level = int(item.item_level)
+    if base_level <= 0 or current_level <= base_level:
+        return 0
+    connection = _open_static_db(static_database_path)
+    try:
+        return _item_upgrade_glyph_cost(
+            connection,
+            replace(item, item_level=base_level),
+            upgrade_count=current_level - base_level,
+            price_kind=price_kind,
+        )
+    finally:
+        connection.close()
 
 
 def _andermant_glyph_conversion_factor(
@@ -236,6 +296,77 @@ def _andermant_glyph_conversion_factor(
     if not factor > 0:
         raise ValueError("invalid Andermant to glyph conversion factor")
     return factor
+
+
+def _item_upgrade_andermant_price_factor(
+    connection: sqlite3.Connection,
+    *,
+    target_level: int,
+    price_kind: str,
+) -> float:
+    """Read the upgrade table's Andermant quote factor for a target level."""
+
+    kind = str(price_kind).capitalize()
+    if kind not in {"Smith", "Enchanter"}:
+        raise ValueError(f"unsupported item-upgrade workbench {price_kind!r}")
+    table = f"_Template_ItemUpgradePrice{kind}"
+    row = connection.execute(
+        f'SELECT PriceFactor FROM "{table}" WHERE Level=? LIMIT 1',
+        (int(target_level),),
+    ).fetchone()
+    if row is None:
+        raise ValueError(
+            f"item level {target_level} is outside the {kind} upgrade table"
+        )
+    factor = float(row[0] or 0)
+    if not factor > 0:
+        raise ValueError(
+            f"item level {target_level} has an invalid {kind} price factor"
+        )
+    return factor
+
+
+def item_upgrade_andermant_price_factor(
+    static_database_path: str | Path,
+    *,
+    target_level: int,
+    price_kind: str,
+) -> float:
+    """Return the static Andermant quote factor for an upgrade target."""
+
+    connection = _open_static_db(static_database_path)
+    try:
+        return _item_upgrade_andermant_price_factor(
+            connection,
+            target_level=target_level,
+            price_kind=price_kind,
+        )
+    finally:
+        connection.close()
+
+
+def maximum_item_upgrade_andermant_price_factor(
+    static_database_path: str | Path,
+    *,
+    price_kind: str,
+) -> float:
+    """Return the highest upgrade-table quote factor for a workbench."""
+
+    kind = str(price_kind).capitalize()
+    if kind not in {"Smith", "Enchanter"}:
+        raise ValueError(f"unsupported item-upgrade workbench {price_kind!r}")
+    connection = _open_static_db(static_database_path)
+    try:
+        table = f"_Template_ItemUpgradePrice{kind}"
+        row = connection.execute(
+            f'SELECT MAX(PriceFactor) FROM "{table}"'
+        ).fetchone()
+        factor = float(row[0] or 0) if row is not None else 0.0
+        if not factor > 0:
+            raise ValueError(f"{kind} upgrade table has no price factor")
+        return factor
+    finally:
+        connection.close()
 
 
 def _andermant_cost_for_glyphs(glyphs: int, factor: float) -> int:
@@ -258,8 +389,13 @@ def upgrade_item_level(
     static_database_path: str | Path,
     next_item_id: int,
     price_kind: str = "Smith",
+    glyph_cost_override: int | None = None,
 ) -> ItemUpgradeMutation:
-    """Upgrade an owned item with Glyphs, buying only a shortfall."""
+    """Upgrade an owned item with Glyphs, buying only a shortfall.
+
+    ``glyph_cost_override`` carries the quote from the client's bulk-upgrade
+    Buy Now flow when its currency command was received before the item action.
+    """
 
     requested_delta = int(upgrade_count)
     if requested_delta <= 0 or requested_delta > 255:
@@ -299,11 +435,34 @@ def upgrade_item_level(
             upgrade_count=applied_count,
             price_kind=price_kind,
         )
+        if glyph_cost_override is not None:
+            quoted_cost = int(glyph_cost_override)
+            if quoted_cost <= 0:
+                raise ValueError("item upgrade glyph quote must be positive")
+            glyph_cost = quoted_cost
+        previous_glyphs_spent = max(
+            0, int(getattr(item, "upgrade_glyphs_spent", 0))
+        )
+        if previous_glyphs_spent == 0 and old_level > base_level:
+            # Older tracked upgrades persisted only the base level and a
+            # calculated melt value. Backfill their cumulative upgrade cost
+            # from the current workbench's table before adding this charge.
+            previous_glyphs_spent = _item_upgrade_glyph_cost(
+                connection,
+                replace(item, item_level=base_level),
+                upgrade_count=old_level - base_level,
+                price_kind=price_kind,
+            )
+        total_glyphs_spent = previous_glyphs_spent + glyph_cost
         glyphs = int(currency.glyph_of_power)
         glyphs_purchased = max(0, glyph_cost - glyphs)
         andermant_cost = 0
         if glyphs_purchased:
-            factor = _andermant_glyph_conversion_factor(connection)
+            factor = _item_upgrade_andermant_price_factor(
+                connection,
+                target_level=new_level,
+                price_kind=price_kind,
+            )
             andermant_cost = _andermant_cost_for_glyphs(
                 glyphs_purchased, factor
             )
@@ -322,6 +481,11 @@ def upgrade_item_level(
     # emits upgrade_base_level plus the level delta for the client.
     item.field_04 = 0
     item.item_level = new_level
+    item.upgrade_glyphs_spent = total_glyphs_spent
+    refresh_item_economy_values(
+        static_database_path,
+        item,
+    )
     builder.changed_items.append(copy.deepcopy(item))
     mutation = builder.finish()
     updated_currency = replace(

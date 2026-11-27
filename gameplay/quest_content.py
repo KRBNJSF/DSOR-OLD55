@@ -66,6 +66,29 @@ _EXPLORE_TASK_TRIGGER_OVERRIDES = MappingProxyType({
     ): "h0007explore01",
 })
 
+# The Khalys desk dialogue belongs to the Workshop of Horrors map as well as
+# the following tower level. The decoded quest file only declares the latter,
+# which leaves the objective unreachable in the Workshop where its desk sits.
+_TASK_MAP_EXTENSIONS = MappingProxyType({
+    (
+        "a0401-khalysunveiled-03-n",
+        "khalysunveiled-03-talk",
+    ): frozenset({"a0402_culttower01"}),
+})
+
+# The Khalys book-desk is a StateObject in both Workshop maps. The decoded
+# TalkTask describes it as an NPC dialogue, but the scene entity is a prop.
+KHALYS_DESK_QUEST_ID = "a0401-KhalysUnveiled-03-n"
+KHALYS_DESK_TASK_TITLE = "KhalysUnveiled-03-Talk"
+KHALYS_DESK_DIALOG_ID = (
+    "a0401-KhalysUnveiled-03-n.s_KhalysUnveiled-03-TalkDialog"
+)
+KHALYS_DESK_NPC_TEMPLATE = "a0403_talking_bookstand"
+KHALYS_DESK_MAP_ANCHORS = MappingProxyType({
+    "a0402_culttower01": "a0401_PrinceDouble_01_book_stand",
+    "a0403_culttower02": "a0401_CultProduction_03_bookdesk",
+})
+
 # Telepolos' main story asks the player to collect four Catapult Stones from
 # Wandering Stone Golems, but the extracted quest XML sets this story drop to
 # only 10%. Keep this required progression item deterministic in the server
@@ -432,6 +455,13 @@ def _parse_guards(element: ET.Element) -> tuple[Guard, ...]:
 def _parse_task(
     index: int, element: ET.Element, *, quest_id: str = "",
 ) -> TaskDefinition:
+    title = str(element.get("title", ""))
+    task_maps = {
+        value.casefold() for value in _tokens(element.get("map"))
+    }
+    task_maps.update(_TASK_MAP_EXTENSIONS.get(
+        (str(quest_id).casefold(), title.casefold()), ()
+    ))
     events = []
     for child in element.findall("Event"):
         events.append(TaskEvent(
@@ -498,9 +528,9 @@ def _parse_task(
     }
     return TaskDefinition(
         index=index,
-        title=str(element.get("title", "")),
+        title=title,
         task_type=str(element.get("tasktype", "")),
-        maps=frozenset(v.casefold() for v in _tokens(element.get("map"))),
+        maps=frozenset(task_maps),
         returns=tuple(
             str(r.get("value", "")) for r in element.findall("Return")
             if r.get("value")

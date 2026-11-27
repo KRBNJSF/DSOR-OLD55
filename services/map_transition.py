@@ -1,17 +1,15 @@
 """Logout and authoritative map-transition service.
 
-``LogoutCommand`` (0x0063) is the client's switch-character / logout
-request.  In a hub (ruleset 5) it is granted at once.  Anywhere else the
-switch happens after a countdown of :data:`LOGOUT_COUNTDOWN_SECONDS` that
-any hit on the player cancels (monster attacks and PvP hits both route
-through ``_cancel_pending_logout``).  The client is told about the
-countdown with ``PlayerLogoutInfoCommand`` (seconds, 0 on cancel); no
-capture shows that command, so its value is an inference from the client's
-decoder (one u32).
+``LogoutCommand`` (0x0063) distinguishes switch-character from full logout.
+In a hub (ruleset 5) the requested action happens at once. Anywhere else it
+happens after a countdown of :data:`LOGOUT_COUNTDOWN_SECONDS` that hits on the
+player cancel. The P-key Urban Area Teleportation likewise has an interruptible
+channel, using the authored status effect and duration when available.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import replace
@@ -38,6 +36,25 @@ from dso_server.services.map_events import _PARALLEL_WORLD_TIERED_EXIT_MAPS
 
 
 LOGOUT_COUNTDOWN_SECONDS = 10.0
+HOME_TELEPORT_DEFAULT_DURATION = 6.0
+HOME_TELEPORT_STATUS_EFFECT_ID = 656
+
+
+def _load_home_teleport_config(database_path: str) -> tuple[int, float]:
+    """Read the client's authored home-teleport effect and cast duration."""
+    try:
+        with sqlite3.connect(
+            f"file:{Path(database_path).resolve().as_posix()}?mode=ro", uri=True
+        ) as database:
+            row = database.execute(
+                "SELECT rowid - 1, COALESCE(StatusEffectDuration, 6.0) "
+                "FROM _Template_StatusEffect WHERE Id='hometeleport' LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                return int(row[0]), float(row[1] or HOME_TELEPORT_DEFAULT_DURATION)
+    except Exception:
+        pass
+    return HOME_TELEPORT_STATUS_EFFECT_ID, HOME_TELEPORT_DEFAULT_DURATION
 
 # This regional route can report the client's current f4102 map as ExitURL
 # while the selected MapId or server route points at the hub.
@@ -230,6 +247,12 @@ class MapTransitionService:
             )
             return
 
+        # field_20 is the client's cancel action; field_21 distinguishes
+        # returning to character selection from exiting the game.
+        if request.field_20:
+            self._cancel_pending_logout(s, "cancelled by the player")
+            return
+
         gameplay_map = str(s.gameplay_map or "")
         try:
             ruleset = (
@@ -240,8 +263,9 @@ class MapTransitionService:
                 else 1
             )
         except (OSError, ValueError) as exc:
+            action_desc = "logout" if request.field_21 else "switch-character"
             print(
-                f"[{GAMEPLAY_SERVICE_NAME}] rejected switch-character "
+                f"[{GAMEPLAY_SERVICE_NAME}] rejected {action_desc} "
                 f"request: cannot classify map {gameplay_map!r}: {exc}"
             )
             return
@@ -249,25 +273,27 @@ class MapTransitionService:
             if s.gameplay_exit_transition_started:
                 return
             pending = getattr(s, "gameplay_logout_timer", None)
+        action_name = "logout" if request.field_21 else "switch-character"
         if pending is not None:
             print(
-                f"[{GAMEPLAY_SERVICE_NAME}] switch-character already counting "
+                f"[{GAMEPLAY_SERVICE_NAME}] {action_name} already counting "
                 f"down on {gameplay_map!r}; repeated request ignored"
             )
             return
         if ruleset == 5:
-            self._switch_character(s, request, reason="hub")
+            if request.field_21:
+                self._logout_player(s, request, reason="hub")
+            else:
+                self._switch_character(s, request, reason="hub")
             return
 
         if PLAYER_LOGOUT_INFO_COMMAND == 0xFFFF:
-            self._switch_character(
-                s, request,
-                reason="logout countdown unavailable in this build",
-            )
+            action = self._logout_player if request.field_21 else self._switch_character
+            action(s, request, reason="logout countdown unavailable in this build")
             return
 
-        # Outside a hub the switch is granted after a countdown that any hit
-        # on the player cancels.
+        # Outside a hub either action waits through the same interruptible
+        # countdown; hits on the player cancel it.
         with s.flow_lock:
             generation = int(getattr(s, "gameplay_logout_generation", 0)) + 1
             s.gameplay_logout_generation = generation
@@ -288,7 +314,7 @@ class MapTransitionService:
             (packet, packet_bits), track=True, label="logout-countdown",
         )
         print(
-            f"[{GAMEPLAY_SERVICE_NAME}] switch-character on {gameplay_map!r} "
+            f"[{GAMEPLAY_SERVICE_NAME}] {action_name} on {gameplay_map!r} "
             f"(ruleset {ruleset}) in {LOGOUT_COUNTDOWN_SECONDS:.0f} s unless "
             "the player is attacked"
         )
@@ -312,7 +338,10 @@ class MapTransitionService:
             return
         progression_queue.wait_for_session(s)
         CharacterService._flush_monster_kill_progress(self, s)
-        self._switch_character(s, request, reason="countdown elapsed")
+        if request.field_21:
+            self._logout_player(s, request, reason="countdown elapsed")
+        else:
+            self._switch_character(s, request, reason="countdown elapsed")
 
     @staticmethod
     def _cancel_pending_logout(s: Session, reason: str) -> bool:
@@ -338,7 +367,221 @@ class MapTransitionService:
         )
         return True
 
+    @staticmethod
+    def _cancel_home_teleport(s: Session, reason: str = "disturbed") -> bool:
+        """Cancel an in-progress P-key teleport channel and remove its effect."""
+        with s.flow_lock:
+            state = getattr(s, "gameplay_home_teleport_state", None)
+            if state is None:
+                return False
+            s.gameplay_home_teleport_state = None
+            timer_key = state.get("timer_key")
+            timer = (
+                s.gameplay_projectile_timers.pop(timer_key, None)
+                if timer_key else None
+            )
+            entry = state.get("entry")
+            server_tick = (
+                getattr(s, "gameplay_chase_server_tick", 0) & 0xFFFFFFFF
+            )
+        if timer is not None:
+            timer.cancel()
+        if entry is not None and s.connected:
+            cleanup = CharacterService._consumable_cleanup_entry(
+                entry, server_tick=server_tick
+            )
+            s.send_reliable_ordered(
+                encode_status_effect_batch(
+                    StatusEffect(clear_existing=False, entries=(cleanup,)),
+                    actor_id=CharacterService._inventory_actor_id(s),
+                ),
+                track=True,
+                label="home-teleport-cancel",
+            )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] home teleport channeling "
+            f"cancelled: {reason}"
+        )
+        return True
+
+    def _start_home_teleport(
+        self,
+        s: Session,
+        *,
+        target_map_id: str,
+        spawn_position,
+        difficulty: int = 0,
+        command_id: int = 0x0061,
+    ) -> None:
+        """Start the interruptible Urban Area Teleportation cast (P key)."""
+        with s.flow_lock:
+            active = getattr(s, "gameplay_home_teleport_state", None)
+            if active is not None and (
+                str(active.get("target_map_id", "")).casefold()
+                == str(target_map_id).casefold()
+                and int(active.get("difficulty", -1)) == int(difficulty)
+            ):
+                # The client repeats this TravelCommand while the talent's
+                # teleport cast is active. Restarting here continually removes
+                # and reapplies hometeleport, preventing its start animation
+                # and six-second channel from ever finishing.
+                CharacterService._accept_gameplay_state_command(
+                    s, command_id
+                )
+                return
+        if active is not None:
+            CharacterService._cancel_home_teleport(s, "re-triggered")
+        with s.flow_lock:
+            if getattr(s, "gameplay_exit_transition_started", False):
+                return
+            configured_duration = os.getenv("DSO_HOME_TELEPORT_DURATION")
+            try:
+                duration_sec = (
+                    float(configured_duration)
+                    if configured_duration is not None
+                    else _load_home_teleport_config(
+                        self.static_database_path
+                    )[1]
+                )
+            except (TypeError, ValueError):
+                duration_sec = HOME_TELEPORT_DEFAULT_DURATION
+            if duration_sec <= 0.0:
+                immediate = True
+            else:
+                immediate = False
+                generation = s.gameplay_chase_generation
+                server_tick = (
+                    getattr(s, "gameplay_chase_server_tick", 0) & 0xFFFFFFFF
+                )
+                duration_ticks = max(
+                    1, int(duration_sec * SERVER_TICKS_PER_SECOND)
+                )
+                end_tick = (server_tick + duration_ticks) & 0xFFFFFFFF
+                instance_id = int(
+                    getattr(s, "gameplay_next_status_effect_instance_id", 1)
+                )
+                s.gameplay_next_status_effect_instance_id = instance_id + 1
+                effect_id, _ = _load_home_teleport_config(
+                    self.static_database_path
+                )
+                entry = StatusEffectEntry(
+                    effect_id=effect_id,
+                    field_04=instance_id,
+                    field_0c=end_tick,
+                    field_14=SERVER_TICKS_PER_SECOND,
+                    field_08=server_tick,
+                    field_18=0,
+                    field_10=duration_ticks,
+                    field_1c=100,
+                    field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_25=False,
+                    field_26=False,
+                    field_39=False,
+                    has_details=True,
+                    values=(),
+                )
+                timer_key = ("home-teleport", instance_id)
+                timer = s.gameplay_deadline_timer(
+                    duration_sec,
+                    self._complete_home_teleport,
+                    args=(s, generation, instance_id),
+                )
+                timer.daemon = True
+                s.gameplay_projectile_timers[timer_key] = timer
+                last_move = getattr(s, "gameplay_last_move", None)
+                s.gameplay_home_teleport_state = {
+                    "generation": generation,
+                    "instance_id": instance_id,
+                    "target_map_id": target_map_id,
+                    "spawn_position": spawn_position,
+                    "difficulty": difficulty,
+                    "command_id": command_id,
+                    "entry": entry,
+                    "timer_key": timer_key,
+                    "start_time": time.perf_counter(),
+                    "initial_position": (
+                        last_move.relative_position if last_move is not None else None
+                    ),
+                }
+
+        if immediate:
+            CharacterService._accept_gameplay_state_command(s, command_id)
+            CharacterService._begin_map_transfer(
+                self,
+                s,
+                target_map_id,
+                spawn_position=spawn_position,
+                reason="fast-travel",
+                scaling_difficulty=difficulty,
+            )
+            return
+
+        s.send_reliable_ordered(
+            encode_status_effect_batch(
+                StatusEffect(clear_existing=False, entries=(entry,)),
+                actor_id=CharacterService._inventory_actor_id(s),
+            ),
+            track=True,
+            label="home-teleport-start",
+        )
+        CharacterService._accept_gameplay_state_command(s, command_id)
+        timer.start()
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] started home teleport to "
+            f"{target_map_id!r} ({duration_sec}s channeling)"
+        )
+
+    def _complete_home_teleport(
+        self, s: Session, generation: int, instance_id: int
+    ) -> None:
+        """Finish the P-key cast and transfer the player to the hub."""
+        with s.flow_lock:
+            state = getattr(s, "gameplay_home_teleport_state", None)
+            if state is None or (
+                generation != s.gameplay_chase_generation
+                or state.get("instance_id") != instance_id
+                or not s.connected
+                or getattr(s, "gameplay_exit_transition_started", False)
+            ):
+                return
+            timer_key = state.get("timer_key")
+            if timer_key:
+                s.gameplay_projectile_timers.pop(timer_key, None)
+            s.gameplay_home_teleport_state = None
+            target_map_id = state["target_map_id"]
+            spawn_position = state["spawn_position"]
+            difficulty = state["difficulty"]
+            entry = state["entry"]
+            server_tick = (
+                getattr(s, "gameplay_chase_server_tick", 0) & 0xFFFFFFFF
+            )
+
+        cleanup = CharacterService._consumable_cleanup_entry(
+            entry, server_tick=server_tick
+        )
+        s.send_reliable_ordered(
+            encode_status_effect_batch(
+                StatusEffect(clear_existing=False, entries=(cleanup,)),
+                actor_id=CharacterService._inventory_actor_id(s),
+            ),
+            track=True,
+            label="home-teleport-cleanup",
+        )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] home teleport channeling completed, "
+            f"transferring to {target_map_id!r}"
+        )
+        CharacterService._begin_map_transfer(
+            self,
+            s,
+            target_map_id,
+            spawn_position=spawn_position,
+            reason="fast-travel",
+            scaling_difficulty=difficulty,
+        )
+
     def _switch_character(self, s: Session, request, *, reason: str) -> None:
+        CharacterService._cancel_home_teleport(s, "switch-character")
         with s.flow_lock:
             if s.gameplay_exit_transition_started:
                 return
@@ -373,6 +616,35 @@ class MapTransitionService:
             f"[{GAMEPLAY_SERVICE_NAME}] accepted LogoutCommand "
             f"({request!r}; {reason}); returning through {login_address} to "
             "character selection"
+        )
+
+    def _logout_player(self, s: Session, request, *, reason: str) -> None:
+        CharacterService._cancel_home_teleport(s, "logout")
+        with s.flow_lock:
+            if s.gameplay_exit_transition_started:
+                return
+            s.gameplay_exit_transition_started = True
+            s.gameplay_logout_timer = None
+            s.gameplay_client_command_state[0x0063] = request
+        CharacterService._accept_gameplay_state_command(s, 0x0063)
+        CharacterService._quest_leave_map(self, s)
+        if s.gameplay_presence_callback is not None:
+            s.gameplay_presence_callback(s, "disconnect")
+        with s.gameplay_inventory_action_lock:
+            CharacterService._persist_gameplay_session(
+                self,
+                s,
+                reason="logout source",
+                flush=True,
+            )
+        s.send_reliable_ordered(
+            b"\x15",
+            track=True,
+            label="logout-disconnect",
+        )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] accepted LogoutCommand "
+            f"({request!r}; {reason}); disconnecting client to exit game"
         )
 
     def _entry_key_requirements(
@@ -1393,8 +1665,9 @@ class MapTransitionService:
 
         difficulty = max(0, int(getattr(request, "difficulty", 0)))
         map_id = str(request.map_id)
+        is_hub_teleport = map_id.casefold() == "hub"
         spawn_position = None
-        if map_id.casefold() == "hub":
+        if is_hub_teleport:
             # The "teleport to the last visited city hub" talent names its
             # destination symbolically.  Resolve it to a real hub and arrive
             # at that hub's travel stone.
@@ -1524,6 +1797,15 @@ class MapTransitionService:
         if (not consumed_travel_item and str(request.map_id).casefold() != "hub"
                 and not CharacterService._travel_map_unlocked(self, s, map_id)):
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected locked map travel to {map_id!r}")
+            return
+        if is_hub_teleport:
+            self._start_home_teleport(
+                s,
+                target_map_id=map_id,
+                spawn_position=spawn_position,
+                difficulty=difficulty,
+                command_id=command_id,
+            )
             return
         CharacterService._accept_gameplay_state_command(s, command_id)
         # A travel stone's journey costs the destination's TravelCosts (gold;

@@ -1,4 +1,4 @@
-import { $, esc, human, classes, rarities, api, link, navigate, table, facts, section, searchAsYouType, formError, notice, confirmAction, isLegacyInterface } from "./admin_ui.js";
+import { $, esc, human, classes, rarities, api, link, navigate, table, facts, section, searchAsYouType, requireSearchQuery, formError, notice, confirmAction, isLegacyInterface } from "./admin_ui.js";
 
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, "0")).join("");
 
@@ -81,9 +81,11 @@ export async function newBookingPage(route) {
       $("#change-item")?.addEventListener("click", () => { itemGeneration++; item = null; drawItem(); drawOptions(); });
     }
     async function findItem() {
+      const queryText = requireSearchQuery($("#item-search"), $("#item-results"));
+      if (!queryText) return;
       const version = ++itemGeneration, button = $("#find-item"); button.disabled = true;
       try {
-        const data = await api(`/api/items?limit=30&q=${encodeURIComponent($("#item-search").value)}`);
+        const data = await api(`/api/items?limit=30&q=${encodeURIComponent(queryText)}`);
         if (!alive() || version !== itemGeneration) return;
         $("#item-results").innerHTML = table(["Name", "Template", "Category", "Rarity", ""], data.rows.map(i => [
           esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc(i.rarity),
@@ -131,10 +133,9 @@ export async function newBookingPage(route) {
     }
     $("#find-account").addEventListener("click", findAccount);
     $("#find-item").addEventListener("click", findItem);
-    for (const [selector, action, results] of [["#account-search", findAccount, "#account-results"], ["#item-search", findItem, "#item-results"]]) {
-      searchAsYouType($(selector), action, $(results));
-      $(selector).addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); action(); } });
-    }
+    searchAsYouType($("#account-search"), findAccount, $("#account-results"));
+    $("#account-search").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); findAccount(); } });
+    $("#item-search").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); findItem(); } });
     field("character_id").addEventListener("change", () => {
       character = account?.characters.find(c => String(c.character_id) === field("character_id").value) || null;
       drawCharacterNote(); drawOptions();
@@ -315,10 +316,12 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
   }
 
   async function findBatchItem() {
+    const queryText = requireSearchQuery($("#batch-item-search"), $("#batch-item-results"));
+    if (!queryText) return;
     const version = ++itemGeneration, button = $("#find-batch-item"); button.disabled = true;
     $("#batch-item-error").textContent = "";
     try {
-      const data = await api(`/api/items?limit=30&q=${encodeURIComponent($("#batch-item-search").value)}`);
+      const data = await api(`/api/items?limit=30&q=${encodeURIComponent(queryText)}`);
       if (!alive() || version !== itemGeneration) return;
       $("#batch-item-results").innerHTML = table(["Name", "Template", "Category", "Rarity", ""], data.rows.map(i => [
         esc(i.name), `<code class="resource">${esc(i.template_id)}</code>`, esc(i.category), esc(i.rarity),
@@ -374,7 +377,6 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
   $("#add-item").addEventListener("click", () => addItemEntry("item"));
   $("#add-currency").addEventListener("click", () => addItemEntry("currency"));
   $("#find-batch-item").addEventListener("click", findBatchItem);
-  searchAsYouType($("#batch-item-search"), findBatchItem, $("#batch-item-results"));
   $("#batch-item-search").addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); findBatchItem(); }
   });

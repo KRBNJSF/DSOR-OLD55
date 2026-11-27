@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -63,11 +64,24 @@ class InstanceManager:
         self.require_login = bool(require_login)
         self.public_host = str(public_host)
         self.server_clock_origin_ns = int(server_clock_origin_ns)
+        self.excluded_maps = frozenset(
+            map_id.strip().casefold()
+            for map_id in os.getenv(
+                "DSO_MAP_WORKER_EXCLUDED_MAPS", "pw000_hub",
+            ).split(",")
+            if map_id.strip()
+        )
         self.base_worker_port = int(base_worker_port)
         self.base_control_port = int(base_control_port)
         self.max_workers = max(1, min(32, int(max_workers)))
         self.startup_timeout_seconds = max(1.0, float(startup_timeout_seconds))
         self._lock = threading.RLock()
+        # A map must stay in one CharacterServer process. A handoff that falls
+        # back while its worker is still starting pins the map to the default
+        # service for this server run, so later clients cannot split into the
+        # worker after it becomes ready.
+        self._routing_lock = threading.RLock()
+        self._pinned_default_maps: set[str] = set()
         self._workers: dict[int, InstanceWorkerRecord] = {}
         self._map_to_port: dict[str, int] = {}
         self._client_to_port: dict[tuple[str, int], int] = {}
@@ -131,6 +145,12 @@ class InstanceManager:
         self._fallback_service = None
 
     def route_player_to_map(self, client_addr: tuple[str, int], route) -> int | None:
+        with self._routing_lock:
+            return self._route_player_to_map(client_addr, route)
+
+    def _route_player_to_map(
+        self, client_addr: tuple[str, int], route
+    ) -> int | None:
         """Arm the destination worker and steer its reconnect to that process.
 
         A missing/full worker pool returns ``None``. The caller can then leave
@@ -140,11 +160,51 @@ class InstanceManager:
         map_id = str(getattr(route, "map_name", "") or "").strip()
         if not map_id:
             return None
+        map_key = map_id.casefold()
+        if self._fallback_has_map_session(map_id):
+            with self._lock:
+                self._pinned_default_maps.add(map_key)
+        with self._lock:
+            pinned_to_default = map_key in self._pinned_default_maps
+        if map_key in self.excluded_maps or pinned_to_default:
+            # Social presence and cross-map services still live in the main
+            # process. A map that has already fallen back also stays here so
+            # its players continue sharing one in-memory world.
+            self.dispatcher.set_next_client_route(
+                client_addr, self.dispatcher.default_worker_port,
+            )
+            if not bool(getattr(route, "login_handoff", False)):
+                fallback = self._fallback_service
+                arm_fallback = getattr(fallback, "arm_gameplay", None)
+                if arm_fallback is not None:
+                    arm_fallback(
+                        str(client_addr[0]),
+                        map_id,
+                        getattr(route, "character", None),
+                        getattr(route, "template_row_index", None),
+                        getattr(route, "mount_ride", None),
+                        getattr(route, "spawn_position", None),
+                        prewarm=False,
+                    )
+                return self.dispatcher.default_worker_port
+            _LOGGER.info(
+                "map %s stays on default gameplay service UDP/%d",
+                map_id, self.dispatcher.default_worker_port,
+            )
+            return self.dispatcher.default_worker_port
         record = self._get_ready_worker(map_id)
         if record is None:
-            # A worker may still be starting. Start it ahead of the next map
-            # handoff and let this client use the already-armed fallback.
-            self.prewarm_map_worker(map_id)
+            # This player will use the in-process CharacterServer. Keep every
+            # later player for this map there too, even if prewarming finishes
+            # before their handoff arrives.
+            with self._lock:
+                self._pinned_default_maps.add(map_key)
+            self.dispatcher.set_next_client_route(
+                client_addr, self.dispatcher.default_worker_port,
+            )
+            # A worker may still be starting from the earlier map-load
+            # prewarm. Do not start one here: this map has already committed
+            # to the default CharacterServer for this run.
             return None
         try:
             self._send_control(record, {
@@ -162,6 +222,11 @@ class InstanceManager:
                 map_id, exc,
             )
             self._remove_failed_worker(record)
+            with self._lock:
+                self._pinned_default_maps.add(map_key)
+            self.dispatcher.set_next_client_route(
+                client_addr, self.dispatcher.default_worker_port,
+            )
             return None
 
         # Legacy direct routes normally live only on the login service. Once
@@ -255,7 +320,14 @@ class InstanceManager:
     def prewarm_map_worker(self, map_id: str) -> int | None:
         """Start a map worker in the background while the client loads its map."""
 
-        map_key = map_id.casefold()
+        map_key = str(map_id).strip().casefold()
+        if self._fallback_has_map_session(map_id):
+            with self._lock:
+                self._pinned_default_maps.add(map_key)
+        with self._lock:
+            pinned_to_default = map_key in self._pinned_default_maps
+        if map_key in self.excluded_maps or pinned_to_default:
+            return None
         with self._lock:
             current_port = self._map_to_port.get(map_key)
             if current_port is not None:
@@ -296,9 +368,57 @@ class InstanceManager:
             offset = self._next_port_offset
             self._next_port_offset = (self._next_port_offset + 1) % self.max_workers
             port = self.base_worker_port + offset
-            if port not in self._workers:
+            control_port = self.base_control_port + offset
+            if (
+                port not in self._workers
+                and self._ports_available(port, control_port)
+            ):
                 return offset
         return None
+
+    @staticmethod
+    def _ports_available(worker_port: int, control_port: int) -> bool:
+        """Avoid stale/orphan workers that still own a configured port."""
+        sockets = []
+        try:
+            for sock_type, port in (
+                (socket.SOCK_DGRAM, worker_port),
+                (socket.SOCK_STREAM, control_port),
+            ):
+                probe = socket.socket(socket.AF_INET, sock_type)
+                sockets.append(probe)
+                probe.bind(("127.0.0.1", int(port)))
+            return True
+        except OSError:
+            _LOGGER.warning(
+                "map worker port pair UDP/%d and TCP/%d is already in use; "
+                "skipping it",
+                worker_port, control_port,
+            )
+            return False
+        finally:
+            for probe in sockets:
+                probe.close()
+
+    def _fallback_has_map_session(self, map_id: str) -> bool:
+        fallback = self._fallback_service
+        if fallback is None:
+            return False
+        snapshot = getattr(fallback, "session_snapshot", None)
+        sessions = snapshot() if callable(snapshot) else tuple(
+            getattr(fallback, "sessions", {}).values()
+        )
+        wanted = str(map_id).casefold()
+        for session in sessions:
+            if (
+                getattr(session, "connected", False)
+                and getattr(session, "gameplay_mode", False)
+                and not getattr(session, "gameplay_presence_departed", False)
+                and str(getattr(session, "gameplay_map", "") or "").casefold()
+                == wanted
+            ):
+                return True
+        return False
 
     def _spawn_worker_locked(
         self, map_id: str, offset: int
@@ -440,6 +560,71 @@ class InstanceManager:
                     except OSError:
                         pass
         raise RuntimeError(f"worker control request failed: {last_error}")
+
+    def live_character_snapshot(self) -> dict[int, str | None]:
+        """Return live characters hosted by child map workers.
+
+        A failed query to a worker that currently owns client tunnels is an
+        error: callers must not mistake those characters for offline saves.
+        """
+        with self._lock:
+            records = tuple(
+                record for record in self._workers.values()
+                if record.ready and record.process.poll() is None
+            )
+        result: dict[int, str | None] = {}
+        for record in records:
+            try:
+                response = self._send_control(
+                    record, {"op": "admin_snapshot"}, timeout_seconds=2.0,
+                )
+            except RuntimeError as exc:
+                if record.player_count > 0:
+                    raise ValueError(
+                        "could not inspect an active map worker; retry shortly"
+                    ) from exc
+                continue
+            for entry in response.get("characters", ()):
+                try:
+                    character_id = int(entry["character_id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                result[character_id] = entry.get("map_id")
+        return result
+
+    def admin_quest_action(self, character_id: int, action: str, payload: dict):
+        """Run one allow-listed live quest action on its owning map worker."""
+        if action not in {"complete_active", "complete_ammon_pw", "replay_quest"}:
+            raise ValueError("unknown live quest action")
+        with self._lock:
+            records = tuple(
+                record for record in self._workers.values()
+                if record.ready and record.process.poll() is None
+            )
+        for record in records:
+            try:
+                response = self._send_control(record, {
+                    "op": "admin_quest_action",
+                    "character_id": int(character_id),
+                    "action": action,
+                    "payload": payload,
+                }, timeout_seconds=30.0)
+            except RuntimeError as exc:
+                if record.player_count > 0:
+                    raise ValueError(
+                        "could not reach the character's map worker; retry shortly"
+                    ) from exc
+                continue
+            if not response.get("found"):
+                continue
+            if response.get("action_error"):
+                raise ValueError(str(response["action_error"]))
+            if not response.get("ready"):
+                raise ValueError(
+                    "character is changing maps or initializing; try again shortly"
+                )
+            return response.get("result")
+        return None
 
     def _serve_worker_callbacks(self) -> None:
         listener = self._callback_listener

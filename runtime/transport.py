@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterator, MutableMapping
 import heapq
+import threading
 from typing import TypeVar
 import traceback
 
@@ -937,6 +938,9 @@ class Session:
         # Inventory item actions (including socket insertion) and a map
         # handoff must not snapshot different sides of the same mutation.
         self.gameplay_inventory_action_lock = threading.RLock()
+        # NewItem registration and world-item pickup/removal share the
+        # client's ItemManager table and must be published in one order.
+        self.gameplay_world_loot_pickup_lock = threading.RLock()
         # A command's publication and a disconnect snapshot must not overlap.
         # Reentrant because a command may retire its own session.
         self.gameplay_mutation_lock = threading.RLock()
@@ -955,6 +959,8 @@ class Session:
         self.gameplay_presence_ready = False
         self.gameplay_initialization_timer = None
         self.gameplay_client_command_counts = {}
+        self.gameplay_pending_item_upgrade_conversion = None
+        self.gameplay_pending_item_upgrade_glyph_quote = None
         self.gameplay_last_move = None
         # Movement validation budget and one-shot movement-skill path.
         self.gameplay_move_budget = 0.0
@@ -986,6 +992,9 @@ class Session:
         # set the monster up, and the half-built actor trips an effect-module
         # assertion a frame later.
         self.gameplay_new_monster_sent_actor_ids = set()
+        # Serialize NewMonster reservation/write with DiscardMonster retirement
+        # so a concurrent vicinity cull cannot overtake an in-flight spawn.
+        self.gameplay_monster_publication_lock = threading.RLock()
         # Last transform actually submitted to this client's socket for each
         # registered monster. Shared combat positions advance even when an
         # unreliable movement frame is skipped behind another outbound write;
@@ -1002,6 +1011,10 @@ class Session:
         # Native NewLocationEffect/DiscardLocationEffect registrations are
         # client-local just like monster and item registrations.
         self.gameplay_location_effect_ids = set()
+        # LocationEffectInfo replaces the full client collection. Serialize
+        # concurrent snapshots per receiver so an older cast cannot discard
+        # a newer overlapping ground effect.
+        self.gameplay_location_visual_send_lock = threading.Lock()
         # Status instances installed solely to select talent/item-specific
         # remote spell VFX. Keyed by (source actor id, instance id) so a
         # repeated cast never re-creates an already-live client effect.

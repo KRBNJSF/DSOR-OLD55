@@ -409,15 +409,9 @@ class DefenseHostAndFallbackTests(unittest.TestCase):
             run = next(iter(session.gameplay_map_event_runtime.holdgrounds.values()))
             self.assertEqual(run.plan.map_id, "pw208_lost_woods_dun_04")
             while not run.stopped:
-                clock[0] = max(clock[0], run.wave_deadline)
-                with session.gameplay_mutation_lock, run.lock:
-                    quest_holdgrounds._advance(self.server, run)
-                if run.wave_index + 1 == len(run.plan.waves):
-                    with combat.lock:
-                        for actor_id in run.owned_actor_ids:
-                            combat.monster_health[actor_id] = 0
-                    with session.gameplay_mutation_lock, run.lock:
-                        quest_holdgrounds._advance(self.server, run)
+                _advance_defense_to_next_wave(
+                    self.server, session, combat, clock, run,
+                )
         self.assertEqual(run.outcome, "holdgroundsucceeded")
         self.assertEqual(len(run.owned_actor_ids), 81)
         self.assertTrue(progress().task_finished(defend.index))
@@ -507,6 +501,21 @@ def _arena(monkeypatch, map_id, port):
     return SimpleNamespace(server=server, s=s, combat=combat, runtime=runtime, clock=clock)
 
 
+def _advance_defense_to_next_wave(server, session, combat, clock, run):
+    wave_actor_ids = tuple(run.wave_actor_ids)
+    if wave_actor_ids:
+        with combat.lock:
+            for actor_id in wave_actor_ids:
+                combat.monster_health[actor_id] = 0
+        quest_holdgrounds.advance_holdgrounds(
+            server, session, killed_actor_ids=wave_actor_ids,
+        )
+        clock[0] = max(clock[0], run.wave_clear_deadline)
+    else:
+        clock[0] = max(clock[0], run.wave_deadline)
+    quest_holdgrounds.advance_holdgrounds(server, session)
+
+
 def test_recovered_defenses_run_and_blank_entries_spawn_nothing(monkeypatch):
     arena = _arena(monkeypatch, "h0007_treasure_cave_dun", 52620)
     quest, _value, binding = _task("h0000-history-of-hiraja-07-n", 0)
@@ -517,8 +526,9 @@ def test_recovered_defenses_run_and_blank_entries_spawn_nothing(monkeypatch):
         run = next(iter(arena.runtime.holdgrounds.values()))
         counts = [len(run.owned_actor_ids)]
         while run.wave_index + 1 < len(run.plan.waves):
-            arena.clock[0] = run.wave_deadline
-            quest_holdgrounds.advance_holdgrounds(arena.server, arena.s)
+            _advance_defense_to_next_wave(
+                arena.server, arena.s, arena.combat, arena.clock, run,
+            )
             counts.append(len(run.owned_actor_ids))
         assert counts == [6, 10, 15, 21, 26]  # wave 5: five monsters, one blank entry
         assert len(arena.combat.monsters) == 26
@@ -569,8 +579,9 @@ def test_guardian_entries_are_drawn_independently_at_each_wave_start(monkeypatch
         assert quest_holdgrounds.start_holdground(arena.server, arena.s, quest.quest_id, binding)
         arena.run = run = next(iter(arena.runtime.holdgrounds.values()))
         while run.wave_index + 1 < len(run.plan.waves):
-            arena.clock[0] = run.wave_deadline
-            quest_holdgrounds.advance_holdgrounds(arena.server, arena.s)
+            _advance_defense_to_next_wave(
+                arena.server, arena.s, arena.combat, arena.clock, run,
+            )
         # One draw per Guardian entry, when waves 2, 4, 6, 8 and 9 start.
         assert [(index, pool) for index, pool in draws] == [
             (wave - 1, OASIS_POOL) for wave in (2, 4, 6, 8, 9)]

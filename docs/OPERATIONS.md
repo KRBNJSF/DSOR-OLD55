@@ -84,6 +84,7 @@ and drains the player-database writer.
 | `DSO_HOST` | `127.0.0.1` | bind address; `0.0.0.0` accepts remote players |
 | `DSO_PUBLIC_HOST` | unset | address clients are redirected to between services and told to dial by the launcher; required with a `0.0.0.0` bind behind NAT, otherwise the bind address (or the host's primary address for a wildcard bind) is advertised |
 | `DSO_REQUIRE_LOGIN` | on for a non-loopback bind, off for loopback | login enforcement: clients must log in through the account service first, and a hello that presents no live session GUID is dropped. The address gate alone would admit everyone behind a shared NAT or VPN exit |
+| `DSO_MAP_WORKER_EXCLUDED_MAPS` | `pw000_hub` | comma-separated map IDs kept on the main gameplay service instead of child map workers; the shared hub stays in-process for social presence and workbench actions |
 | `DSO_STATIC_DB` | `dso_server\data\db\static.db4` | static game database |
 | `DSO_RESIDENT_CONTENT` | `1` | load the static database, every map database, the map geometry and navigation files, `quests.xml`, `events.json` and the chest catalog into memory at start (about 0.9 GB, 2 s warm); gameplay then never reads them from disk, and edits to them take effect at the next start. `0` reads them from disk |
 | `DSO_PUBLISH_STATIC_DB` | `1` | the account service publishes that database to dsor clients (`GET /api/content`, see below); `0` stops it |

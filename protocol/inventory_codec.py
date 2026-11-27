@@ -202,6 +202,8 @@ class ItemInfo:
     # Original item level before this server's R225 upgrade service raised it.
     # Retail-derived items have no verified baseline and cannot be refunded.
     upgrade_base_level: int = 0
+    # Glyphs charged by server-tracked upgrades; shown as the item's melt value.
+    upgrade_glyphs_spent: int = 0
 
 
 def item_info_wire_levels(item: ItemInfo) -> tuple[int, int]:
@@ -1004,14 +1006,19 @@ def consume_equipped_stack(
     return result, delta, depleted
 
 
-def active_equipment_slots(inventory) -> dict[int, tuple[int, ...]]:
+def active_equipment_slots(
+    inventory, *, item_categories: dict[int, str] | None = None
+) -> dict[int, tuple[int, ...]]:
     """Return the equipment allocations whose items act on the player.
 
     Everything equipped acts, except an essence parked in the secondary
     ammunition slot or stranded in the retired slot 34 by an older server.
     The client keeps the secondary essence equipped for the switch key, but
     only the active slot's essence contributes its damage factor and
-    ammunition type.  Accepts any object with an ``equipment_slots`` mapping,
+    ammunition type. When categories are supplied, filter only ammunition
+    from the secondary slot: R225 reuses some of those numeric ids for other
+    item categories, including trinkets. Accepts any object with an
+    ``equipment_slots`` mapping,
     including the light stand-ins and offline tooling pass to the stat
     calculator.
     """
@@ -1022,11 +1029,16 @@ def active_equipment_slots(inventory) -> dict[int, tuple[int, ...]]:
     ).items():
         slots = tuple(int(slot) for slot in raw_slots)
         secondary_slot = ammunition_equipment_slots()[1]
-        if secondary_slot in slots or (
+        parked_secondary = secondary_slot in slots or (
             not is_release225()
             and LEGACY_SECONDARY_AMMUNITION_SLOT in slots
-        ):
-            continue
+        )
+        if parked_secondary:
+            category = str(
+                (item_categories or {}).get(int(raw_item_id), "")
+            ).casefold()
+            if item_categories is None or category in {"ammunition", "ammo"}:
+                continue
         result[int(raw_item_id)] = slots
     return result
 

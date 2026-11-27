@@ -107,6 +107,8 @@ KINGSCITY_MAP_ID = "a0200_kingscity"
 PARALLEL_WORLDS_HUB_MAP_ID = "pw000_hub"
 TUTORIAL_DUNGEON_MAP_ID = "a0001_start_tutorial_dun"
 TUTORIAL_CULTIST_EVENT_FLAG = "a0001_start_dun_undead_mage_01"
+CRAFTING_DUNGEON_MAP_ID = "b1205_crafting_dun"
+CRAFTING_DUNGEON_LEADER_PRESENT_FLAG = "server_b1205_crafting_leader_present"
 BASELINE_MAP_EVENT_FLAGS = {
     # These are permanent account/world unlocks on the local development
     # realm, not rotating game events.  Keeping them explicit makes Gnob,
@@ -196,6 +198,7 @@ class LocalNPCDefinition:
     position: tuple[float, float, float]
     rotation: float
     event_set_row: int = -1
+    parent_node_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -702,7 +705,7 @@ def load_local_npc_definitions(
         query = """
             SELECT rowid, Guid, _ID, Id, ShopId, Profession, Graphics,
                    ActorShapeId, CharacterSet, EventId, Transform,
-                   EventSetRow
+                   EventSetRow, ParentNodeIndex
             FROM _Instance_NPC
             ORDER BY rowid
         """
@@ -800,7 +803,7 @@ def load_local_npc_definitions(
                     actor_id=npc_actor_id_for_row(int(row[0])),
                     row_id=int(row[0]),
                     instance_guid=client_guid_overrides.get(
-                        int(row[0]), bytes(row[1])
+                        int(row[0]), bytes(row[1] or b"")
                     ),
                     instance_id=str(row[2] or ""),
                     template_id=str(row[3] or ""),
@@ -813,6 +816,7 @@ def load_local_npc_definitions(
                     position=position,
                     rotation=rotation,
                     event_set_row=event_set_row,
+                    parent_node_index=int(row[12] or 0),
                 )
             )
         if os.getenv("DSO_NPC_TRACE") == "1":
@@ -1571,28 +1575,52 @@ def filter_parallel_world_exits_for_access(
             else int(selected_map_difficulty)
         )
         placeholders = ",".join("?" for _ in target_groups)
-        destination_difficulties = {
-            str(access_id): int(difficulty or 0)
-            for access_id, difficulty in database.execute(
-                "SELECT Id, Difficulty FROM _Template_MapAccessGroup "
+        destination_accesses = {
+            str(access_id): (str(access_group), int(difficulty or 0))
+            for access_id, access_group, difficulty in database.execute(
+                "SELECT Id, AccessGroup, Difficulty FROM _Template_MapAccessGroup "
                 f"WHERE AccessGroup IN ({placeholders})", target_groups,
             )
         }
-    # The authored difficulty-zero exit uses a `_00` URL, while the access
-    # group catalog names that destination without the suffix.
+    # The authored difficulty-zero exit may use either the base map URL or a
+    # `_00` URL, while the access catalog can expose only one of those forms.
     for target in target_groups:
-        if target in destination_difficulties:
-            destination_difficulties.setdefault(
-                f"{target}_00", destination_difficulties[target],
+        if target in destination_accesses:
+            destination_accesses.setdefault(
+                f"{target}_00", destination_accesses[target],
             )
+    # Some maps have one physical scene portal whose ExitURL names only the
+    # base (normal) access, while the portal menu lets the player select a
+    # higher difficulty. Do not hide that sole authored portal just because
+    # its URL's difficulty differs from the current map. When the map does
+    # author multiple destination variations, keep the exact tier if present
+    # and otherwise the closest authored tier.
+    authored_difficulties: dict[str, set[int]] = {}
+    for exit in exits:
+        access = destination_accesses.get(exit.destination_map_id)
+        if access is not None and access[0] in target_groups:
+            authored_difficulties.setdefault(access[0], set()).add(access[1])
+    selected_by_target = {
+        target: min(
+            difficulties,
+            key=lambda difficulty: (
+                abs(difficulty - selected_difficulty), difficulty,
+            ),
+        )
+        for target, difficulties in authored_difficulties.items()
+    }
     # EntityEventController selects a variation by cached Name/GUID, even
     # when ExitInfo.field_10 is zero. Never cache the other tier GUIDs: the
     # client merges subsequent ExitInfo batches instead of replacing them.
-    return tuple(
-        exit for exit in exits
-        if exit.destination_map_id not in destination_difficulties
-        or destination_difficulties[exit.destination_map_id] == selected_difficulty
-    )
+    selected_exits = []
+    for exit in exits:
+        access = destination_accesses.get(exit.destination_map_id)
+        if access is None or access[0] not in selected_by_target:
+            selected_exits.append(exit)
+            continue
+        if access[1] == selected_by_target[access[0]]:
+            selected_exits.append(exit)
+    return tuple(selected_exits)
 
 
 def _exit_info_entries_for_access(
@@ -1740,6 +1768,68 @@ def native_scene_exit_variation_entries(
     )
 
 
+def native_scene_npc_variation_entries(
+    npcs: tuple[LocalNPCDefinition, ...] | list[LocalNPCDefinition],
+    *,
+    map_db_path: str | Path | None = None,
+    selected_map_difficulty: int | None = None,
+) -> tuple[VariationInfoEntry, ...]:
+    """Build client entities for NPCs attached to map-variation nodes.
+
+    ``ClientMapManager::LoadMap`` and ``EntityEventController::UpdateEntities``
+    skip any ``_Instance_NPC`` row whose ``ParentNodeIndex`` is listed in the
+    map's ``.mvr``, leaving ``NewNPC``'s ``LookupNpcEntity`` without an
+    ``Entity`` unless ``VariationInfo`` creates it first.
+    """
+
+    candidates = [
+        definition
+        for definition in npcs
+        if int(getattr(definition, "parent_node_index", 0) or 0) != 0
+        and len(definition.instance_guid) == 16
+    ]
+    if not candidates:
+        return ()
+    difficulty_variations: dict[int, tuple[int, int]] = {}
+    chosen_tiers: dict[int, int | None] = {}
+    if map_db_path is not None:
+        from dso_server.gameplay.map_event_state import (
+            map_difficulty_variations,
+            selected_variation_tier,
+        )
+
+        difficulty_variations = dict(map_difficulty_variations(Path(map_db_path)))
+        if difficulty_variations:
+            tiers: dict[int, set[int]] = {}
+            for definition in candidates:
+                variation = difficulty_variations.get(definition.parent_node_index)
+                if variation is not None:
+                    tiers.setdefault(variation[0], set()).add(variation[1])
+            effective_difficulty = (
+                0 if selected_map_difficulty is None else int(selected_map_difficulty)
+            )
+            chosen_tiers = {
+                family: selected_variation_tier(values, effective_difficulty)
+                for family, values in tiers.items()
+            }
+    entries: list[VariationInfoEntry] = []
+    seen_guids: set[bytes] = set()
+    for definition in candidates:
+        variation = difficulty_variations.get(definition.parent_node_index)
+        if variation is not None and chosen_tiers.get(variation[0]) != variation[1]:
+            continue
+        if definition.instance_guid in seen_guids:
+            continue
+        seen_guids.add(definition.instance_guid)
+        entries.append(
+            VariationInfoEntry(
+                definition.instance_guid,
+                definition.event_set_row,
+            )
+        )
+    return tuple(entries)
+
+
 def load_local_map_initialization(
     static_database_path: str | Path,
     map_id: str,
@@ -1840,16 +1930,22 @@ def load_local_map_initialization(
         native_exit_entries = native_scene_exit_variation_entries(
             map_id, exit_definitions,
         )
-        if native_exit_entries:
-            # ExitInfo only updates existing entities. The client handler for
-            # VariationInfo (release261_192 0x1401d4ce0) factory-creates missing
-            # entities by their map GUID. EventSetRow -1 is unconditional in
-            # ClientEventSystem::IsGameObjectActive (0x1401fba74). Event-bound
-            # exits retain their row and are sent after EventUpdate by the
+        native_npc_entries = native_scene_npc_variation_entries(
+            definitions,
+            map_db_path=_active_client_map_database_path(map_id) or path,
+            selected_map_difficulty=selected_map_difficulty,
+        )
+        native_variation_entries = native_exit_entries + native_npc_entries
+        if native_variation_entries:
+            # ExitInfo only updates existing entities and NewNPC only attaches
+            # actors to existing entities. The client handler for VariationInfo
+            # factory-creates missing variation entities by their map GUID.
+            # EventSetRow -1 is unconditional in ClientEventSystem; event-bound
+            # entries retain their row and are sent after EventUpdate by the
             # initialization command builder.
             commands.append(ServerCommand(
                 VARIATION_INFO_COMMAND,
-                VariationInfo(native_exit_entries),
+                VariationInfo(native_variation_entries),
                 0,
             ))
         return tuple(commands), ExitInfo(exits)

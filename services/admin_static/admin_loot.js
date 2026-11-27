@@ -1,4 +1,4 @@
-import { $, esc, api, section, table, debounce, confirmAction, notice, formError, mapWorkspace } from "./admin_ui.js";
+import { $, esc, api, section, table, debounce, confirmAction, notice, formError, requireSearchQuery, mapWorkspace } from "./admin_ui.js";
 
 const categories = [
   ["map_reward", "Listed map items"],
@@ -191,12 +191,9 @@ export async function lootRatesPage() {
     });
 
     $("#rank-item-search").addEventListener("click", async () => {
-      const query = $("#rank-item-query").value.trim();
       const results = $("#rank-item-results");
-      if (!query) {
-        results.innerHTML = '<p class="muted">Enter an item name or template ID first.</p>';
-        return;
-      }
+      const query = requireSearchQuery($("#rank-item-query"), results);
+      if (!query) return;
       const button = $("#rank-item-search");
       button.disabled = true;
       try {

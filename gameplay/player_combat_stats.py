@@ -2702,6 +2702,11 @@ def _calculate_player_combat_stats(
     items_by_id = {
         int(item.item_id): item for item in getattr(inventory, "items", ())
     }
+    item_categories = {
+        item_id: definition.category
+        for item_id, item in items_by_id.items()
+        if (definition := database.items.get(str(item.template_id))) is not None
+    }
     equipped = []
     allocations = {}
     # Slots 25..27 are the summoned Shadow Soul's amulet, cloak, and belt.
@@ -2715,7 +2720,9 @@ def _calculate_player_combat_stats(
     # The secondary essence stays equipped but does not act: only the active
     # slot's essence supplies its damage factor and ammunition type here, and
     # therefore to every cast that reads ``skill_modifier_sources``.
-    for item_id, allocation in active_equipment_slots(inventory).items():
+    for item_id, allocation in active_equipment_slots(
+        inventory, item_categories=item_categories
+    ).items():
         if mercenary_equipment_slots.intersection(allocation):
             continue
         item = items_by_id.get(item_id)

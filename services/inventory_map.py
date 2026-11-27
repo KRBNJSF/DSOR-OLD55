@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
@@ -108,24 +110,36 @@ class InventoryMapService:
 
     def _handle_inventory_sort(
             self, s: Session, action, inventory) -> None:
-        """Sort the active inventory page reported by operation 0x19.
+        """Sort the active inventory page reported by the client.
 
-        The client sends the active page's first storage slot in ``field_0c``
-        and its slot count in ``field_10`` (28 for a normal inventory page).
-        Item ID is zero and the argument count is zero because this is a
-        container operation, not an item operation.
+        R225 uses operation 0x1a and sends the page's first storage slot and
+        slot count (28 for a normal inventory page) in the two trailing scalar
+        words. Earlier builds use operation 0x19 and place those values in
+        ``field_0c`` and ``field_10``. Item ID is zero because this is a
+        container operation.
         """
 
         try:
             if inventory is None:
                 raise ValueError("player inventory is not initialized")
-            if int(action.item_id) != 0 or action.argument_count != 0:
+            if int(action.item_id) != 0:
                 raise ValueError(
-                    "sort request must target the inventory with no item "
-                    "arguments"
+                    "sort request must target the inventory with no item"
                 )
-            page_start = int(action.field_0c)
-            page_size = int(action.field_10)
+            if is_release225():
+                if action.argument_count != 0:
+                    raise ValueError(
+                        "R225 sort request must not contain item arguments"
+                    )
+                page_start = int(action.trailing_1)
+                page_size = int(action.trailing_2)
+            else:
+                if action.argument_count != 0:
+                    raise ValueError(
+                        "legacy sort request must not contain arguments"
+                    )
+                page_start = int(action.field_0c)
+                page_size = int(action.field_10)
             if page_size <= 0 or page_size > 224:
                 raise ValueError(
                     f"invalid inventory sort page size {page_size}"
@@ -457,6 +471,7 @@ class InventoryMapService:
         from dso_server.services.rune_progression import unlocked_rune_slots
 
         action = decode_inventory_item_action(payload)
+        pending_glyph_quote = None
         with s.flow_lock:
             s.gameplay_client_command_state[0x0055] = action
             inventory = s.gameplay_inventory
@@ -470,14 +485,33 @@ class InventoryMapService:
             next_status_effect_instance_id = (
                 s.gameplay_next_status_effect_instance_id
             )
+            queued_quote = s.gameplay_pending_item_upgrade_glyph_quote
+            # The conversion request has no item id or target level. Carry its
+            # exact displayed total into the next multi-level item action only.
+            s.gameplay_pending_item_upgrade_glyph_quote = None
+            if (
+                action.operation == 0x14
+                and action.argument_count == 1
+                and int(action.arguments[0]) > 1
+                and queued_quote is not None
+                and time.monotonic() - float(queued_quote[1]) <= 30.0
+            ):
+                pending_glyph_quote = int(queued_quote[0])
         CharacterService._accept_gameplay_state_command(s, 0x0055)
         actor_id = self._inventory_actor_id(s)
 
-        if action.operation == 0x19:
+        sort_operation = 0x1A if is_release225() else 0x19
+        if action.operation == sort_operation:
             self._handle_inventory_sort(s, action, inventory)
             return
 
         if is_release225() and action.operation == 0x14:
+            shop_id = str(
+                getattr(s, "gameplay_interaction_npc_shop_id", "") or ""
+            ).casefold()
+            price_kind = "Enchanter" if "enchant" in shop_id else "Smith"
+            with s.flow_lock:
+                s.gameplay_pending_item_upgrade_conversion = None
             try:
                 if inventory is None or currency is None:
                     raise ValueError("player inventory is not initialized")
@@ -485,13 +519,6 @@ class InventoryMapService:
                     raise ValueError(
                         "R225 item upgrade requires exactly one count argument"
                     )
-                shop_id = str(
-                    getattr(s, "gameplay_interaction_npc_shop_id", "")
-                    or ""
-                ).casefold()
-                price_kind = (
-                    "Enchanter" if "enchant" in shop_id else "Smith"
-                )
                 from dso_server.protocol.item_upgrade_protocol import (
                     upgrade_item_level,
                 )
@@ -503,6 +530,7 @@ class InventoryMapService:
                     static_database_path=self.static_database_path,
                     next_item_id=next_item_id,
                     price_kind=price_kind,
+                    glyph_cost_override=pending_glyph_quote,
                 )
                 packet, packet_bits = encode_server_command_batch(
                     (
@@ -530,15 +558,78 @@ class InventoryMapService:
                     include_terminator=True,
                 )
             except (OSError, ValueError) as exc:
+                selected_item = next(
+                    (
+                        item for item in (inventory.items if inventory else ())
+                        if int(item.item_id) == int(action.item_id)
+                    ),
+                    None,
+                )
+                if "buying the missing" in str(exc):
+                    if selected_item is not None and action.argument_count == 1:
+                        base_level = int(
+                            getattr(selected_item, "upgrade_base_level", 0)
+                        ) or int(selected_item.item_level)
+                        target_level = base_level + int(action.arguments[0])
+                        with s.flow_lock:
+                            s.gameplay_pending_item_upgrade_conversion = (
+                                target_level,
+                                price_kind,
+                            )
                 print(
                     f"[{GAMEPLAY_SERVICE_NAME}] rejected R225 item upgrade "
-                    f"for item {action.item_id}: {exc}"
+                    f"for item {action.item_id} at {shop_id or 'no NPC'} "
+                    f"({price_kind}): {exc}"
                 )
+                if inventory is not None and currency is not None:
+                    try:
+                        authoritative_inventory = copy.deepcopy(inventory)
+                        authoritative_inventory.actor_id = actor_id
+                        reconcile_commands = [
+                            ServerCommand(
+                                INVENTORY_INFO_COMMAND,
+                                authoritative_inventory,
+                                actor_id,
+                            ),
+                            ServerCommand(
+                                CURRENCY_CHANGED_COMMAND,
+                                currency,
+                                actor_id,
+                            ),
+                        ]
+                        if selected_item is not None:
+                            # The workbench can retain its selected-item cache
+                            # after rejecting a stale upgrade target. Refresh
+                            # that exact item after the inventory snapshot so
+                            # its displayed level returns to the server value.
+                            reconcile_commands.append(ServerCommand(
+                                ITEM_INFO_COMMAND,
+                                copy.deepcopy(selected_item),
+                                actor_id,
+                            ))
+                        reconcile_packet, reconcile_bits = (
+                            encode_server_command_batch(
+                                tuple(reconcile_commands),
+                                include_terminator=True,
+                            )
+                        )
+                        CharacterService._send_world_loot_state_batch(
+                            s,
+                            reconcile_packet,
+                            reconcile_bits,
+                            label="item-upgrade-rejected-reconcile",
+                        )
+                    except (OSError, ValueError) as sync_exc:
+                        print(
+                            f"[{GAMEPLAY_SERVICE_NAME}] failed to refresh "
+                            f"rejected item-upgrade state: {sync_exc}"
+                        )
                 return
             with s.flow_lock:
                 s.gameplay_inventory = mutation.inventory
                 s.gameplay_currency_state = mutation.currency
                 s.gameplay_next_item_id = mutation.next_item_id
+                s.gameplay_pending_item_upgrade_conversion = None
             CharacterService._send_world_loot_state_batch(
                 s,
                 packet,
@@ -556,6 +647,10 @@ class InventoryMapService:
                 f"of Power; bought {mutation.glyphs_purchased} missing "
                 f"Glyphs for {mutation.andermant_cost} Andermant at "
                 f"{mutation.price_kind}"
+                + (
+                    f" using bulk Buy Now quote {pending_glyph_quote}"
+                    if pending_glyph_quote is not None else ""
+                )
             )
             return
 
@@ -1554,7 +1649,7 @@ class InventoryMapService:
 
         if action.operation != 0x13:
             detail = ""
-            if action.operation == 0x19:
+            if action.operation in (0x19, 0x1A):
                 try:
                     detail = (
                         f" (action=0x{action.action:08x}, "

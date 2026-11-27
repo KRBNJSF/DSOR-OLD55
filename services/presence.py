@@ -4,8 +4,14 @@ from __future__ import annotations
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.player_summon_lifecycle import player_summon_preparation_batch
-from dso_server.services.presence_movement import relayed_player_move
+from dso_server.services.presence_movement import (
+    relayed_player_move,
+    remote_player_position,
+    remote_player_relay_allowed,
+)
 from dso_server.services.pvp_team_identity import battleground_team_for_map
+
+GROUP_XP_PROXIMITY_RADIUS = 20.0
 
 class PresenceService:
     """Remote-player presence, equipment, status, and world synchronization."""
@@ -95,15 +101,31 @@ class PresenceService:
             session.gameplay_remote_actor_id = actor_id
             last_move = session.gameplay_last_move
             inventory = copy.deepcopy(session.gameplay_inventory)
-            position = session.gameplay_spawn_position or (0.0, 0.0, 0.0)
+            wire_position = remote_player_position(session)
+            coordinate_frame = getattr(
+                session, "gameplay_coordinate_frame", None,
+            )
+            if coordinate_frame is None:
+                combat = getattr(session, "gameplay_combat_state", None)
+                encounter = getattr(combat, "encounter", None)
+                coordinate_frame = getattr(
+                    encounter, "coordinate_frame", None,
+                )
+            spawn_position = getattr(
+                session, "gameplay_spawn_position", None,
+            )
             heading = 0.0
             if last_move is not None:
                 heading = float(last_move.yaw)
-                # NewRemotePlayer consumes the same map-relative coordinate
-                # space carried by MoveCommand. Converting it back to absolute
-                # database/world coordinates spawns the remote tens of units
-                # away, followed by a visible teleport on its first move.
-                position = last_move.relative_position
+        if wire_position is not None and coordinate_frame is not None:
+            # MoveCommand coordinates are relative to the map bounds center;
+            # NewRemotePlayer creates a world actor and needs absolute map
+            # coordinates, like NewNPC and the local player transform.
+            position = coordinate_frame.wire_to_world(wire_position)
+        elif spawn_position is not None:
+            position = tuple(float(value) for value in spawn_position)
+        else:
+            position = wire_position or (0.0, 0.0, 0.0)
         guild = self.social_store.guild_for(character.character_id)
         try:
             animation_set = (
@@ -215,6 +237,7 @@ class PresenceService:
                 peer not in stale_sessions
                 and CharacterService._gameplay_instance_key(peer)
                 == CharacterService._gameplay_instance_key(session)
+                and remote_player_relay_allowed(self, session, peer)
             )
         )
         # A map-transfer destination may finish initialization before the old
@@ -431,15 +454,88 @@ class PresenceService:
                 session, "gameplay_monster_encounter", None,
             )
             if monsters and encounter is not None:
+                character_id = int(character.character_id)
+                social_store = getattr(self, "social_store", None)
+                group = (
+                    social_store.group_for(character_id)
+                    if social_store is not None else None
+                )
                 peers = CharacterService._active_gameplay_sessions(
                     self,
                     map_id=session.gameplay_map,
                     excluding=session,
                     instance_of=session,
                 )
-                for peer in CharacterService._group_peers_in_instance(
+                group_peers = CharacterService._group_peers_in_instance(
                     self, session, peers,
-                ):
+                )
+                if group is not None:
+                    # Group XP is its own progression. Each active group
+                    # member needs at least one other member within 20m; each
+                    # additional nearby member raises that recipient's Group
+                    # XP multiplier by 0.5x.
+                    group_members = []
+                    for member in (session, *peers):
+                        member_character = getattr(
+                            member, "gameplay_character", None,
+                        )
+                        if member_character is None:
+                            continue
+                        member_group = social_store.group_for(
+                            int(member_character.character_id)
+                        )
+                        if (
+                            member_group is not None
+                            and int(member_group.group_id)
+                            == int(group.group_id)
+                        ):
+                            group_members.append(member)
+
+                    for member in group_members:
+                        member_move = getattr(
+                            member, "gameplay_last_move", None,
+                        )
+                        member_position = getattr(
+                            member_move, "relative_position", (),
+                        )
+                        if len(member_position) < 3:
+                            continue
+                        nearby_count = 0
+                        for other in group_members:
+                            if other is member:
+                                continue
+                            other_move = getattr(
+                                other, "gameplay_last_move", None,
+                            )
+                            other_position = getattr(
+                                other_move, "relative_position", (),
+                            )
+                            if len(other_position) < 3:
+                                continue
+                            distance = math.hypot(
+                                float(member_position[0])
+                                - float(other_position[0]),
+                                float(member_position[2])
+                                - float(other_position[2]),
+                            )
+                            if distance <= GROUP_XP_PROXIMITY_RADIUS:
+                                nearby_count += 1
+                        if nearby_count <= 0:
+                            continue
+                        group_xp, _member_character, _generation = (
+                            CharacterService._monster_kill_xp_for_session(
+                                member, monsters,
+                                database_path=encounter.static_database_path,
+                            )
+                        )
+                        CharacterService._award_group_progress_xp(
+                            self, member,
+                            int(math.floor(
+                                group_xp * (1.0 + 0.5 * (nearby_count - 1))
+                                + 0.5
+                            )),
+                        )
+                for peer in group_peers:
                     CharacterService._award_monster_kill_xp(
                         peer,
                         monsters,
@@ -1201,6 +1297,8 @@ class PresenceService:
                 return None
             requested_actor_id = int(event[1])
             for peer in peers:
+                if not remote_player_relay_allowed(self, session, peer):
+                    continue
                 remote = self._remote_player_for(peer)
                 if remote.actor_id != requested_actor_id:
                     continue

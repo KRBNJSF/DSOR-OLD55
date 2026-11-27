@@ -293,6 +293,38 @@ class SocialService:
         if callback is not None:
             callback(tuple(int(value) for value in character_ids))
 
+    def _player_map_access(self, character_id: int, session=None) -> str:
+        """Return the map-access row used by the client's social location UI."""
+
+        character_id = int(character_id)
+        if session is not None:
+            access_id = str(
+                getattr(session, "gameplay_map_access_id", "") or ""
+            )
+            return access_id or str(session.gameplay_map or "")
+        store = getattr(self, "account_store", None)
+        reader = getattr(store, "map_access_id_for_character", None)
+        return str(reader(character_id) or "") if reader is not None else ""
+
+    def _move_group_with_leader(self, group_id: int) -> None:
+        """Move a group's finder entry when its leader changes maps."""
+
+        group = self.social_store.group_by_id(group_id)
+        if group is None:
+            return
+        session = SocialService._social_session_for_character(
+            self, group.owner_character_id
+        )
+        if session is None or not session.gameplay_map:
+            return
+        self.social_store.move_group(
+            group.group_id,
+            session.gameplay_map,
+            SocialService._player_map_access(
+                self, group.owner_character_id, session
+            ),
+        )
+
     def _broadcast_social_status(
             self, kind: str, collective_id: int) -> None:
         if kind == "group":
@@ -300,6 +332,7 @@ class SocialService:
             status_getter = self._group_status_for
             status_encoder = encode_group_status
             id_field = "group_id"
+            SocialService._move_group_with_leader(self, int(collective_id))
         elif kind == "guild":
             lookup = self.social_store.guild_for
             status_getter = self._guild_status_for
@@ -541,6 +574,45 @@ class SocialService:
             group.name,
             group.private,
             group.description,
+        )
+
+    def _group_finder_entry(self, group) -> GroupFinderEntry:
+        """Build the leader identity, location, and level shown by the finder."""
+
+        leader_id = int(group.owner_character_id)
+        session = SocialService._social_session_for_character(self, leader_id)
+        character = (
+            session.gameplay_character
+            if session is not None and session.gameplay_character is not None
+            else None
+        )
+        if character is None:
+            store = getattr(self, "account_store", None)
+            character = store.get_profile(leader_id) if store is not None else None
+        if character is None:
+            character = next(
+                (
+                    member for member in group.members
+                    if int(member.character_id) == leader_id
+                ),
+                group.members[0] if group.members else None,
+            )
+        if character is None:
+            leader_name, leader_level = "", 1
+        else:
+            leader_name = str(character.name)
+            leader_level = max(1, int(character.level))
+        location = (
+            SocialService._player_map_access(self, leader_id, session)
+            or str(getattr(group, "map_access_id", "") or group.map_id)
+        )
+        return GroupFinderEntry(
+            group.group_id,
+            leader_name,
+            group.name,
+            location,
+            len(group.members),
+            leader_level,
         )
 
     def _handle_buddy_list(self, s: Session, payload: bytes) -> None:
@@ -840,6 +912,7 @@ class SocialService:
                     "",
                     s.gameplay_map or DEFAULT_GAMEPLAY_MAP,
                     self._social_member(s),
+                    str(getattr(s, "gameplay_map_access_id", "") or ""),
                 )
                 membership_changed = True
                 result = encode_create_group_result(
@@ -1404,22 +1477,25 @@ class SocialService:
 
     def _handle_group_finder(self, s: Session, payload: bytes) -> None:
         decode_group_finder_query(payload)
-        groups = self.social_store.groups_in_map(
+        online_ids = {
+            int(session.gameplay_character.character_id)
+            for session in self._active_gameplay_sessions()
+            if session.gameplay_character is not None
+        }
+        entries = []
+        for group in self.social_store.groups_in_map(
             s.gameplay_map or DEFAULT_GAMEPLAY_MAP
-        )
-        entries = tuple(
-            GroupFinderEntry(
-                group.group_id,
-                0,
-                group.name,
-                group.map_id,
-                len(group.members),
-                0,
+        ):
+            if not any(
+                int(member.character_id) in online_ids
+                for member in group.members
+            ):
+                continue
+            entries.append(
+                SocialService._group_finder_entry(self, group)
             )
-            for group in groups
-        )
         packet = encode_group_finder_result(
-            server_time() & 0xFFFFFFFF, entries
+            server_time() & 0xFFFFFFFF, tuple(entries)
         )
         s.send_reliable_ordered(
             packet,

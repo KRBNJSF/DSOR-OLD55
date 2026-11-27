@@ -40,6 +40,9 @@ class LootPresenceService:
         session and advances the map high-water mark before it is released.
         """
 
+        if bool(getattr(monster, "no_loot", False)):
+            return None
+
         with session.flow_lock:
             map_id = str(session.gameplay_map or "")
             session_next_item_id = int(session.gameplay_next_item_id)

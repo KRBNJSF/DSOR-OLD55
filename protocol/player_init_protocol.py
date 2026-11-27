@@ -3029,9 +3029,10 @@ def build_local_player_init_commands(
     commands.append(ServerCommand(EVENT_UPDATE_COMMAND, event_update, None))
     # The client remembers processed variation GUIDs. Create event-bound
     # entities only after their event is active so initialization cannot
-    # remove them and leave later creation requests permanently ignored.
-    commands.extend(actor_commands)
+    # remove them and leave later creation requests permanently ignored, and
+    # before actor_commands so event-bound variation NPCs exist for NewNPC.
     commands.extend(event_bound_variations)
+    commands.extend(actor_commands)
     commands.extend(deferred_destroyables)
     if has_variation_info:
         # VariationInfo creates missing native entities. Refresh their exit

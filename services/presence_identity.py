@@ -123,6 +123,15 @@ class PresenceIdentityService:
                     runtime = getattr(
                         peer, "gameplay_map_event_runtime", None
                     )
+                    runtime_key = tuple(
+                        getattr(runtime, "instance_key", ()) or ()
+                    )
+                    if runtime_key[:4] != self._gameplay_instance_key(peer):
+                        # A reconnecting session can already have its new run
+                        # identity while still holding the old runtime until
+                        # world attachment. Do not let that stale sealed
+                        # runtime split simultaneous party re-entry IDs.
+                        runtime = None
                     if (
                         getattr(runtime, "run_completed", False)
                         or getattr(runtime, "reentry_sealed", False)

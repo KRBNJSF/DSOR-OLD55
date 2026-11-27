@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import json
 import random
+import sqlite3
 import struct
 import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.gameplay.local_map_state import (
+    load_local_event_set_flags,
     load_local_npc_definitions,
     load_map_coordinate_frame,
 )
@@ -45,6 +48,7 @@ from dso_server.gameplay.quest_content import (
     task_counters,
 )
 from dso_server.paths import DEFAULT_QUESTS_PATH, DEFAULT_STATIC_DB_PATH
+from dso_server.protocol.character_selection import CLASS_NAMES
 from dso_server.protocol.gameplay_protocol import (
     NPC_INFO_COMMAND,
     PROP_INFO_COMMAND,
@@ -312,6 +316,213 @@ class QuestServiceTests(unittest.TestCase):
         mark = len(session.recorder.messages)
         self.server._quest_spawn_revealed_npcs(session)
         self.assertEqual(len(session.recorder.messages), mark)
+
+    def test_duplicate_quest_npc_placements_restore_the_matching_map_phase(self):
+        session = self._session("h0004_temple_dun", 50178, class_id=2)
+        quest_id = "h0000-history-of-hiraja-01-n"
+        # The collect and wall-plate tasks are done, so the emissary must be
+        # at the move-to-Ortolax placement (EventSet 1789), not the later
+        # middle-room placement (EventSet 1793).
+        session.gameplay_character.level = 55
+        session.gameplay_quest_log[quest_id] = QuestProgress(
+            quest_id, finished_mask=(1 << 0) | (1 << 1),
+        )
+        self.server._attach_map_event_runtime(
+            session, map_id=session.gameplay_map, initial_flags=frozenset(),
+            monster_level=None, scaling_difficulty=0, fresh_instance=True,
+        )
+
+        reveal_flags = self.server._quest_reveal_flags(
+            session, session.gameplay_map,
+        )
+        self.assertIn(
+            "h0004_history_of_hiraja_01_move_ortolax", reveal_flags,
+        )
+        self.assertNotIn(
+            "h0004_history_of_hiraja_03_move_ortolax_middle", reveal_flags,
+        )
+
+        definitions = self.server._active_npc_definitions(session)
+        emissary = [
+            definition for definition in definitions
+            if definition.template_id == "h0000_quest_dwarf_emissary"
+        ]
+        self.assertEqual(len(emissary), 1)
+        self.assertEqual(emissary[0].row_id, 2)
+        self.assertAlmostEqual(emissary[0].position[0], 32.127258, places=4)
+        self.assertAlmostEqual(emissary[0].position[2], -88.18604, places=4)
+
+        session.gameplay_announced_npc_actor_ids = set()
+        self.server._quest_spawn_revealed_npcs(session)
+        commands = [
+            command
+            for data, bits, label in session.recorder.messages
+            if label.startswith("quest-revealed-npc")
+            and "actor-vicinity" not in label
+            for command in decode_npc_batch(data, bits).commands
+        ]
+        emissary_spawn = next(
+            command for command in commands
+            if type(command).__name__ == "NewNPC"
+            and command.template_id == "h0000_quest_dwarf_emissary"
+        )
+        self.assertEqual(emissary_spawn.actor_id, emissary[0].actor_id)
+        self.assertAlmostEqual(emissary_spawn.position[0], 32.127258, places=4)
+        self.assertAlmostEqual(emissary_spawn.position[2], -88.18604, places=4)
+        self.assertTrue(any(
+            type(command).__name__ == "NPCInfo"
+            and command.actor_id == emissary_spawn.actor_id
+            for command in commands
+        ))
+
+    def test_map_entry_trigger_npc_spawns_for_each_pilgrimpath_quest_phase(self):
+        phases = (
+            ("e-time-01-pilgrimpath-01-n", 4, "e_time_01_start_pilgrimpath_zumpe_show_01"),
+            ("e-time-01-pilgrimpath-02-n", 5, "e_time_01_start_pilgrimpath_zumpe_01"),
+            ("e-time-01-pilgrimpath-03-n", 6, "e_time_01_start_pilgrimpath_zumpe_02"),
+        )
+        for index, (quest_id, expected_row, event_flag) in enumerate(phases):
+            with self.subTest(quest=quest_id):
+                session = self._session(
+                    "e_time_01_pilgrimpath_dun", 50180 + index, class_id=2,
+                )
+                session.gameplay_quest_log[quest_id] = QuestProgress(quest_id)
+                self.server._attach_map_event_runtime(
+                    session, map_id=session.gameplay_map,
+                    initial_flags=frozenset(), monster_level=None,
+                    scaling_difficulty=0, fresh_instance=True,
+                )
+
+                reveal_flags = self.server._quest_reveal_flags(
+                    session, session.gameplay_map,
+                )
+                self.assertIn(event_flag, reveal_flags)
+                zumpe = [
+                    definition
+                    for definition in self.server._active_npc_definitions(session)
+                    if definition.template_id
+                    == "e_time_01_quest_pilgrimpath_zumpe_01"
+                ]
+                self.assertEqual(len(zumpe), 1)
+                self.assertEqual(zumpe[0].row_id, expected_row)
+
+                session.gameplay_announced_npc_actor_ids = set()
+                self.server._quest_spawn_revealed_npcs(session)
+                commands = [
+                    command
+                    for data, bits, label in session.recorder.messages
+                    if label.startswith("quest-revealed-npc")
+                    and "actor-vicinity" not in label
+                    for command in decode_npc_batch(data, bits).commands
+                ]
+                spawned = next(
+                    command for command in commands
+                    if type(command).__name__ == "NewNPC"
+                    and command.template_id
+                    == "e_time_01_quest_pilgrimpath_zumpe_01"
+                )
+                self.assertEqual(spawned.actor_id, zumpe[0].actor_id)
+                self.assertTrue(any(
+                    type(command).__name__ == "NPCInfo"
+                    and command.actor_id == spawned.actor_id
+                    for command in commands
+                ))
+
+    def test_all_duplicate_map_entry_npc_phases_restore_the_authored_placement(self):
+        quests = load_quest_catalog(DEFAULT_QUESTS_PATH)
+        signals = load_map_signal_catalog(DEFAULT_STATIC_DB_PATH)
+        maps_directory = Path(DEFAULT_STATIC_DB_PATH).parent.parent / "maps"
+        phase_cases = []
+        for map_path in maps_directory.glob("*.db4"):
+            try:
+                with sqlite3.connect(
+                    f"file:{map_path.as_posix()}?mode=ro", uri=True,
+                ) as database:
+                    placements = database.execute(
+                        "SELECT rowid, COALESCE(Id, ''), "
+                        "COALESCE(EventSetRow, -1) FROM _Instance_NPC"
+                    ).fetchall()
+            except sqlite3.Error:
+                # The release has an empty, non-playable map placeholder
+                # without NPC tables.
+                continue
+            grouped = {}
+            for row_id, template_id, event_set_row in placements:
+                if template_id and event_set_row >= 0:
+                    grouped.setdefault(template_id.casefold(), []).append(
+                        (int(row_id), int(event_set_row))
+                    )
+            event_sets = load_local_event_set_flags(
+                DEFAULT_STATIC_DB_PATH, map_path.stem,
+            )
+            for template_id, rows in grouped.items():
+                phase_rows = []
+                for row_id, event_set_row in rows:
+                    for flag in event_sets.get(event_set_row, ()):
+                        event = signals.event(flag)
+                        if event is None or not event.client_only:
+                            continue
+                        for signal_id in event.start_signals:
+                            rule = signals.rule(signal_id)
+                            if rule is None or rule.event_type != "playerenteredmap":
+                                continue
+                            phase_rows.append(
+                                (row_id, template_id, event.key, rule),
+                            )
+                            break
+                if len({row_id for row_id, *_ in phase_rows}) > 1:
+                    phase_cases.extend(
+                        (map_path.stem, *phase)
+                        for phase in phase_rows
+                        if phase[3].player_amount <= 1
+                    )
+
+        self.assertGreaterEqual(len(phase_cases), 19)
+        for index, (map_id, row_id, template_id, event_flag, rule) in enumerate(
+            phase_cases,
+        ):
+            with self.subTest(map=map_id, row=row_id, flag=event_flag):
+                class_id = next((
+                    class_id for class_id, class_name in CLASS_NAMES.items()
+                    if class_name.casefold() in rule.classes
+                ), 2)
+                session = self._session(
+                    map_id, 52000 + index, class_id=class_id,
+                )
+                session.gameplay_character.level = max(1, rule.min_level)
+                session.gameplay_unlocked_maps = set(rule.maps_unlocked)
+                for quest_id in rule.quest_accepted:
+                    session.gameplay_quest_log[quest_id] = QuestProgress(quest_id)
+                for quest_id in rule.quest_solved:
+                    session.gameplay_quest_log[quest_id] = QuestProgress(
+                        quest_id, state=QUEST_STATE_CLOSED,
+                    )
+                for task_token in rule.quest_task_done:
+                    quest_id, _, task_title = task_token.partition(":")
+                    quest = quests.quest(quest_id)
+                    task = next((
+                        value for value in quest.tasks
+                        if value.title.casefold() == task_title.casefold()
+                    ), None) if quest is not None else None
+                    if task is not None:
+                        progress = session.gameplay_quest_log.setdefault(
+                            quest_id, QuestProgress(quest_id),
+                        )
+                        progress.finished_mask |= 1 << task.index
+                self.server._attach_map_event_runtime(
+                    session, map_id=map_id,
+                    initial_flags=frozenset(rule.events_running),
+                    monster_level=None, scaling_difficulty=0,
+                    fresh_instance=True,
+                )
+
+                reveal_flags = self.server._quest_reveal_flags(session, map_id)
+                self.assertIn(event_flag, reveal_flags)
+                self.assertIn(row_id, {
+                    definition.row_id
+                    for definition in self.server._active_npc_definitions(session)
+                    if definition.template_id.casefold() == template_id
+                })
 
     def _session(self, map_id, port, *, class_id):
         session = Session(("127.0.0.1", port), _FakeSocket())

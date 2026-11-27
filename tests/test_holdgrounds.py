@@ -125,27 +125,45 @@ def test_starts_actual_defender_and_distinct_first_wave_once(arena):
     assert run.defender_actor_id in arena.peer.gameplay_summon_actor_ids
 
 
-def test_waves_wait_authored_durations_and_success_requires_every_owned_attacker(arena):
+def test_next_wave_waits_for_clear_and_success_requires_every_attacker(arena):
     run = start(arena)
-    arena.clock[0] += 29.9
-    defense.advance_holdgrounds(arena.server, arena.s)
-    assert run.wave_index == 0
-    for wave_index in range(1, len(run.plan.waves)):
-        arena.clock[0] = run.wave_deadline
-        defense.advance_holdgrounds(arena.server, arena.s)
-        assert run.wave_index == wave_index
-    assert len(run.owned_actor_ids) == 37
     arena.clock[0] = run.wave_deadline
     defense.advance_holdgrounds(arena.server, arena.s)
-    arena.server._quest_feed.assert_not_called()
-    alive = next(iter(run.owned_actor_ids))
-    for actor_id in run.owned_actor_ids - {alive}:
+    assert run.wave_index == 0
+
+    first_wave = set(run.wave_actor_ids)
+    alive = next(iter(first_wave))
+    for actor_id in first_wave - {alive}:
         arena.combat.monster_health[actor_id] = 0
-    defense.advance_holdgrounds(arena.server, arena.peer, killed_actor_ids=(999999,))
+    defense.advance_holdgrounds(
+        arena.server, arena.s,
+        killed_actor_ids=tuple(first_wave - {alive}),
+    )
     arena.server._quest_feed.assert_not_called()
+    assert run.wave_index == 0
+
     arena.combat.monster_health[alive] = 0
-    defense.advance_holdgrounds(arena.server, arena.peer, killed_actor_ids=(alive,))
+    defense.advance_holdgrounds(
+        arena.server, arena.peer, killed_actor_ids=(alive,),
+    )
+    assert run.wave_index == 0
+    arena.clock[0] = run.wave_clear_deadline
     defense.advance_holdgrounds(arena.server, arena.s)
+    assert run.wave_index == 1
+
+    for wave_index in range(1, len(run.plan.waves)):
+        wave_ids = tuple(run.wave_actor_ids)
+        for actor_id in wave_ids:
+            arena.combat.monster_health[actor_id] = 0
+        defense.advance_holdgrounds(
+            arena.server, arena.s, killed_actor_ids=wave_ids,
+        )
+        arena.clock[0] = run.wave_clear_deadline
+        defense.advance_holdgrounds(arena.server, arena.s)
+        if wave_index + 1 < len(run.plan.waves):
+            assert run.wave_index == wave_index + 1
+
+    assert len(run.owned_actor_ids) == 37
     assert arena.server._quest_feed.call_count == 1
     assert arena.server._quest_feed.call_args.args[1:] == ("holdgroundsucceeded", BINDING.holdground_id)
     assert not arena.runtime.holdgrounds

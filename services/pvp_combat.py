@@ -921,6 +921,7 @@ class PVPCombatService:
         )
         if not target_is_summon and int(pending.damage) > 0:
             CharacterService._cancel_pending_logout(target, "attacked in PvP")
+            CharacterService._cancel_home_teleport(target, "attacked in PvP")
         with pending.combat.lock:
             pools = pending.combat.player_summon_health if target_is_summon else pending.combat.player_health
             health = pools.get(pending.target_actor_id)
@@ -1173,6 +1174,7 @@ class PVPCombatService:
         lethal_allowed = target_is_summon or CharacterService._pvp_lethal_damage_allowed(s, target)
         if not target_is_summon and requested_damage > 0:
             CharacterService._cancel_pending_logout(target, "attacked in PvP")
+            CharacterService._cancel_home_teleport(target, "attacked in PvP")
         with combat.lock:
             pools = combat.player_summon_health if target_is_summon else combat.player_health
             health = pools.get(state.target_actor_id)

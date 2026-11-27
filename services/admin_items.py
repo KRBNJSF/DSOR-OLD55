@@ -73,25 +73,20 @@ def locale_titles(language_directory):
     return titles
 
 
-def item_language_directories():
-    """Return every available locale directory, in a stable search order."""
+def item_language_directories(display_directory=None):
+    """Return the configured display locale and English for item searches."""
     roots = (DEFAULT_LANGUAGE_ROOT, *_FALLBACK_LANGUAGE_ROOTS)
-    available = set()
-    for root in roots:
-        if root.is_dir():
-            available.update(
-                child.name for child in root.iterdir()
-                if child.is_dir() and _has_locale_files(child)
-            )
-
-    locale_order = (*LANGUAGE_PREFERENCE,
-                    *sorted(available - set(LANGUAGE_PREFERENCE), key=str.casefold))
     directories = []
-    for locale in locale_order:
-        for root in roots:
-            candidate = root / locale
-            if locale in available and candidate.is_dir() and _has_locale_files(candidate):
-                directories.append(candidate)
+    if display_directory is None:
+        display_directory = item_language_directory()
+    if display_directory is not None:
+        directories.append(display_directory)
+    for root in roots:
+        english_directory = root / "en"
+        if (english_directory.is_dir() and _has_locale_files(english_directory)
+                and english_directory not in directories):
+            directories.append(english_directory)
+            break
     return tuple(directories)
 
 
@@ -107,7 +102,7 @@ def _display_name(titles, template_id, name, locale_key):
     return str(name or "").strip() or str(template_id)
 
 
-def _normalize_item_search(value):
+def normalize_item_search(value):
     """Normalize plain user input and rich-text localized item titles alike."""
     text = html.unescape(str(value or ""))
     text = re.sub(r"<[^>]*>", " ", text)
@@ -118,8 +113,13 @@ def _normalize_item_search(value):
 
 def item_search_match(query, value):
     """Match a query against a localized name, including names with markup."""
-    wanted = _normalize_item_search(query)
-    candidate = _normalize_item_search(value)
+    return item_search_match_normalized(
+        normalize_item_search(query), normalize_item_search(value)
+    )
+
+
+def item_search_match_normalized(wanted, candidate):
+    """Match already-normalized search text without repeating Unicode work."""
     if not wanted or not candidate:
         return False
     if wanted in candidate:
@@ -144,6 +144,7 @@ def _catalog(static_database_path, language_directory, search_language_directori
         template_name = str(row[1] or "").strip()
         locale_key = str(row[2] or "")
         name = _display_name(titles, template_id, template_name, locale_key)
+        category = str(row[3] or "")
         search_names = {name, template_name}
         localized_names = []
         for directory, localized_titles in zip(search_language_directories, search_titles):
@@ -152,20 +153,32 @@ def _catalog(static_database_path, language_directory, search_language_directori
                 if localized and not localized.startswith("Localize:"):
                     search_names.add(localized)
                     localized_names.append((directory.name, localized))
+        normalized_search_values = tuple({
+            normalize_item_search(value)
+            for value in (template_id, category, name, template_name, *search_names)
+            if value
+        })
+        normalized_localized_names = tuple(
+            (locale, localized_name, normalize_item_search(localized_name))
+            for locale, localized_name in dict.fromkeys(localized_names)
+        )
         catalog.append({
-            "template_id": template_id, "category": str(row[3] or ""),
+            "template_id": template_id, "category": category,
             "name": name, "template_name": template_name,
             "search_names": tuple(sorted(search_names, key=str.casefold)),
             "localized_names": tuple(dict.fromkeys(localized_names)),
+            "normalized_search_values": normalized_search_values,
+            "normalized_localized_names": normalized_localized_names,
             "rarity": row[4], "required_level": row[5], "max_stack_size": row[6], "slot_types": row[7],
         })
     return tuple(catalog)
 
 
 def item_catalog(static_database_path):
-    """All item templates with display names and searchable names in every locale."""
-    return _catalog(Path(static_database_path).resolve(), item_language_directory(),
-                    item_language_directories())
+    """All item templates, indexed for the display locale and English searches."""
+    language_directory = item_language_directory()
+    return _catalog(Path(static_database_path).resolve(), language_directory,
+                    item_language_directories(language_directory))
 
 
 def item_slot_catalog(static_database_path):

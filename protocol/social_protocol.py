@@ -886,12 +886,14 @@ def decode_group_finder_query(
 
 @dataclass(frozen=True)
 class GroupFinderEntry:
+    """One GroupInfo row in the group finder result."""
+
     group_id: int
-    category: int
+    leader_name: str
     name: str
-    map_id: str
+    location: str
     member_count: int
-    field_68: int
+    leader_level: int
 
 
 def encode_group_finder_result(
@@ -904,11 +906,11 @@ def encode_group_finder_result(
     writer.write_uint32_le(len(entries))
     for entry in entries:
         writer.write_uint32_le(entry.group_id)
-        writer.write_bytes(int(entry.category).to_bytes(2, "little"))
+        writer.write_string(entry.leader_name)
         writer.write_string(entry.name)
-        writer.write_string(entry.map_id)
+        writer.write_string(entry.location)
         writer.write_uint32_le(entry.member_count)
-        writer.write_uint32_le(entry.field_68)
+        writer.write_uint32_le(entry.leader_level)
     writer.write_uint8(0xFF)
     return writer.finish()
 

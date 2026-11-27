@@ -29,11 +29,14 @@ from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.local_map_state import (
     LOCAL_NPC_ACTOR_BASE,
+    _active_client_map_database_path,
     load_local_event_set_flags,
     load_local_map_exits,
     load_local_npc_definitions,
     local_npc_actor_id,
     local_npc_info,
+    map_database_path,
+    native_scene_npc_variation_entries,
 )
 from dso_server.gameplay.map_event_state import (
     GatedSpawnRow,
@@ -44,6 +47,11 @@ from dso_server.gameplay.map_event_state import (
 )
 from dso_server.gameplay.map_unlocks import map_unlock_catalog
 from dso_server.gameplay.quest_content import (
+    KHALYS_DESK_DIALOG_ID,
+    KHALYS_DESK_MAP_ANCHORS,
+    KHALYS_DESK_NPC_TEMPLATE,
+    KHALYS_DESK_QUEST_ID,
+    KHALYS_DESK_TASK_TITLE,
     MAX_TASKS,
     NO_TIMESTAMP,
     QUEST_STATE_ACCEPTED,
@@ -91,11 +99,13 @@ from dso_server.protocol.prop_protocol import encode_discard_prop_batch
 from dso_server.protocol.player_init_protocol import (
     CURRENCY_CHANGED_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
+    VARIATION_INFO_COMMAND,
     ChapterProgress,
     ObstacleState,
     ObstacleUpdate,
     QuestLogInfo,
     ServerCommand,
+    VariationInfo,
     encode_event_update,
     encode_server_command_batch,
 )
@@ -585,11 +595,16 @@ class QuestService:
                 f"{type(exc).__name__}: {exc}"
             )
             npc_definitions = ()
-        gated = {
-            definition.template_id.casefold(): definition.event_set_row
-            for definition in npc_definitions
-            if definition.event_set_row >= 0
-        }
+        # A template may have several placements for sequential quest scenes.
+        # Keep every EventSet row: collapsing this to one row makes the last
+        # authored placement win, so a relog can restore the NPC at a later
+        # phase's position even though the quest is still in an earlier phase.
+        gated: dict[str, set[int]] = {}
+        for definition in npc_definitions:
+            if definition.event_set_row >= 0:
+                gated.setdefault(definition.template_id.casefold(), set()).add(
+                    definition.event_set_row
+                )
         try:
             giver_sets = load_local_event_set_flags(
                 self.static_database_path, map_id,
@@ -597,7 +612,112 @@ class QuestService:
             signal_catalog = load_map_signal_catalog(self.static_database_path)
         except Exception:
             giver_sets, signal_catalog = {}, None
-        for npc_template_id, event_set_row in gated.items():
+        accepted, solved, tasks_done = self._quest_signal_facts(s)
+        with s.flow_lock:
+            unlocked_maps = frozenset(
+                getattr(s, "gameplay_unlocked_maps", ())
+            )
+
+        def restore_rule_accepts(rule) -> bool:
+            facts = dict(
+                map_id=map_id,
+                running_events=active_events,
+                player_level=level,
+                class_name=class_name,
+                player_count=1,
+                quests_accepted=accepted,
+                quests_solved=solved,
+                tasks_done=tasks_done,
+                unlocked_maps=unlocked_maps,
+            )
+            if rule.accepts(**facts):
+                return True
+
+            # A completed quest is no longer accepted after turn-in. Preserve
+            # its map phase when the same entry signal also requires a task
+            # that the durable quest log proves was completed.
+            closed_requirements = set(rule.quest_accepted) & set(solved)
+            if not closed_requirements:
+                return False
+            for quest_id in closed_requirements:
+                if not any(
+                    task in tasks_done
+                    and task.partition(":")[0] == quest_id
+                    for task in rule.quest_task_done
+                ):
+                    return False
+            durable_rule = replace(
+                rule,
+                quest_accepted=tuple(
+                    quest for quest in rule.quest_accepted
+                    if quest not in closed_requirements
+                ),
+            )
+            return durable_rule.accepts(**facts)
+
+        def matching_entry_flags(event_set_row: int) -> frozenset[str]:
+            """Client-only phase flags whose entry signal fits this quest log."""
+            if signal_catalog is None:
+                return frozenset()
+            matches = set()
+            normalized_map = map_key(map_id)
+            for flag in giver_sets.get(event_set_row, ()):
+                event = signal_catalog.event(flag)
+                if (
+                    event is None
+                    or not event.client_only
+                    or not event.applies_to(normalized_map)
+                ):
+                    continue
+                for signal_id in event.start_signals:
+                    rule = signal_catalog.rule(signal_id)
+                    if rule is None or rule.event_type != "playerenteredmap":
+                        continue
+                    if rule.params and normalized_map not in {
+                        map_key(value) for value in rule.params
+                    }:
+                        continue
+                    if restore_rule_accepts(rule):
+                        matches.add(event.key)
+                        break
+            return frozenset(matches)
+
+        # Restore all map-local client scenes whose authored map-entry gate
+        # matches this character's durable quest state. Some scene targets
+        # (notably ExploreTask trigger NPCs) are not themselves encounter or
+        # dialog targets, so the old target-only restoration never selected
+        # their EventSet after a fresh map instance/relog.
+        map_event_flags = {
+            flag
+            for row_flags in giver_sets.values()
+            for flag in row_flags
+        }
+        matching_map_entry_flags = set()
+        if signal_catalog is not None:
+            normalized_map = map_key(map_id)
+            for flag in map_event_flags:
+                event = signal_catalog.event(flag)
+                if (
+                    event is None
+                    or not event.client_only
+                    or not event.applies_to(normalized_map)
+                ):
+                    continue
+                if any(
+                    (rule := signal_catalog.rule(signal_id)) is not None
+                    and rule.event_type == "playerenteredmap"
+                    and (
+                        not rule.params
+                        or normalized_map in {
+                            map_key(value) for value in rule.params
+                        }
+                    )
+                    and restore_rule_accepts(rule)
+                    for signal_id in event.start_signals
+                ):
+                    matching_map_entry_flags.add(event.key)
+
+        for npc_template_id, event_set_rows in gated.items():
             # Seasonal givers (Halloween, New Moon, Grima's merchant set) sit
             # behind global event flags, not client-only map events; their
             # quests carry no EventId, so availability alone would show them
@@ -605,6 +725,7 @@ class QuestService:
             if signal_catalog is None or not any(
                 (event := signal_catalog.event(flag)) is not None
                 and event.client_only
+                for event_set_row in event_set_rows
                 for flag in giver_sets.get(event_set_row, ())
             ):
                 continue
@@ -685,16 +806,54 @@ class QuestService:
                 # relog, even if the prior quest's task tokens are unavailable.
                 flags.add("pw206_enter_the_temple_02_remove_barrier")
         if targets:
-            declarations = load_local_event_set_flags(
-                self.static_database_path, map_id,
-            )
-            flags.update({
-            flag
-            for target in targets
-            for row in (gated.get(target),)
-            if row is not None and row >= 0
-            for flag in declarations.get(row, frozenset())
-            })
+            for target in targets:
+                rows = gated.get(target, set())
+                matching_rows = {
+                    row for row in rows if matching_entry_flags(row)
+                }
+                # Determine whether a row is a phase controlled by a
+                # PlayerEnteredMap signal, even if its conditions do not
+                # match the current quest state. When a template has such
+                # placements, restore only the phase(s) selected by the
+                # player's durable quest state; otherwise sequential copies
+                # of the same NPC all become active and the last one wins.
+                entry_rows = set()
+                if signal_catalog is not None:
+                    for row in rows:
+                        for flag in giver_sets.get(row, ()):
+                            event = signal_catalog.event(flag)
+                            if (
+                                event is None
+                                or not event.client_only
+                                or not event.applies_to(map_key(map_id))
+                            ):
+                                continue
+                            if any(
+                                (rule := signal_catalog.rule(signal_id)) is not None
+                                and rule.event_type == "playerenteredmap"
+                                and (
+                                    not rule.params
+                                    or map_key(map_id) in {
+                                        map_key(value) for value in rule.params
+                                    }
+                                )
+                                for signal_id in event.start_signals
+                            ):
+                                entry_rows.add(row)
+
+                if entry_rows:
+                    # Other rows may be unrelated global variants of this
+                    # template. Keep their old behavior, but let matching
+                    # entry-driven rows choose the active quest phase.
+                    for row in rows - entry_rows:
+                        flags.update(giver_sets.get(row, ()))
+                    for row in matching_rows:
+                        flags.update(matching_entry_flags(row))
+                else:
+                    for row in rows:
+                        flags.update(giver_sets.get(row, ()))
+
+        flags.update(matching_map_entry_flags)
 
         flags.update(self._quest_exit_reveal_flags(s, map_id))
 
@@ -1504,11 +1663,49 @@ class QuestService:
         take the quest.  Plain props return ``""``.
         """
 
+        catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
+        log = _quest_log(s)
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        current_map = map_key(
+            getattr(runtime, "map_id", None)
+            or getattr(s, "gameplay_map", "")
+        )
+        desk_anchor = KHALYS_DESK_MAP_ANCHORS.get(current_map, "")
+        if (
+            desk_anchor
+            and str(getattr(definition, "instance_id", "")).casefold()
+            == desk_anchor.casefold()
+        ):
+            desk_quest = catalog.quest(KHALYS_DESK_QUEST_ID)
+            desk_progress = log.get(KHALYS_DESK_QUEST_ID)
+            if (
+                desk_quest is not None
+                and desk_progress is not None
+                and desk_progress.state == QUEST_STATE_ACCEPTED
+            ):
+                for task in active_tasks(desk_quest, desk_progress):
+                    if (
+                        task.title.casefold() != KHALYS_DESK_TASK_TITLE.casefold()
+                        or (task.maps and current_map not in task.maps)
+                        or task.dialogs.get(KHALYS_DESK_DIALOG_ID, "").casefold()
+                        != KHALYS_DESK_NPC_TEMPLATE.casefold()
+                    ):
+                        continue
+                    if any(
+                        event.kind == "talk"
+                        and event.value.casefold()
+                        == KHALYS_DESK_DIALOG_ID.casefold()
+                        and all(
+                            guard.holds(desk_progress.tokens)
+                            for guard in event.guards
+                        )
+                        for event in task.events
+                    ):
+                        return KHALYS_DESK_DIALOG_ID
+
         switch_id = str(getattr(definition, "quest_switch_id", "") or "")
         if not switch_id:
             return ""
-        catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
-        log = _quest_log(s)
         for binding in _quest_prop_bindings(catalog, definition):
             progress = log.get(binding.quest_id)
             if progress is None or progress.state != QUEST_STATE_ACCEPTED:
@@ -1722,6 +1919,14 @@ class QuestService:
             if quest is None:
                 continue
             for task in active_tasks(quest, progress):
+                if (
+                    quest.quest_id.casefold() == KHALYS_DESK_QUEST_ID.casefold()
+                    and task.title.casefold() == KHALYS_DESK_TASK_TITLE.casefold()
+                    and npc_key == KHALYS_DESK_NPC_TEMPLATE.casefold()
+                ):
+                    # This TalkTask is represented by the authored desk
+                    # StateObject, not the misplaced bookstand NPC actor.
+                    continue
                 for dialog_id, actor in task.dialogs.items():
                     if actor.casefold() != npc_key:
                         continue
@@ -2000,6 +2205,34 @@ class QuestService:
                 definition.template_id,
             ))
         try:
+            target_map_id = s.gameplay_map or DEFAULT_GAMEPLAY_MAP
+            variation_entries = native_scene_npc_variation_entries(
+                missing,
+                map_db_path=(
+                    _active_client_map_database_path(target_map_id)
+                    or map_database_path(
+                        self.static_database_path, target_map_id,
+                    )
+                ),
+                selected_map_difficulty=getattr(s, "gameplay_map_difficulty", 0),
+            )
+            if variation_entries:
+                var_packet, var_bits = encode_server_command_batch(
+                    (
+                        ServerCommand(
+                            VARIATION_INFO_COMMAND,
+                            VariationInfo(variation_entries),
+                            0,
+                        ),
+                    ),
+                    include_terminator=True,
+                )
+                CharacterService._send_world_loot_state_batch(
+                    s,
+                    var_packet,
+                    var_bits,
+                    label="quest-revealed-npc-variation-info",
+                )
             vicinity_packet, vicinity_bits = encode_actors_enter_vicinity_batch(
                 ActorsEnterVicinityBatch(
                     ActorsEnterVicinity(tuple(actor_ids)),
@@ -3497,15 +3730,22 @@ class QuestService:
 
     def _quest_on_prop_interacted(self, s: Session, instance_id: str, operation: str) -> None:
         catalog = self._quest_catalog()
-        switch_id = str(operation or "") or catalog.switch_props.get(
-            str(instance_id).casefold(), ""
-        )
-        if switch_id:
-            changed = self._quest_feed(s, "interact", switch_id)
-            if changed:
-                self._send_quest_commands(s, (ServerCommand(
-                    QUEST_UPDATE_COMMAND, QuestUpdate.interaction(), LOCAL_PLAYER_ACTOR_ID,
-                ),), label="quest-interaction")
+        if str(operation or "").casefold() == KHALYS_DESK_DIALOG_ID.casefold():
+            changed = self._quest_feed(
+                s, "talk", KHALYS_DESK_DIALOG_ID,
+                quest_id=KHALYS_DESK_QUEST_ID,
+            )
+        else:
+            switch_id = str(operation or "") or catalog.switch_props.get(
+                str(instance_id).casefold(), ""
+            )
+            changed = bool(
+                switch_id and self._quest_feed(s, "interact", switch_id)
+            )
+        if changed:
+            self._send_quest_commands(s, (ServerCommand(
+                QUEST_UPDATE_COMMAND, QuestUpdate.interaction(), LOCAL_PLAYER_ACTOR_ID,
+            ),), label="quest-interaction")
 
     def _quest_on_triggers(self, s: Session, trigger_ids) -> None:
         for trigger_id in trigger_ids:

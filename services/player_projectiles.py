@@ -396,7 +396,9 @@ class PlayerProjectileService:
             # fallback.
                 allocator = s.gameplay_world_loot_allocator
                 try:
-                    if allocator is not None:
+                    if bool(getattr(monster, "no_loot", False)):
+                        loot_generation = None
+                    elif allocator is not None:
                         loot_generation = allocator(
                             s,
                             encounter=encounter,
@@ -418,6 +420,9 @@ class PlayerProjectileService:
                         with s.flow_lock:
                             next_item_id = s.gameplay_next_item_id
                             map_difficulty = s.gameplay_map_difficulty
+                            gameplay_map_id = str(
+                                getattr(s, "gameplay_map", None) or ""
+                            )
                             scaling_difficulty = (
                                 s.gameplay_scaling_difficulty
                             )
@@ -481,6 +486,10 @@ class PlayerProjectileService:
                             monster_rank=monster_rank_val,
                             map_access_id=str(
                                 getattr(s, "gameplay_map_access_id", None) or ""
+                            ),
+                            map_id=(
+                                gameplay_map_id
+                                or str(getattr(encounter, "map_id", "") or "")
                             ),
                             additional_boss_loot=boss_drops,
                             boss_drop_settings=monster_loot_config.get("boss_drops"),

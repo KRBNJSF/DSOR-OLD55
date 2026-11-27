@@ -2144,6 +2144,7 @@ def generate_monster_loot(
     rarity_weights: tuple[float, float, float, float, float] | None = None,
     monster_rank: str | None = None,
     map_access_id: str = "",
+    map_id: str = "",
     rank_guaranteed_drops: dict[str, list[dict[str, object]]] | None = None,
     mystic_cube_eligible: bool = False,
     gem_drop_chance: float | None = None,
@@ -2654,6 +2655,58 @@ def generate_monster_loot(
                 if rarity_name in EQUIPMENT_RARITIES else 0,
             ))
 
+        # PW fragments and the event/PW/world-boss crafting cores are
+        # server-authored guaranteed rewards. Resolve them before the final
+        # item pass so they use the same item serialization and pickup rules
+        # as every other monster drop.
+        from dso_server.gameplay.parallel_world_rewards import (
+            guaranteed_boss_core,
+            roll_parallel_world_fragment,
+        )
+
+        reward_map_ids = (map_id, map_access_id)
+        pw_fragment = roll_parallel_world_fragment(
+            map_ids=reward_map_ids,
+            rank=profile.rank_kind,
+            difficulty=map_difficulty,
+            rng=generator,
+        )
+        core_reward = guaranteed_boss_core(
+            map_ids=reward_map_ids,
+            rank=profile.rank_kind,
+            difficulty=map_difficulty,
+            rng=generator,
+        )
+        for reward in (pw_fragment, core_reward):
+            if reward is None:
+                continue
+            guaranteed_template, amount = reward
+            if not guaranteed_template or int(amount) <= 0:
+                continue
+            row = database.items_by_id.get(guaranteed_template)
+            if row is None:
+                continue
+            rarity_name = str(row.get("DefaultRarity") or "Common")
+            specifications.append((
+                LootItemDefinition(
+                    guaranteed_template,
+                    str(row.get("ItemCategory") or "General"),
+                    str(row.get("AutoPickUp") or "None"),
+                    str(row.get("MinSocketCount") or "0"),
+                    str(row.get("MaxSocketCount") or "0"),
+                    str(row.get("AppearanceCollection") or ""),
+                    slot_types=_tokens(row.get("SlotType")),
+                    char_classes=_tokens(row.get("CharClass")),
+                    base_enchantments=_resource_ids(row.get("BaseEnchantments")),
+                    enchantment_specification=str(row.get("Enchantments") or ""),
+                ),
+                int(amount),
+                max(1, int(player_level)),
+                "",
+                EQUIPMENT_RARITIES.index(rarity_name)
+                if rarity_name in EQUIPMENT_RARITIES else 0,
+            ))
+
         if profile.rank_kind in {"boss", "worldboss"} or "boss" in str(template_id).casefold():
             if boss_drop_settings is None:
                 try:
@@ -3103,10 +3156,11 @@ def _write_loot_received(
 
 
 def encode_wisdom_pickup_response(drop: WorldLootDrop, *, actor_id: int) -> tuple[bytes, int]:
-    """Ancient Wisdom picked up: its loot-received text, then its DiscardItem.
+    """Ancient Wisdom pickup text, discard, and PickupInfo in one batch.
 
     Wisdom is credited to talent progression, not to a wallet, so no currency
-    state follows; without the message the client showed no text at all.
+    state follows; keep the loot notification and world-item removal together
+    so the client cannot retain a picked drop until its next map refresh.
     """
 
     if drop.item.template_id != WISDOM_ITEM_TEMPLATE:
@@ -3116,6 +3170,10 @@ def encode_wisdom_pickup_response(drop: WorldLootDrop, *, actor_id: int) -> tupl
     _write_loot_received(writer, drop, actor_id)
     writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(int(drop.item.item_id))
+    writer.write_uint32_le(0)
+    writer.write_uint8(0xFF)
+    writer.write_bytes(PICKUP_INFO_COMMAND.to_bytes(2, "little"))
+    writer.write_string(drop.item.template_id)
     writer.write_uint32_le(0)
     writer.write_uint8(0xFF)
     return writer.finish()

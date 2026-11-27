@@ -319,9 +319,18 @@ class LoginGameServer(DispatchService, LoginServer):
                         f"using the default gameplay service: {exc}"
                     )
                 if worker_port is not None:
+                    dispatcher = getattr(instance_manager, "dispatcher", None)
+                    default_port = getattr(
+                        dispatcher, "default_worker_port", None,
+                    )
+                    target = (
+                        "default gameplay service"
+                        if worker_port == default_port
+                        else f"map worker UDP/{worker_port}"
+                    )
                     print(
-                        f"[DrasaOnlineLoginServer] prepared map worker "
-                        f"UDP/{worker_port} for {map_name}"
+                        f"[DrasaOnlineLoginServer] prepared {target} "
+                        f"for {map_name}"
                     )
             # This is login -> gameplay, not login -> character selection.
             # The SwitchMap flag must stay false so ConnectState retains the
@@ -353,6 +362,15 @@ class LoginGameServer(DispatchService, LoginServer):
                         f"failed; keeping the current route: {exc}"
                     )
                 if worker_port is not None:
+                    dispatcher = getattr(self.instance_manager, "dispatcher", None)
+                    default_port = getattr(
+                        dispatcher, "default_worker_port", None,
+                    )
+                    target = (
+                        "default gameplay service"
+                        if worker_port == default_port
+                        else f"map worker UDP/{worker_port}"
+                    )
                     redirect = switch_map_payload(
                         self.char_server_addr,
                         enter_character_selection=False,
@@ -360,7 +378,7 @@ class LoginGameServer(DispatchService, LoginServer):
                     s.send_wire_first_delivery_second(b"\x88", redirect)
                     print(
                         f"[DrasaOnlineLoginServer] moved {claimed.map_name} "
-                        f"to map worker UDP/{worker_port} via "
+                        f"to {target} via "
                         f"{self.char_server_addr}"
                     )
                     return

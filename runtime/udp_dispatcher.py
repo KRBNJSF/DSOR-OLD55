@@ -58,6 +58,7 @@ class UdpDispatcher:
         self._tunnel_by_local_port: dict[int, ClientTunnel] = {}
         self._route_overrides: dict[tuple[str, int], int] = {}
         self._route_overrides_by_ip: dict[str, int] = {}
+        self._next_ip_routes: dict[str, int] = {}
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
@@ -97,6 +98,26 @@ class UdpDispatcher:
             tunnel = self._tunnels.get(key)
             if tunnel is not None:
                 tunnel.worker_port = self.default_worker_port
+
+    def set_next_client_route(
+        self, client_addr: tuple[str, int], target_worker_port: int,
+    ) -> None:
+        """Route this client through the next gameplay socket handoff."""
+
+        client_ip = str(client_addr[0])
+        client_key = (client_ip, int(client_addr[1]))
+        target = int(target_worker_port)
+        with self._lock:
+            # Login and gameplay use separate sockets. If the gameplay tunnel
+            # already has the login endpoint's address, retarget it directly;
+            # otherwise carry the route across the reconnect by IP.
+            if client_key in self._tunnels:
+                self._next_ip_routes.pop(client_ip, None)
+            else:
+                self._next_ip_routes[client_ip] = target
+            for tunnel in self._tunnels.values():
+                if tunnel.client_addr[0] == client_ip:
+                    tunnel.worker_port = target
 
     def reroute_worker(
         self, failed_worker_port: int, target_worker_port: int | None = None
@@ -192,12 +213,14 @@ class UdpDispatcher:
     ) -> ClientTunnel:
         tunnel = self._tunnels.get(client_addr)
         if tunnel is None:
-            worker_port = self._route_overrides.get(
-                client_addr,
-                self._route_overrides_by_ip.get(
-                    client_addr[0], self.default_worker_port
-                ),
-            )
+            worker_port = self._next_ip_routes.pop(client_addr[0], None)
+            if worker_port is None:
+                worker_port = self._route_overrides.get(
+                    client_addr,
+                    self._route_overrides_by_ip.get(
+                        client_addr[0], self.default_worker_port
+                    ),
+                )
             tunnel = ClientTunnel(client_addr, worker_port)
             self._tunnels[client_addr] = tunnel
             self._tunnel_by_fileno[tunnel.tunnel_sock.fileno()] = tunnel

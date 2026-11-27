@@ -32,7 +32,15 @@ from typing import Iterable, Mapping
 from dso_server.runtime import resident_content
 from dso_server.runtime.file_revisions import observed_revision, resolved_path
 from dso_server.gameplay.prop_loot import has_prop_loot
+from dso_server.gameplay.boss_encounter_policy import load_map_encounter_policy
+from dso_server.gameplay.quest_content import (
+    KHALYS_DESK_DIALOG_ID,
+    KHALYS_DESK_MAP_ANCHORS,
+)
 from dso_server.gameplay.local_map_state import (
+    CRAFTING_DUNGEON_LEADER_PRESENT_FLAG,
+    CRAFTING_DUNGEON_MAP_ID,
+    _active_client_map_database_path,
     LOCAL_PROP_ID_BASE,
     active_client_instance_guid_overrides,
     effective_event_set_declarations,
@@ -150,6 +158,12 @@ _CHEST_TIER_MARKERS = ("_epic_", "_rare_", "_magic_")
 # Odds of a stacked amphora spot showing each variant, by keys per use:
 # free small, one-key normal, five-key golden (not from retail data).
 _CHEST_VARIANT_WEIGHTS = {0: 50, 1: 40, 5: 10}
+# Dungeons may repeat each herb and ore location across difficulty rows, but
+# a run should expose only a changing subset of the distinct client props.
+# Keep the selected count within this range so every run has useful resources
+# without lighting up every location at once.
+DUNGEON_RESOURCE_MIN_FRACTION = 0.20
+DUNGEON_RESOURCE_MAX_FRACTION = 0.40
 
 # Authored per-difficulty reward chests in the parallel-world boss arenas.
 PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS = frozenset({
@@ -635,7 +649,7 @@ class MapPropDefinition:
         # needs a server prop id so PropInteraction can fire the map signal.
         if self.instance_id.casefold() == "fracturedplanes_rift":
             return True
-        if is_ingredient_prop(self):
+        if _dungeon_resource_category(self):
             return True
         if self.always_present:
             # Retail published a scene amphora (PropInfo on approach) and
@@ -671,6 +685,32 @@ def is_ingredient_prop(
         or template_id.startswith("herb_")
         or operation in {"ingredient_ore_channeling", "ingredient_herb_channeling"}
     )
+
+
+def _dungeon_resource_category(definition) -> str:
+    """Return the gatherable resource category for an authored map prop."""
+
+    template = str(definition.template_id or "").casefold()
+    instance = str(definition.instance_id or "").casefold()
+    if (
+        definition.kind == "scene"
+        and instance == "ingredient_tree_01"
+        and template == "ingredient_tree_01"
+    ):
+        return "herb"
+    if (
+        definition.kind == "scene"
+        and instance == "ingredient_geode_01"
+        and template == "ingredient_geode_01"
+    ):
+        return "ore"
+    if definition.kind != "spawn":
+        return ""
+    if template.startswith("herb_"):
+        return "herb"
+    if template.startswith("ore_") or template == "ingredient_geode_01":
+        return "ore"
+    return ""
 
 
 def selected_map_difficulty(player) -> int:
@@ -1031,6 +1071,7 @@ class MapEventContent:
     chest_tier_chances: Mapping[int, tuple[int, int, int, int]] = field(
         default_factory=dict
     )
+    is_dungeon: bool = False
 
     def a_mighty_threat_candidate_templates(self, catalog) -> frozenset[str]:
         """Templates that can end the map's Sentinel/Goblin encounter.
@@ -1178,6 +1219,7 @@ def _load_map_event_content(
     signal_props = frozenset(signal_props_key)
     quest_switches = _quest_switch_props()
     path = map_database_path(Path(database_path), map_id)
+    variation_path = _active_client_map_database_path(map_id) or path
     level_variations = (
         _map_level_variations(path)
         if map_key(map_id) == "pw017_dragonslair_01_dun" else {}
@@ -1225,7 +1267,7 @@ def _load_map_event_content(
         )
 
         spawn_rows = []
-        spawn_variations = _map_variations(path)
+        spawn_variations = map_difficulty_variations(variation_path)
         for (
             row_id, transform, template_id, event_set_row, parent_node_index,
         ) in database.execute(
@@ -1297,11 +1339,20 @@ def _load_map_event_content(
         template_keys: dict[str, tuple[str, int]] = {}
         quest_controlled_templates: set[str] = set()
         chest_tier_chances: dict[int, tuple[int, int, int, int]] = {}
+        is_dungeon = False
         try:
             static_path = Path(database_path)
             with connect_with_legacy_maps(
                 f"file:{static_path.as_posix()}?mode=ro", uri=True
             ) as static_database:
+                try:
+                    is_dungeon = (
+                        load_map_encounter_policy(
+                            database_path, map_id,
+                        ).area_type.casefold() == "closedpve"
+                    )
+                except (OSError, sqlite3.Error, ValueError):
+                    is_dungeon = False
                 try:
                     for row in static_database.execute(
                         "SELECT Id, COALESCE(Uncommon, 0), COALESCE(Magic, 0), "
@@ -1344,6 +1395,7 @@ def _load_map_event_content(
             templates = {}
             template_keys = {}
             quest_controlled_templates = set()
+            is_dungeon = False
 
         props = []
         prop_actor_base = local_prop_actor_base(database_path, map_id)
@@ -1431,9 +1483,14 @@ def _load_map_event_content(
                 map_key(map_id) == "pw017_dragonslair_01_dun"
                 and instance_id.casefold() in {"pw017_seal_01", "pw017_seal_02"}
             )
+            khalys_desk = (
+                KHALYS_DESK_MAP_ANCHORS.get(map_key(map_id), "").casefold()
+                == instance_id.casefold()
+            )
             quest_switch_id = (
-                quest_switches.get(instance_id.casefold())
-                or quest_switches.get(template_id.casefold(), "")
+                KHALYS_DESK_DIALOG_ID if khalys_desk else ""
+            ) or quest_switches.get(instance_id.casefold()) or quest_switches.get(
+                template_id.casefold(), ""
             )
             quest_controlled = (
                 bool(quest_switch_id)
@@ -1563,7 +1620,7 @@ def _load_map_event_content(
         if prop.instance_id.casefold() in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
     ]
     if chest_props:
-        variations = _map_variations(path)
+        variations = map_difficulty_variations(variation_path)
         # ClientPropManager::HandlePropInfoCommand only creates a prop
         # entity when the entry carries a zero GUID; a non-zero GUID goes
         # through LookupPropEntity and the whole entry is dropped when the
@@ -1604,6 +1661,17 @@ def _load_map_event_content(
             replacements.get(prop.prop_id, prop) for prop in props
         ]
 
+    if not is_dungeon and any(
+        prop.always_present and _dungeon_resource_category(prop)
+        for prop in props
+    ):
+        # R225's legacy MapConfig has no AreaType, and its route fallback
+        # misses scaling dungeons whose names lack ``_dun`` and have no
+        # CloseSignal (for example a0402_culttower01). In this client export,
+        # baseline gatherable spawn points occur on ClosedPVE maps; use them
+        # as the compatibility signal when AreaType is unavailable.
+        is_dungeon = True
+
     return MapEventContent(
         map_id=str(map_id),
         event_sets=MappingProxyType(event_sets),
@@ -1612,6 +1680,7 @@ def _load_map_event_content(
         props=tuple(props),
         trigger_volumes=tuple(volumes),
         chest_tier_chances=MappingProxyType(chest_tier_chances),
+        is_dungeon=is_dungeon,
     )
 
 
@@ -1704,6 +1773,7 @@ class MapEventRuntime:
     # joining it. Their next entry should create a fresh map instance.
     run_completed: bool = False
     map_access_kill_count: int = 0
+    map_access_killed_monster_ids: set[int] = field(default_factory=set)
     map_access_unlock_sent: bool = False
     # Once the dungeon's re-entry gate opens, close this run to new arrivals.
     reentry_sealed: bool = False
@@ -1739,11 +1809,18 @@ class MapEventRuntime:
     fractured_planes_kill_seen: bool = False
     signal_log: deque = field(default_factory=lambda: deque(maxlen=64))
     generation: int = 0
+    _selected_dungeon_resource_prop_ids: frozenset[int] = field(
+        default_factory=frozenset, init=False, repr=False,
+    )
 
     def __post_init__(self) -> None:
         self.initial_flags = frozenset(
             str(value).casefold() for value in self.initial_flags
         )
+        if self.content.is_dungeon:
+            self._selected_dungeon_resource_prop_ids = (
+                self._select_dungeon_resource_props()
+            )
         self.enabled_event_sets = set(
             self.content.enabled_event_set_rows(self.initial_flags)
         )
@@ -1927,8 +2004,20 @@ class MapEventRuntime:
         plain chest preferred over its treasure-goblin twin.  The roll is
         stable per instance and location so every joiner sees the same chest.
         Stacked scene amphorae are reduced by ``_select_chest_variants``.
+        Dungeons keep only this instance's shared random herb and ore subset.
         """
 
+        definitions = tuple(definitions)
+        if self.content.is_dungeon:
+            definitions = tuple(
+                definition for definition in definitions
+                if not (
+                    definition.always_present
+                    and _dungeon_resource_category(definition)
+                    and definition.prop_id
+                    not in self._selected_dungeon_resource_prop_ids
+                )
+            )
         selected = []
         locations = []
         for definition in self._select_chest_variants(definitions):
@@ -2121,6 +2210,59 @@ class MapEventRuntime:
             for prop in definitions
         ]
 
+    def _select_dungeon_resource_props(self) -> frozenset[int]:
+        """Choose a shared herb and ore subset for this dungeon instance."""
+
+        if (
+            map_key(self.map_id) == CRAFTING_DUNGEON_MAP_ID
+            and CRAFTING_DUNGEON_LEADER_PRESENT_FLAG.casefold()
+            in self.initial_flags
+        ):
+            # On leader runs the retail resource nodes are absent; they are
+            # the alternative encounter for runs where Cerberus does not spawn.
+            return frozenset()
+
+        # Some map DBs repeat the same spawn point once per authored
+        # difficulty/variation row. Those rows share a prop id, and the
+        # runtime publishes them as one client prop. Sample unique published
+        # props, or sampling raw rows can accidentally select every location
+        # when each location is repeated many times in the DB.
+        candidates: dict[str, dict[int, MapPropDefinition]] = {
+            "herb": {},
+            "ore": {},
+        }
+        for definition in self.content.props:
+            if not definition.always_present:
+                continue
+            category = _dungeon_resource_category(definition)
+            if category:
+                candidates[category].setdefault(definition.prop_id, definition)
+
+        selected: set[int] = set()
+        for category, by_prop_id in candidates.items():
+            values = [by_prop_id[prop_id] for prop_id in sorted(by_prop_id)]
+            if not values:
+                continue
+            minimum = max(
+                1, math.ceil(len(values) * DUNGEON_RESOURCE_MIN_FRACTION),
+            )
+            maximum = min(
+                len(values),
+                max(
+                    minimum,
+                    math.ceil(len(values) * DUNGEON_RESOURCE_MAX_FRACTION),
+                ),
+            )
+            roll = random.Random(
+                f"{self.instance_id}:{self.map_id}:resources:{category}"
+            )
+            count = roll.randint(minimum, maximum)
+            selected.update(
+                definition.prop_id
+                for definition in roll.sample(values, count)
+            )
+        return frozenset(selected)
+
     def _select_chest_variants(
         self, definitions: Iterable[MapPropDefinition],
     ) -> tuple[MapPropDefinition, ...]:
@@ -2136,21 +2278,7 @@ class MapEventRuntime:
 
         selected = []
         spots = []
-        ingredient_spots = []
         for definition in definitions:
-            if is_ingredient_prop(definition):
-                for row, anchor, members in ingredient_spots:
-                    if row == definition.event_set_row and all(
-                        abs(a - b) <= CHEST_LOCATION_RADIUS
-                        for a, b in zip(anchor, definition.position)
-                    ):
-                        members.append(definition)
-                        break
-                else:
-                    ingredient_spots.append(
-                        (definition.event_set_row, definition.position, [definition])
-                    )
-                continue
             if definition.kind != "scene" or not has_prop_loot(
                 definition.loot_list_id or definition.chest_id
             ):
@@ -2182,14 +2310,6 @@ class MapEventRuntime:
             selected.append(random.Random(
                 f"{self.instance_key}:chest:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
             ).choices(members, weights=weights)[0])
-        for row, anchor, members in ingredient_spots:
-            if len(members) == 1:
-                selected.append(members[0])
-                continue
-            members.sort(key=lambda value: value.row_id)
-            selected.append(random.Random(
-                f"{self.instance_key}:ingredient:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
-            ).choice(members))
         return tuple(selected)
 
     def publish_props(

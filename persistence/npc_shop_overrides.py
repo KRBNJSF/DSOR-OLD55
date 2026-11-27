@@ -18,6 +18,9 @@ PRICE_COLUMNS = {
     "price_arena": "PriceArena",
     "price_ic": "PriceIC",
 }
+# The premium Cash Shop is a global store rather than an NPC shop. It is still
+# backed by _Template_Shop and uses the same CMS override tables.
+GLOBAL_CASH_SHOP_ID = "global_rc_trader"
 _LOCK = threading.RLock()
 
 
@@ -105,7 +108,7 @@ class NpcShopOverrideStore:
             "SELECT Id,Profession,ShopLocaId FROM _Template_NPC "
             "WHERE ShopId=? ORDER BY Id", (shop_id,)
         ).fetchall()
-        if not npcs:
+        if not npcs and str(shop_id) != GLOBAL_CASH_SHOP_ID:
             raise ValueError("shop is not assigned to an NPC")
         return row, npcs
 

@@ -1,6 +1,7 @@
 """Remote-player appearance, summon, and status synchronization."""
 
 from __future__ import annotations
+from contextlib import nullcontext
 from dso_server.protocol.item_customization_protocol import item_tint
 
 from dso_server.protocol.gameplay_protocol import (
@@ -117,6 +118,22 @@ class PresenceVisualService:
 
     @staticmethod
     def _send_player_location_visuals_to(session: Session, visuals) -> None:
+        send_lock = getattr(
+            session, "gameplay_location_visual_send_lock", None,
+        )
+        with (send_lock if send_lock is not None else nullcontext()):
+            combat = getattr(session, "gameplay_combat_state", None)
+            if combat is not None:
+                with combat.lock:
+                    visuals = combat.active_player_location_visuals()
+            CharacterService._send_player_location_visual_snapshot(
+                session, visuals,
+            )
+
+    @staticmethod
+    def _send_player_location_visual_snapshot(
+        session: Session, visuals,
+    ) -> None:
         """Reconcile native world effects with one client's registrations."""
 
         # Actor-hosted auras already render through StatusEffect. Their

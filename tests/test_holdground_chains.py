@@ -46,6 +46,21 @@ def _spawnable(map_id):
     return placed | {value.casefold() for value in _load_map_monster_templates(path, map_id)}
 
 
+def _advance_defense_wave(server, session, combat, clock, run):
+    wave_actor_ids = tuple(run.wave_actor_ids)
+    if wave_actor_ids:
+        with combat.lock:
+            for actor_id in wave_actor_ids:
+                combat.monster_health[actor_id] = 0
+        quest_holdgrounds.advance_holdgrounds(
+            server, session, killed_actor_ids=wave_actor_ids,
+        )
+        clock[0] = max(clock[0], run.wave_clear_deadline)
+    else:
+        clock[0] = max(clock[0], run.wave_deadline)
+    quest_holdgrounds.advance_holdgrounds(server, session)
+
+
 class Chain:
     """One character walking a quest chain across map instances."""
 
@@ -203,15 +218,9 @@ class Chain:
             run = next(iter(self.s.gameplay_map_event_runtime.holdgrounds.values()))
             spawned = []
             while not run.stopped:
-                clock[0] = max(clock[0], run.wave_deadline)
-                with self.s.gameplay_mutation_lock, run.lock:
-                    quest_holdgrounds._advance(self.server, run)
-                if run.wave_index + 1 == len(run.plan.waves):
-                    with combat.lock:
-                        for actor_id in run.owned_actor_ids:
-                            combat.monster_health[actor_id] = 0
-                    with self.s.gameplay_mutation_lock, run.lock:
-                        quest_holdgrounds._advance(self.server, run)
+                _advance_defense_wave(
+                    self.server, self.s, combat, clock, run,
+                )
             with combat.lock:
                 spawned = [combat.monsters[actor_id].template_id for actor_id in sorted(run.owned_actor_ids)
                            if actor_id in combat.monsters]

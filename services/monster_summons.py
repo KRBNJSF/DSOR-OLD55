@@ -133,21 +133,25 @@ class MonsterSummonLifecycle:
         if gate is not None and not gate.acquire(blocking=False):
             raise OSError("viewer mutation in progress")
         try:
-            with getattr(viewer, "flow_lock", nullcontext()):
-                if viewer.gameplay_combat_state is not self.combat:
-                    return
-                spawned = getattr(viewer, "gameplay_spawned_monster_actor_ids", set())
-                discard = tuple(sorted(actors & spawned))
-            if discard:
-                viewer.send_reliable_ordered(encode_discard_monster_batch(discard), track=True,
-                                             label="monster-summon-expired")
-            with getattr(viewer, "flow_lock", nullcontext()):
-                for name in ("gameplay_spawned_monster_actor_ids", "gameplay_new_monster_sent_actor_ids",
-                             "gameplay_announced_monster_actor_ids", "gameplay_requested_actor_ids"):
-                    getattr(viewer, name, set()).difference_update(actors)
-                positions = getattr(viewer, "gameplay_delivered_monster_positions", {})
-                for actor_id in actors:
-                    positions.pop(actor_id, None)
+            with CharacterService._monster_publication_lock(viewer):
+                with getattr(viewer, "flow_lock", nullcontext()):
+                    if viewer.gameplay_combat_state is not self.combat:
+                        return
+                    published = getattr(
+                        viewer, "gameplay_new_monster_sent_actor_ids", set()
+                    )
+                    discard = tuple(sorted(actors & published))
+                    for name in ("gameplay_spawned_monster_actor_ids", "gameplay_new_monster_sent_actor_ids",
+                                 "gameplay_announced_monster_actor_ids", "gameplay_requested_actor_ids"):
+                        getattr(viewer, name, set()).difference_update(actors)
+                    positions = getattr(viewer, "gameplay_delivered_monster_positions", {})
+                    for actor_id in actors:
+                        positions.pop(actor_id, None)
+                if discard:
+                    viewer.send_reliable_ordered(
+                        encode_discard_monster_batch(discard), track=True,
+                        label="monster-summon-expired",
+                    )
         finally:
             if gate is not None:
                 gate.release()

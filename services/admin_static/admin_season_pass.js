@@ -1,5 +1,5 @@
 import { $, esc, date, api, link, navigate, status, table, filteredTable, facts, stats, section, tabs, collectionPanel,
-  searchAsYouType, formError, notice, confirmAction } from "./admin_ui.js";
+  requireSearchQuery, formError, notice, confirmAction } from "./admin_ui.js";
 import { endingControls, bindEnding, readEnding, endingDescription, refreshMessage } from "./admin_events.js";
 
 const tracks = [["free", "Free"], ["gold", "Gold ticket"], ["red", "Red ticket"]];
@@ -147,9 +147,11 @@ async function rewardPage(route, result) {
     bindSync();
     const form = $("#reward-form");
     async function findItems() {
+      const queryText = requireSearchQuery($("#reward-item-search"), $("#reward-item-results"));
+      if (!queryText) return;
       const button = $("#reward-item-find"); button.disabled = true;
       try {
-        const found = await api(`/api/items?${new URLSearchParams({q: $("#reward-item-search").value.trim(), limit: 15})}`);
+        const found = await api(`/api/items?${new URLSearchParams({q: queryText, limit: 15})}`);
         if (!form.isConnected) return;
         $("#reward-item-results").innerHTML = table(["Item", "Template", "Category", "Use for"], found.rows.map(item => [
           esc(item.name), `<code class="resource">${esc(item.template_id)}</code>`, esc(item.category),
@@ -161,7 +163,6 @@ async function rewardPage(route, result) {
       } catch (error) { formError(error); } finally { button.disabled = false; }
     }
     $("#reward-item-find").addEventListener("click", findItems);
-    searchAsYouType($("#reward-item-search"), findItems, $("#reward-item-results"));
     $("#reward-item-search").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); findItems(); } });
     form.addEventListener("submit", async event => {
       event.preventDefault();

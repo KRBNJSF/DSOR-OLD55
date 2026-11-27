@@ -33784,10 +33784,19 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LEGACY_gambler_andermant_1000000",
-      "yields": [],
+      "yields": [
+        {
+          "item": "money_rc",
+          "amount": 1000000,
+          "mode": "guaranteed",
+          "item_name": "Andermant",
+          "item_category": "Currency",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true
     },
     {
       "container": "xp_boost_package_01",
@@ -37764,8 +37773,8 @@
   ],
   "summary": {
     "total_containers": 1316,
-    "resolved_containers": 265,
-    "total_edges": 288,
+    "resolved_containers": 266,
+    "total_edges": 289,
     "transitive_edges": 184,
     "containers_with_nesting": 11,
     "distinct_server_side_loot_lists": 386,
@@ -37777,8 +37786,8 @@
       },
       "_Template_Item.Loot": {
         "containers": 1312,
-        "resolved": 261,
-        "edges": 269
+        "resolved": 262,
+        "edges": 270
       }
     }
   },

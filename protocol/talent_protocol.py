@@ -836,15 +836,15 @@ class TalentDatabase:
     def granted_skill_points(self, level: int) -> int:
         with self._connect() as connection:
             if not table_exists(connection, '_Template_TalentXPLevelSkill'):
-                # Legacy content has single-rank skill talents and no authored
-                # skill-point award table. Reconstruction policy: two points
-                # per completed level. This is server policy, not a recovered
-                # client-side award calculation (the client receives points).
-                return 2 * (max(1, int(level)) - 1)
+                # The legacy database omits the skill award table. The
+                # available authored progression table awards one point at
+                # every character level (including level 1), so mirror that
+                # curve here instead of over-crediting the client by 2x.
+                return max(0, int(level))
             value = connection.execute(
                 "SELECT COALESCE(SUM([TalentPointsGranted]), 0) "
                 "FROM [_Template_TalentXPLevelSkill] WHERE [Level] <= ?",
-                (max(1, int(level)),),
+                (max(0, int(level)),),
             ).fetchone()[0]
         return max(0, int(value))
 

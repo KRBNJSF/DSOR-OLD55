@@ -965,6 +965,22 @@ class MonsterCombatant:
     # NoTurnStaticStrategy statue traps (gameplay/map_hazards.py) shoot along
     # their authored facing whenever a player is near, never at the player.
     fixed_direction: bool = False
+    # Tegan's boss summons and its authored broodling guards are encounter
+    # adds with no reward table, even if the template has fallback loot data.
+    no_loot: bool = False
+
+
+_TEGAN_NO_LOOT_ADD_TEMPLATES = frozenset({
+    "pw016_01_add_buzzsaw_01",
+    "pw016_01_normal_dragon_brood_warrior_pw_event",
+})
+
+
+def _monster_has_no_loot(map_id: str, template_id: str) -> bool:
+    return (
+        str(map_id).casefold() == "pw016_teganswall_01_dun"
+        and str(template_id).casefold() in _TEGAN_NO_LOOT_ADD_TEMPLATES
+    )
 
 
 def _monster_health_after_damage(
@@ -1366,6 +1382,10 @@ class PendingPlayerHit:
     # The victim's radius that the cast selected it with, when not its
     # capsule (a cone measures the ActorShapeId radius).
     area_contact_radius: float | None = None
+    # Transform used to accept a spatial hit at cast time. Delayed area
+    # impacts may also use movement published after the cast, but must not
+    # retroactively hit a monster from an older point in its path.
+    target_contact_position: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -2202,6 +2222,9 @@ class LocalCombatState:
                 ) and fires_fixed_direction(
                     encounter.static_database_path, monster.template_id,
                 ),
+                no_loot=_monster_has_no_loot(
+                    encounter.map_id, monster.template_id,
+                ),
             )
         if set(result) != set(encounter.actor_ids):
             raise ValueError("monster spawn batch and encounter actor ids differ")
@@ -2459,6 +2482,9 @@ class LocalCombatState:
                 ) and fires_fixed_direction(
                     self.encounter.static_database_path,
                     monster.template_id,
+                ),
+                no_loot=_monster_has_no_loot(
+                    self.encounter.map_id, monster.template_id,
                 ),
             )
             self.monsters[actor_id] = combatant
@@ -3266,6 +3292,17 @@ class LocalCombatState:
 
     @staticmethod
     def _preferred_stop_distance(monster: MonsterCombatant) -> float:
+        # Large actors can have a much wider rendered/navigation footprint
+        # than their physics capsule. Keep their body outside the player by
+        # using the larger authored radius when steering toward melee range.
+        body_radius = max(
+            max(0.0, float(monster.collision_radius)),
+            max(0.0, float(monster.target_radius or 0.0)),
+        )
+        body_clearance = max(
+            MONSTER_STOP_DISTANCE,
+            body_radius + 0.75,
+        )
         has_melee = any(
             attack.command_id in {SKILL_COMMAND, TARGET_SKILL_COMMAND}
             and attack.attack_range <= 8.0
@@ -3277,10 +3314,10 @@ class LocalCombatState:
             TARGET_POINT_BULLET_SKILL_COMMAND,
         }:
             return max(
-                MONSTER_STOP_DISTANCE,
+                body_clearance,
                 monster.attack.attack_range * RANGED_STANDOFF_RATIO,
             )
-        return MONSTER_STOP_DISTANCE
+        return body_clearance
 
     def _load_player_skill_geometry(
         self, skill_index: int
@@ -9048,7 +9085,7 @@ class LocalCombatState:
         )
 
     def _recent_monster_path(
-        self, monster: MonsterCombatant,
+        self, monster: MonsterCombatant, *, since: float | None = None,
     ) -> tuple[tuple[float, float, float], ...]:
         """Published positions a client may still be drawing, newest first.
 
@@ -9073,7 +9110,9 @@ class LocalCombatState:
             + 0.5
         )
         path = []
-        for _stamp, position in trail:
+        for stamp, position in trail:
+            if since is not None and stamp + 1e-9 < float(since):
+                continue
             if path and math.hypot(
                 position[0] - path[-1][0], position[2] - path[-1][2]
             ) > longest_step:
@@ -9091,6 +9130,10 @@ class LocalCombatState:
         current: tuple[float, float, float],
         collision_radius: float,
         visible_position: tuple[float, float, float] | None = None,
+        *,
+        include_recent_path: bool = True,
+        expected_forward: float | None = None,
+        recent_path_since: float | None = None,
     ) -> tuple[float, float]:
         """Collide with authoritative movement and this viewer's last snapshot.
 
@@ -9114,13 +9157,16 @@ class LocalCombatState:
         ]
         # Lag compensation: the path published over the last moments, which
         # is where this viewer may still be drawing the monster.
-        path = self._recent_monster_path(monster)
-        candidates.extend(
-            self._swept_monster_ray_proximity(
-                origin, aim_x, aim_z, maximum_range, older, newer,
+        if include_recent_path:
+            path = self._recent_monster_path(
+                monster, since=recent_path_since,
             )
-            for newer, older in zip(path, path[1:])
-        )
+            candidates.extend(
+                self._swept_monster_ray_proximity(
+                    origin, aim_x, aim_z, maximum_range, older, newer,
+                )
+                for newer, older in zip(path, path[1:])
+            )
         if visible_position is not None:
             visible = tuple(float(value) for value in visible_position)
             candidates.append(
@@ -9139,6 +9185,13 @@ class LocalCombatState:
             if value[1] <= max(0.0, float(collision_radius)) + 1e-9
         )
         if colliding:
+            if expected_forward is not None:
+                return min(
+                    colliding,
+                    key=lambda value: (
+                        abs(value[0] - float(expected_forward)), value[1]
+                    ),
+                )
             return min(colliding, key=lambda value: (value[0], value[1]))
         return min(candidates, key=lambda value: (value[1], value[0]))
 
@@ -9230,6 +9283,7 @@ class LocalCombatState:
             current,
             collision_radius,
             visible_position,
+            include_recent_path=False,
         )
         return max(0.0, min(maximum_range, forward))
 
@@ -9351,6 +9405,7 @@ class LocalCombatState:
                         if visible_actor_positions is not None
                         else None
                     ),
+                    include_recent_path=False,
                 )
                 if miss_distance > collision_radius:
                     continue
@@ -9527,6 +9582,42 @@ class LocalCombatState:
                 # one-pass ordering, including actors newly within reach.
                 candidates = occupied.nearby(result, clearance, after=index)
         return result
+
+    @staticmethod
+    def _keep_target_clearance(
+        actor_id: int,
+        destination: tuple[float, float, float],
+        target_position: tuple[float, float, float],
+        clearance: float,
+        fallback_position: tuple[float, float, float],
+    ) -> tuple[float, float, float]:
+        """Keep collision steering from pushing a large actor into its target."""
+
+        dx = destination[0] - target_position[0]
+        dz = destination[2] - target_position[2]
+        distance = math.hypot(dx, dz)
+        if distance >= clearance:
+            return destination
+        if distance > 1e-6:
+            away_x, away_z = dx / distance, dz / distance
+        else:
+            dx = fallback_position[0] - target_position[0]
+            dz = fallback_position[2] - target_position[2]
+            distance = math.hypot(dx, dz)
+            if distance > 1e-6:
+                away_x, away_z = dx / distance, dz / distance
+            else:
+                away_x = -1.0 if int(actor_id) & 1 else 1.0
+                away_z = 0.0
+        correction = max(0.0, float(clearance)) - math.hypot(
+            destination[0] - target_position[0],
+            destination[2] - target_position[2],
+        )
+        return (
+            destination[0] + away_x * correction,
+            destination[1],
+            destination[2] + away_z * correction,
+        )
 
     def _advance_on_cached_route(
         self,
@@ -10305,6 +10396,18 @@ class LocalCombatState:
                         home,
                         reset_radius,
                     )
+                    candidate = self._keep_target_clearance(
+                        actor_id,
+                        candidate,
+                        player_position,
+                        preferred_stop_distance,
+                        start,
+                    )
+                    candidate = self._clamp_to_territory(
+                        candidate,
+                        home,
+                        reset_radius,
+                    )
                     correction_x = candidate[0] - start[0]
                     correction_z = candidate[2] - start[2]
                     correction = math.hypot(correction_x, correction_z)
@@ -10417,6 +10520,19 @@ class LocalCombatState:
                             reason="its path crosses a travel stone's safe zone",
                         )
                     destination = start
+                if not returning_home:
+                    destination = self._keep_target_clearance(
+                        actor_id,
+                        destination,
+                        player_position,
+                        preferred_stop_distance,
+                        start,
+                    )
+                    destination = self._clamp_to_territory(
+                        destination,
+                        home,
+                        reset_radius,
+                    )
             maximum_step = monster.run_speed * movement_elapsed
             destination = self.ground_monster_position(
                 actor_id,
@@ -10585,6 +10701,7 @@ class LocalCombatState:
         geometry = geometry or self._load_player_skill_geometry(skill_index)
         if geometry is None:
             return None
+        planning_time = time.perf_counter() if now is None else float(now)
         if modifier_sources:
             geometry = self._modified_player_skill_geometry(geometry, modifier_sources)
         origin = self.encounter.coordinate_frame.wire_to_world(player_position)
@@ -10617,6 +10734,7 @@ class LocalCombatState:
                 contact = self._viewer_monster_ray_proximity(
                     origin, direction[0] / length, direction[2] / length,
                     reach, monster, position, contact_radius, visible.get(actor_id),
+                    include_recent_path=False,
                 )
             impact_count = geometry.impact_count
             if self.monster_status_effects.get(actor_id):
@@ -10627,7 +10745,9 @@ class LocalCombatState:
                                          visible.get(actor_id), contact, impact_count, monster.target_radius,
                                          projectile_contact_radius=contact_radius,
                                          recent_positions=(
-                                             self._recent_monster_path(monster)
+                                             self._recent_monster_path(
+                                                 monster, since=planning_time,
+                                             )
                                              if spatial else ()
                                          )))
         entities.extend(additional_entities)
@@ -11036,6 +11156,7 @@ class LocalCombatState:
                         else 0.0
                     )
                 ),
+                target_contact_position=tuple(monster.observed_position),
                 damage_modifier=target_geometry.damage_modifier,
                 damage_type=target_geometry.damage_type,
                 player_minimum_damage=(
@@ -11076,7 +11197,7 @@ class LocalCombatState:
             dict[int, tuple[float, float, float]] | None
         ) = None,
     ) -> float | None:
-        """Return time to collision, cancelling a fixed projectile that misses."""
+        """Return time to collision, cancelling fixed projectiles that miss or pass."""
 
         key = (int(source_actor_id), int(cast_id), int(impact_index))
         pending = self.pending_runtime_player_hits.get(key)
@@ -11109,13 +11230,20 @@ class LocalCombatState:
             pending.projectile_radius,
             projectile_velocity=pending.projectile_velocity,
         )
+        projectile_progress = max(
+            0.0, current_time - pending.emitted_at,
+        ) * pending.projectile_velocity
+        step_distance = pending.projectile_velocity / SERVER_TICKS_PER_SECOND
         # Bullet StartOffset is a visual muzzle position in front of the
         # caster. A target between the player capsule and that muzzle has
         # already been crossed at emission; validating only the forward ray
         # from ``origin`` incorrectly treats that close target as being
         # behind the projectile. Test the authored player-to-muzzle sweep
         # before applying the ordinary travelling-projectile checks.
-        if pending.spawn_sweep_distance > 1e-6:
+        if (
+            pending.spawn_sweep_distance > 1e-6
+            and projectile_progress <= step_distance + 1e-6
+        ):
             sweep_start = (
                 pending.origin[0]
                 - pending.direction[0] * pending.spawn_sweep_distance,
@@ -11132,11 +11260,12 @@ class LocalCombatState:
                 current,
                 radius,
                 visible_position,
+                include_recent_path=False,
             )
             if sweep_miss <= radius:
                 return 0.0
 
-        _forward, miss_distance = self._viewer_monster_ray_proximity(
+        forward, miss_distance = self._viewer_monster_ray_proximity(
             pending.origin,
             pending.direction[0],
             pending.direction[1],
@@ -11145,8 +11274,19 @@ class LocalCombatState:
             current,
             radius,
             visible_position,
+            recent_path_since=pending.emitted_at,
+            expected_forward=projectile_progress,
         )
         if miss_distance > radius:
+            del self.pending_runtime_player_hits[key]
+            return None
+        contact_entry = max(0.0, forward - radius)
+        contact_exit = min(
+            max(0.0, pending.maximum_range), forward + radius,
+        )
+        if projectile_progress + step_distance < contact_entry:
+            return (contact_entry - projectile_progress) / pending.projectile_velocity
+        if projectile_progress > contact_exit + step_distance:
             del self.pending_runtime_player_hits[key]
             return None
         return 0.0
@@ -13247,7 +13387,17 @@ class LocalCombatState:
                 if pending.area_contact_radius is None
                 else pending.area_contact_radius
             )
-            samples = (current, *self._recent_monster_path(monster)) if current is not None else ()
+            samples = tuple(
+                sample
+                for sample in (
+                    pending.target_contact_position,
+                    current,
+                    *self._recent_monster_path(
+                        monster, since=pending.emitted_at,
+                    ),
+                )
+                if sample is not None
+            )
             if pending.skill_index >= 0:
                 pending_geometry = self._load_player_skill_geometry(pending.skill_index)
             else:

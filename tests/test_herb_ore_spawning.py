@@ -112,7 +112,7 @@ class HerbOreSpawningTests(unittest.TestCase):
         self.assertTrue(prop_ore.always_present)
         self.assertTrue(prop_ore.network_prop)
 
-    def test_dungeon_runtime_spawns_deduplicated_ores_and_herbs(self):
+    def test_dungeon_runtime_selects_subset_of_ores_and_herbs(self):
         content = load_map_event_content(DEFAULT_STATIC_DB_PATH, "a0402_culttower01")
         catalog = load_map_signal_catalog(DEFAULT_STATIC_DB_PATH)
         runtime = MapEventRuntime(content, catalog, ("test_session",), frozenset())
@@ -121,9 +121,11 @@ class HerbOreSpawningTests(unittest.TestCase):
         published_ores = [p for p in published if p.definition.template_id.startswith("ore_")]
         published_herbs = [p for p in published if p.definition.template_id.startswith("herb_")]
 
-        # In a0402_culttower01, there are 6 distinct ore locations and 36 distinct herb locations.
-        self.assertEqual(len(published_ores), 6)
-        self.assertEqual(len(published_herbs), 36)
+        # Keep 20-40% of the 6 ore and 36 herb locations authored on this map.
+        self.assertGreaterEqual(len(published_ores), 2)
+        self.assertLessEqual(len(published_ores), 3)
+        self.assertGreaterEqual(len(published_herbs), 8)
+        self.assertLessEqual(len(published_herbs), 15)
 
         # Check all published props have unique prop IDs
         prop_ids = [p.definition.prop_id for p in published]

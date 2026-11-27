@@ -231,6 +231,99 @@ def main() -> int:
                     with client_addresses_lock:
                         client_addresses.pop(int(request["tunnel_port"]), None)
                     response = {"ok": True}
+                elif operation == "admin_snapshot":
+                    from dso_server.services.admin_live import ready
+
+                    characters = []
+                    for session in server.session_snapshot():
+                        with session.flow_lock:
+                            character = session.gameplay_character
+                            if (not session.connected or not session.gameplay_mode
+                                    or character is None or session.gameplay_presence_departed
+                                    or getattr(session, "retired", False)):
+                                continue
+                            character_id = int(character.character_id)
+                            map_id = session.gameplay_map
+                            is_ready = ready(session, character_id)
+                        characters.append({
+                            "character_id": character_id,
+                            "map_id": map_id,
+                            "ready": bool(is_ready and server.is_session_current(session)),
+                        })
+                    response = {"ok": True, "characters": characters}
+                elif operation == "admin_quest_action":
+                    from dso_server.services.admin_live import ready
+                    from dso_server.services.admin_quest_actions import (
+                        complete_active_quests_locked,
+                        complete_ammon_parallel_world_quests_locked,
+                        replay_completed_quest_locked,
+                    )
+
+                    try:
+                        character_id = int(request["character_id"])
+                        action = request.get("action")
+                        payload = request.get("payload")
+                        if action not in {"complete_active", "complete_ammon_pw", "replay_quest"}:
+                            raise ValueError("unknown live quest action")
+                        if not isinstance(payload, dict):
+                            raise ValueError("invalid live quest action")
+                    except (KeyError, TypeError, ValueError) as exc:
+                        response = {"ok": False, "error": str(exc)}
+                    else:
+                        target = None
+                        for session in server.session_snapshot():
+                            with session.flow_lock:
+                                character = session.gameplay_character
+                                matches = (
+                                    character is not None
+                                    and int(character.character_id) == character_id
+                                    and session.connected and session.gameplay_mode
+                                    and not session.gameplay_presence_departed
+                                    and not getattr(session, "retired", False)
+                                )
+                            if matches:
+                                target = session
+                                break
+                        if target is None:
+                            response = {"ok": True, "found": False}
+                        elif not server.is_session_current(target):
+                            response = {
+                                "ok": True, "found": True, "ready": False,
+                            }
+                        else:
+                            try:
+                                with target.gameplay_mutation_lock:
+                                    with target.flow_lock:
+                                        is_ready = ready(target, character_id)
+                                    if not is_ready or not server.is_session_current(target):
+                                        response = {
+                                            "ok": True, "found": True, "ready": False,
+                                        }
+                                    else:
+                                        if action == "complete_active":
+                                            result = complete_active_quests_locked(
+                                                server, target, character_id,
+                                            )
+                                        elif action == "replay_quest":
+                                            result = replay_completed_quest_locked(
+                                                server, target, character_id,
+                                                payload.get("quest_id"),
+                                            )
+                                        else:
+                                            result = complete_ammon_parallel_world_quests_locked(
+                                                server, target, character_id,
+                                                payload.get("quest_ids"),
+                                                payload.get("stamp"),
+                                            )
+                                        response = {
+                                            "ok": True, "found": True,
+                                            "ready": True, "result": result,
+                                        }
+                            except ValueError as exc:
+                                response = {
+                                    "ok": True, "found": True,
+                                    "ready": True, "action_error": str(exc),
+                                }
                 elif operation == "shutdown":
                     response = {"ok": True}
                     stop_event.set()

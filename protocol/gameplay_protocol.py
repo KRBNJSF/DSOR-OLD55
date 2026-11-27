@@ -717,15 +717,19 @@ class InventoryItemAction:
         return selector == 1
 
     @property
-    def insertion_socket_index(self) -> int:
-        """Return the socket selected by insert-gem action ``0x0211``."""
+    def insertion_socket_index(self) -> int | None:
+        """Return a requested socket, or ``None`` for first-free insertion."""
 
         if self.operation != 0x11 or self.argument_count != 2:
             raise ValueError(
                 "insertion_socket_index requires insert-gem operation 0x11 "
                 "with two arguments"
             )
-        return self.arguments[1]
+        socket_index = self.arguments[1]
+        # The R225 client sends UINT32_MAX when the context-menu action does
+        # not target a particular socket. The inventory mutation already
+        # supports ``None`` by choosing the first empty compatible socket.
+        return None if socket_index == 0xFFFFFFFF else socket_index
 
 
 def decode_inventory_item_action(payload: bytes) -> InventoryItemAction:

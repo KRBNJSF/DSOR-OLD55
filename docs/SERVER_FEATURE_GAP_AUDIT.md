@@ -758,13 +758,13 @@ applies the level-band divisor of 200. It also invokes `ComputeUpgradePrice`
 to validate how many Glyphs of Power were spent. The server supports items
 upgraded by its R225 Smith/Enchanter service: each item records a server-only
 original level in account persistence; removal returns it to that level,
-refunds the level difference as Glyphs of Power, and charges the R225
-level-band price in Gold/Silver/Copper. The server rejects equipped items,
-invalid or duplicate IDs, insufficient Gold, and items without server-tracked
-upgrade provenance. This avoids guessing the base-level and spent-glyph
-fields for untouched retail items, so Glyph Removal for items upgraded outside
-this server remains an open compatibility gap. Client preview values are not
-treated as authoritative.
+refreshes its melting value, refunds the level difference as Glyphs of Power,
+and charges the R225 level-band price in Gold. Equipped and bagged items are
+supported; invalid or duplicate IDs, insufficient Gold, and items without
+server-tracked upgrade provenance are rejected. This avoids guessing the
+base-level and spent-glyph fields for untouched retail items, so Glyph Removal
+for items upgraded outside this server remains an open compatibility gap.
+Client preview values are not treated as authoritative.
 
 ## Existing implementation that should be retained
 

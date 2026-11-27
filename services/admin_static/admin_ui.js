@@ -260,6 +260,12 @@ export function searchAsYouType(input, action, results) {
     if (input.isConnected) announce(`${count} ${count === 1 ? "result" : "results"}`);
   }));
 }
+export function requireSearchQuery(input, results, minLength = 2) {
+  const query = input.value.trim();
+  if (query.length >= minLength) return query;
+  results.innerHTML = `<p class="help">Enter at least ${minLength} characters to search.</p>`;
+  return null;
+}
 export function pager(data, route) {
   const {total, offset, limit} = data, pages = Math.ceil(total / limit), current = Math.floor(offset / limit) + 1;
   const go = (label, page, show) => show ? `<a id="pager-${label.toLowerCase()}" href="${esc(href(route.path, {...route.params, offset: (page - 1) * limit || ""}))}">${label}</a>` : "";

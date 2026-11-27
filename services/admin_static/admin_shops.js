@@ -1,5 +1,5 @@
 import { $, esc, api, link, navigate, table, section, facts, stats, tabs, toolbar,
-  bindSearch, searchAsYouType, pager, collectionPanel, collectionWorkspace, collectionRecords, isLegacyInterface, formError, confirmAction, notice } from "./admin_ui.js";
+  bindSearch, requireSearchQuery, pager, collectionPanel, collectionWorkspace, collectionRecords, isLegacyInterface, formError, confirmAction, notice } from "./admin_ui.js";
 
 const query = params => new URLSearchParams({limit: 50, ...params});
 const priceFields = [
@@ -145,7 +145,9 @@ export async function npcShopPage(route, {cashShop = false} = {}) {
       finally { button.disabled = false; }
     });
     async function findItems() {
-      const button = $("#npc-item-find"), queryText = $("#npc-item-search").value.trim(); button.disabled = true;
+      const queryText = requireSearchQuery($("#npc-item-search"), $("#npc-item-results"));
+      if (!queryText) return;
+      const button = $("#npc-item-find"); button.disabled = true;
       try {
         const found = await api(`/api/items?${new URLSearchParams({q: queryText, limit: 10})}`);
         $("#npc-item-results").innerHTML = table(["Item", "Template", "Select"], found.rows.map(item => [
@@ -159,7 +161,6 @@ export async function npcShopPage(route, {cashShop = false} = {}) {
     }
     if ($("#npc-item-find")) {
       $("#npc-item-find").addEventListener("click", findItems);
-      searchAsYouType($("#npc-item-search"), findItems, $("#npc-item-results"));
       $("#npc-item-search").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); findItems(); } });
     }
     $("#shop-offer-form")?.addEventListener("submit", async event => {

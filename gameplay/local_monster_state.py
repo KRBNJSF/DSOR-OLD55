@@ -38,6 +38,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 from dso_server.gameplay.local_map_state import (
     MapCoordinateFrame,
+    _active_client_map_database_path,
     _enabled_event_set_ids,
     active_local_map_event_flags,
     load_map_coordinate_frame,
@@ -2753,8 +2754,13 @@ def _load_spawn_areas(
                 map_difficulty_variations,
             )
 
+            map_path = Path(file_name)
+            variation_path = (
+                _active_client_map_database_path(map_path.stem)
+                or map_path
+            )
             difficulty_variations = map_difficulty_variations(
-                Path(file_name)
+                variation_path
             )
     except sqlite3.Error:
         pass
@@ -3368,11 +3374,28 @@ def _load_dynamic_monster_encounter(
             active_local_map_event_flags(map_id, active_event_flags),
             map_id=map_id,
         )
+        from dso_server.gameplay.map_event_state import (
+            map_difficulty_variations,
+            selected_variation_tier,
+        )
+        variation_path = (
+            _active_client_map_database_path(str(map_id))
+            or map_database_path(static_database_path, map_id)
+        )
+        difficulty_variations = map_difficulty_variations(variation_path)
+        variation_tiers: dict[int, set[int]] = {}
+        for family, tier in difficulty_variations.values():
+            variation_tiers.setdefault(int(family), set()).add(int(tier))
+        chosen_variation_tiers = {
+            family: selected_variation_tier(tiers, scaling_difficulty)
+            for family, tiers in variation_tiers.items()
+        }
         authored_fixed_rows = tuple(database.execute(
             """
             SELECT rowid, Transform, COALESCE(NpcId, ''),
                    COALESCE(EventSetRow, -1), COALESCE(_ID, ''),
-                   COALESCE(Rank, ''), COALESCE(RespawnTime, 0)
+                   COALESCE(Rank, ''), COALESCE(RespawnTime, 0),
+                   COALESCE(ParentNodeIndex, 0)
             FROM _Instance_SpawnPoint
             WHERE COALESCE(AlliedToPlayer, 0)=0
               AND (
@@ -3390,8 +3413,14 @@ def _load_dynamic_monster_encounter(
         fixed_respawn_delays = {}
         for (
             row_id, transform, npc_id, event_set, object_id, authored_rank,
-            respawn_time,
+            respawn_time, parent_node_index,
         ) in authored_fixed_rows:
+            variation = difficulty_variations.get(int(parent_node_index or 0))
+            if variation is not None and (
+                chosen_variation_tiers.get(int(variation[0]))
+                != int(variation[1])
+            ):
+                continue
             template_id = str(npc_id or "").strip()
             if not template_id:
                 template_id = _AUTHORED_SPAWNPOINT_TEMPLATE_OVERRIDES.get(
@@ -3536,14 +3565,15 @@ def _load_dynamic_monster_encounter(
             # provide the ordinary population. Never bypass those gates.
             and str(map_id).casefold() != 'pw001_grimmagstone_01_dun'
         ):
-            # This legacy fallback is only for ordinary fixed actors. Bosses
-            # behind an EventSet must wait for the map event that owns their
-            # phase; pulling every gated row into an entry encounter can place
-            # multiple Sargon/Grimmag variants on the same authored point.
+            # Legacy fallback may recover ordinary fixed actors, but must not
+            # open a closed EventSet. The previous non-boss-only filter pulled
+            # every inactive seasonal, quest, and local-event mob into the
+            # map-entry population on maps whose authored fixed population was
+            # entirely gated (including Eternal Grove).
             fixed_rows = tuple(
                 row for row in all_fixed_rows
                 if int(row[3]) == -1
-                or not is_boss_spawn_template(
+                and not is_boss_spawn_template(
                     static_database_path, str(row[2]),
                 )
             )

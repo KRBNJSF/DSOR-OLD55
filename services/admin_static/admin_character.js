@@ -48,7 +48,7 @@ function identitySection(p, range, online) {
   const level = range ? `<label>Level<input name="level" type="number" min="${range[0]}" max="${range[1]}" step="1" value="${p.level}"><small>This class can be between level ${range[0]} and ${range[1]}. Experience is set to the start of the new level.</small></label>`
     : `<label>Level<input name="level" type="number" value="${p.level}" disabled><small>This class has no authored levels to choose from.</small></label>`;
   const characterClass = `<label>Class<select name="class_id" ${online ? "disabled" : ""}>${classes.map((name, id) =>
-    `<option value="${id}" ${p.class_id === id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select><small>${online ? "Class can only be changed while the character is offline." : "Other class-specific item variants are converted when an equivalent exists."}</small></label>`;
+    `<option value="${id}" ${p.class_id === id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select><small>${online ? "Class can only be changed while the character is offline." : "Class-specific gear is converted when possible; talents and skill shortcuts reset."}</small></label>`;
   return section("Character identity", `<form id="identity-form" class="form-page">
     <fieldset class="form-section"><legend>Identity</legend><div class="form-grid">
       <label>Name<input name="name" type="text" maxlength="32" value="${esc(p.name)}" autocomplete="off" spellcheck="false" dir="auto"><small>Up to 32 characters, no leading or trailing spaces. No other character may already use it.</small></label>
@@ -241,6 +241,50 @@ function mainQuestSection() {
     <div class="form-actions"><button type="submit">Complete all main quests except CE 2026</button>
       <button id="complete-act-main-quests" type="button" class="secondary">Complete Act main quests only</button>
       <button id="undo-main-quests" type="button" class="secondary danger">Undo completed main quests</button></div></form>`);
+}
+
+function replayQuestSection(questLog) {
+  const completed = Object.entries(questLog || {})
+    .filter(([, progress]) => Number(progress?.state) === 2)
+    .sort(([left], [right]) => left.localeCompare(right));
+  const options = completed.map(([questId]) =>
+    `<option value="${esc(questId)}">${esc(questId)}</option>`).join("");
+  return section("Replay a completed quest", `<form id="replay-quest-form" class="form-page">
+    <fieldset class="form-section"><legend>Quest progress</legend>
+      <p class="help">Reset one completed quest so it can be accepted and played again. Previously earned rewards and permanent map unlocks remain unchanged.</p>
+      <label for="replay-quest-id">Completed quest</label>
+      <select id="replay-quest-id" name="quest_id" required ${completed.length ? "" : "disabled"}>
+        ${completed.length ? `<option value="">Select a quest</option>${options}` : '<option value="">No completed quests</option>'}
+      </select>
+    </fieldset>
+    <p id="replay-quest-error" class="error-text" role="alert"></p>
+    <div class="form-actions"><button type="submit" ${completed.length ? "" : "disabled"}>Reset selected quest</button></div>
+  </form>`);
+}
+
+function bindReplayQuest(id) {
+  $("#replay-quest-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.target, button = form.querySelector("button[type=submit]");
+    const questId = String(new FormData(form).get("quest_id") || "").trim();
+    if (!questId) return;
+    button.disabled = true;
+    try {
+      const reason = await confirmAction("Reset this completed quest?",
+        `${questId} will be removed from the quest log and can be accepted again. Earned rewards and permanent map unlocks will remain.`,
+        "Reset quest");
+      if (reason === null) return;
+      const result = await api(`/api/characters/${id}/replay-quest`, {
+        quest_id: questId, reason,
+      });
+      notice(`Reset ${result.quest_id}; it can now be played again.`);
+      window.dispatchEvent(new Event("reload-page"));
+    } catch (error) {
+      const target = $("#replay-quest-error");
+      if (target) { target.textContent = error.message; target.scrollIntoView({block: "nearest"}); }
+      else notice(error.message, true);
+    } finally { button.disabled = false; }
+  });
 }
 
 function bindMainQuests(id) {
@@ -589,11 +633,12 @@ export async function characterPage(route) {
     ])) + section("Talent selections", tree(s.talent_categories)) + '</div>';
     result.html += section("Quest log", recordTable("quests", "quests", "Quest", Object.entries(s.quest_log || {}),
         {state: value => esc(questStates[value] ?? value)}, [["State", 1, "quest_state"]])) +
+      replayQuestSection(s.quest_log) +
       section("Achievements", recordTable("achievements", "achievements", "Achievement", Object.entries(s.achievements || {}))) +
       '<div class="columns">' + section("Events", tree({progress: s.event_progress, participation: s.event_participation})) +
       section("Talent presets", tree({skills: s.skill_talent_presets, categories: s.category_talent_presets})) + '</div>';
     result.html += allAchievementsSection() + mainQuestSection() + ammonPWQuestSection();
-    result.mount = () => { bindAllAchievements(id); bindMainQuests(id); bindAmmonPWQuests(id); };
+    result.mount = () => { bindAllAchievements(id); bindMainQuests(id); bindReplayQuest(id); bindAmmonPWQuests(id); };
   } else if (tab === "state") {
     result.html += '<div class="columns">' + section("Position and map access", tree({map: s.map_id, position: s.position, last_visited_town: s.last_visited_town,
       map_access: s.map_access_id, map_difficulty: s.map_difficulty, scaling_difficulty: s.scaling_difficulty, unlocked_maps: s.unlocked_maps})) +

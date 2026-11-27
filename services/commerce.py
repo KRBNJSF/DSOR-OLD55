@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import partial
 import sqlite3
+import time
 
 from dso_server.protocol.reward_protocol import (
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
@@ -810,9 +811,9 @@ class CommerceService:
             self, s: Session, payload: bytes) -> None:
         """Buy Glyphs of Power with Andermant (command ``0x0056``).
 
-        The client sends the number of glyphs it wants; the Andermant cost is
-        derived from ``_Globals.AndermantGCConversionFactor`` (glyphs per
-        Andermant). Nothing changes unless the wallet can pay.
+        Standalone conversion uses ``_Globals``. A conversion opened from a
+        rejected item-upgrade quote uses that target level's PriceFactor.
+        Nothing changes unless the wallet can pay.
         """
 
         try:
@@ -838,23 +839,137 @@ class CommerceService:
                 f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: {exc}'
             )
             return
-        cost = _andermant_cost_for_glyphs(glyphs, factor)
+        factor_source = "_Globals.AndermantGCConversionFactor"
         with s.flow_lock:
             currency = copy.deepcopy(s.gameplay_currency_state)
             character = s.gameplay_character
             actor_id = CharacterService._commerce_actor_id(s)
+            pending_upgrade = s.gameplay_pending_item_upgrade_conversion
+            recent_item_action = s.gameplay_client_command_state.get(0x0055)
+            inventory = s.gameplay_inventory
+            s.gameplay_pending_item_upgrade_glyph_quote = None
+            shop_id = str(
+                getattr(s, "gameplay_interaction_npc_shop_id", "") or ""
+            ).casefold()
         if currency is None or character is None:
             print(
                 f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion '
                 'before player initialization'
             )
             return
+        if pending_upgrade is None and (
+            recent_item_action is not None
+            and int(getattr(recent_item_action, "operation", -1)) == 0x14
+            and int(getattr(recent_item_action, "argument_count", 0)) == 1
+            and inventory is not None
+        ):
+            selected_item = next(
+                (
+                    item for item in inventory.items
+                    if int(item.item_id)
+                    == int(recent_item_action.item_id)
+                ),
+                None,
+            )
+            if selected_item is not None:
+                base_level = int(
+                    getattr(selected_item, "upgrade_base_level", 0)
+                ) or int(selected_item.item_level)
+                target_level = (
+                    base_level + int(recent_item_action.arguments[0])
+                )
+                if target_level > int(selected_item.item_level):
+                    pending_upgrade = (
+                        target_level,
+                        "Enchanter" if "enchant" in shop_id else "Smith",
+                    )
+                    with s.flow_lock:
+                        if s.gameplay_pending_item_upgrade_conversion is None:
+                            s.gameplay_pending_item_upgrade_conversion = (
+                                pending_upgrade
+                            )
+        upgrade_glyph_quote_total = None
+        if pending_upgrade is not None:
+            from dso_server.protocol.item_upgrade_protocol import (
+                item_upgrade_andermant_price_factor,
+            )
+
+            target_level, price_kind = pending_upgrade
+            factor_source = f"{price_kind} PriceFactor at level {target_level}"
+            try:
+                factor = item_upgrade_andermant_price_factor(
+                    self.static_database_path,
+                    target_level=target_level,
+                    price_kind=price_kind,
+                )
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                print(
+                    f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
+                    f'{exc}'
+                )
+                return
+            upgrade_glyph_quote_total = (
+                int(currency.glyph_of_power) + glyphs
+            )
+        elif "smith" in shop_id or "enchant" in shop_id:
+            from dso_server.protocol.item_upgrade_protocol import (
+                maximum_item_upgrade_andermant_price_factor,
+            )
+
+            price_kind = "Enchanter" if "enchant" in shop_id else "Smith"
+            factor_source = f"{price_kind} maximum PriceFactor (workbench context)"
+            try:
+                factor = maximum_item_upgrade_andermant_price_factor(
+                    self.static_database_path,
+                    price_kind=price_kind,
+                )
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                print(
+                    f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
+                    f'{exc}'
+                )
+                return
+            upgrade_glyph_quote_total = (
+                int(currency.glyph_of_power) + glyphs
+            )
+        elif (
+            inventory is not None
+            and glyphs >= 1_000_000
+            and glyphs > int(currency.glyph_of_power)
+        ):
+            # R225's Buy Now command carries only a glyph amount, even when
+            # launched from a bulk item-upgrade panel. Large shortfalls are
+            # therefore recognized here and charged with the maximum authored
+            # upgrade PriceFactor (10 at the panel's high target levels).
+            from dso_server.protocol.item_upgrade_protocol import (
+                maximum_item_upgrade_andermant_price_factor,
+            )
+
+            price_kind = "Smith"
+            factor_source = (
+                "Smith maximum PriceFactor (large bulk-upgrade shortfall)"
+            )
+            try:
+                factor = maximum_item_upgrade_andermant_price_factor(
+                    self.static_database_path,
+                    price_kind=price_kind,
+                )
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                print(
+                    f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
+                    f'{exc}'
+                )
+                return
+            upgrade_glyph_quote_total = (
+                int(currency.glyph_of_power) + glyphs
+            )
+        cost = _andermant_cost_for_glyphs(glyphs, factor)
         andermant = int(currency.andermant)
         if cost > andermant:
             print(
                 f'[{GAMEPLAY_SERVICE_NAME}] rejected CurrencyConversion: '
                 f'{glyphs} glyphs cost {cost} Andermant; balance is '
-                f'{andermant}'
+                f'{andermant} (rate {factor:g}; {factor_source})'
             )
             return
         updated = replace(
@@ -868,6 +983,13 @@ class CommerceService:
         ), include_terminator=True)
         with s.flow_lock:
             s.gameplay_currency_state = updated
+            if s.gameplay_pending_item_upgrade_conversion == pending_upgrade:
+                s.gameplay_pending_item_upgrade_conversion = None
+            if upgrade_glyph_quote_total is not None:
+                s.gameplay_pending_item_upgrade_glyph_quote = (
+                    upgrade_glyph_quote_total,
+                    time.monotonic(),
+                )
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label='currency-conversion'
         )
@@ -879,7 +1001,7 @@ class CommerceService:
         )
         print(
             f'[{GAMEPLAY_SERVICE_NAME}] converted {cost} Andermant into '
-            f'{glyphs} glyphs of power (rate {factor:g}); '
+            f'{glyphs} glyphs of power (rate {factor:g}; {factor_source}); '
             f'{andermant - cost} Andermant, '
             f'{int(currency.glyph_of_power) + glyphs} glyphs remain'
         )
@@ -1741,6 +1863,24 @@ class CommerceService:
                     actor_id,
                 ),
             ))
+            if is_release225() and any(
+                definition.item_category.strip().casefold() == "pet"
+                for _entry, _offer, definition in purchases
+            ):
+                # Pet offers are persisted correctly by the delta above, but
+                # the live R225 inventory widget can keep the old item list
+                # cached until the next map initialization. Mirror the full
+                # authoritative inventory snapshot sent on map entry so the
+                # newly purchased pet appears immediately in the open client.
+                pet_inventory_refresh = clone_inventory_info(inventory)
+                pet_inventory_refresh.changed_item_ids = []
+                pet_inventory_refresh.field_158 = {}
+                pet_inventory_refresh.field_1e0 = False
+                commands.append(ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    pet_inventory_refresh,
+                    actor_id,
+                ))
             packet, packet_bits = encode_server_command_batch(
                 tuple(commands), include_terminator=True
             )

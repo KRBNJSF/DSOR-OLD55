@@ -114,7 +114,7 @@ def _validate_inherit(recipe, items, templates):
         raise ValueError("inheritance requires four items of the same equipment slot")
 
 
-def _validate_rarity_update(recipe, items, templates):
+def _validate_rarity_update(recipe, items, templates, *, rng):
     source_rarity = str(recipe.ingredient_rarity or "")
     if (recipe.crafting_recipe_type, source_rarity) not in _TARGET_RARITY:
         raise ValueError(f"unsupported rarity update from {source_rarity!r}")
@@ -130,7 +130,10 @@ def _validate_rarity_update(recipe, items, templates):
         raise ValueError(
             "rarity crafting requires three items of one slot and one different slot"
         )
-    output_slot = next(slot for slot, count in counts.items() if count == 3)
+    # The authored rule says the output slot is chosen from the consumed
+    # items. Sample an item, rather than a distinct slot, so three matching
+    # inputs carry 75% of the chance and the lone input carries 25%.
+    output_slot = rng.choice(slots)
     return tuple(sorted(output_slot))
 
 
@@ -155,7 +158,9 @@ def apply_dynamic_equipment_craft(
     if result_rarity is None:
         raise ValueError(f"unsupported dynamic recipe {recipe.resource_id!r}")
     if recipe.crafting_recipe_type == "UpdateRarity":
-        output_slots = _validate_rarity_update(recipe, items, templates)
+        output_slots = _validate_rarity_update(
+            recipe, items, templates, rng=rng,
+        )
         inherited_count = 0
     else:
         _validate_inherit(recipe, items, templates)

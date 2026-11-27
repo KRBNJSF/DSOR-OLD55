@@ -34,6 +34,7 @@ from dso_server.gameplay.dynamic_crafting import (
     is_dynamic_crafting_recipe,
 )
 from dso_server.protocol.inventory_economy_protocol import (
+    refresh_item_economy_values,
     resolve_crafting_ingredients,
 )
 from dso_server.gameplay.stickerbook_state import (
@@ -70,13 +71,10 @@ class InventoryInteractionService:
                 builder = InventoryMutationBuilder(inventory, next_item_id)
                 total_cost = 0
                 total_refund = 0
+                total_levels_reset = 0
                 changed_ids = []
                 for item_id in request.item_ids:
                     item = builder.item(item_id)
-                    if int(item_id) in builder.inventory.equipment_slots:
-                        raise ValueError(
-                            "equipped items cannot have glyphs removed"
-                        )
                     baseline = int(getattr(item, "upgrade_base_level", 0))
                     current = int(item.item_level)
                     if baseline <= 0 or current <= baseline:
@@ -85,9 +83,37 @@ class InventoryInteractionService:
                         )
                     difference = current - baseline
                     total_cost += baseline + difference // 200
-                    total_refund += difference
+                    total_levels_reset += difference
+                    glyphs_spent = max(
+                        0, int(getattr(item, "upgrade_glyphs_spent", 0))
+                    )
+                    if glyphs_spent <= 0:
+                        from dso_server.protocol.item_upgrade_protocol import (
+                            item_upgrade_glyph_spend_for_item,
+                        )
+
+                        shop_id = str(
+                            getattr(
+                                s, "gameplay_interaction_npc_shop_id", ""
+                            ) or ""
+                        ).casefold()
+                        price_kind = (
+                            "Enchanter" if "enchant" in shop_id else "Smith"
+                        )
+                        glyphs_spent = item_upgrade_glyph_spend_for_item(
+                            item,
+                            static_database_path=self.static_database_path,
+                            price_kind=price_kind,
+                        )
+                    total_refund += glyphs_spent
                     item.item_level = baseline
                     item.upgrade_base_level = 0
+                    item.upgrade_glyphs_spent = 0
+                    refresh_item_economy_values(
+                        self.static_database_path,
+                        item,
+                        force_melt_value=True,
+                    )
                     builder.changed_items.append(copy.deepcopy(item))
                     changed_ids.append(int(item_id))
                 if int(currency.gold) < total_cost:
@@ -145,8 +171,9 @@ class InventoryInteractionService:
             )
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] removed glyph upgrades from "
-                f"items {changed_ids}; reset {total_refund} levels, "
-                f"charged {total_cost} gold"
+                f"items {changed_ids}; returned {total_refund} Glyphs of "
+                f"Power, reset {total_levels_reset} levels, charged "
+                f"{total_cost} gold"
             )
 
     def _handle_salvage(self, s: Session, payload: bytes) -> None:
@@ -670,10 +697,6 @@ class InventoryInteractionService:
         if definition is not None and distance(definition) <= 8.0:
             return definition
 
-        # A quest-gated NPC can be clickable through the client's generic
-        # actor-zero lookup before the player is close enough for the usual
-        # interaction range. Resolve only a target revealed by this character's
-        # active quest, and only within a short approach radius.
         try:
             map_id = s.gameplay_map or DEFAULT_GAMEPLAY_MAP
             reveal = CharacterService._quest_reveal_flags(self, s, map_id)
@@ -769,10 +792,14 @@ class InventoryInteractionService:
             self, s, local_npc_info(definition),
             definition.template_id,
         )
-        with s.flow_lock:
-            s.gameplay_interaction_npc_shop_id = (
-                str(definition.shop_id or "").strip() or None
-            )
+        if int(actor_id) != 0:
+            # Actor zero is a proximity/map-load lookup, not the player's
+            # chosen workstation. Letting it replace this field can make the
+            # next item-upgrade request use the wrong Smith/Enchanter table.
+            with s.flow_lock:
+                s.gameplay_interaction_npc_shop_id = (
+                    str(definition.shop_id or "").strip() or None
+                )
         response = encode_npc_batch(NPCBatch((npc_info,)))
         s.send_reliable_ordered(
             response,

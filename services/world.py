@@ -12,6 +12,9 @@ from dso_server.protocol.world_loot_protocol import (
     inventory_loot_text_type,
 )
 from dso_server.protocol.gameplay_protocol import MOVE_COMMAND
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP, PREMIUM_MEMBERSHIP, membership_is_active,
+)
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
@@ -132,6 +135,20 @@ def _rollback_uncommitted_world_pickup_heal(
 
 class WorldService:
     """Movement, actor discovery, world loot, and vicinity state."""
+
+    @staticmethod
+    def _monster_publication_lock(s):
+        lock = getattr(s, "gameplay_monster_publication_lock", None)
+        if lock is not None:
+            return lock
+        # Keep lightweight Session stand-ins usable in offline tooling;
+        # production sessions initialize the lock in transport.py.
+        with s.flow_lock:
+            lock = getattr(s, "gameplay_monster_publication_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                s.gameplay_monster_publication_lock = lock
+        return lock
 
     @staticmethod
     def _pending_entrance_actor_ids(s, combat):
@@ -427,6 +444,21 @@ class WorldService:
         return MonsterSpawnBatch(tuple(kept))
 
     @staticmethod
+    def _publish_monster_spawn_batch(
+            viewer, combat, batch, *, label: str):
+        """Keep the client registration reservation ordered with its write."""
+
+        with CharacterService._monster_publication_lock(viewer):
+            batch = CharacterService._new_monster_batch_for_viewer(
+                viewer, combat, batch, label=label,
+            )
+            if batch is not None:
+                WorldService._send_monster_spawn_batch(
+                    viewer, batch, label=label,
+                )
+            return batch
+
+    @staticmethod
     def _send_monster_spawn_batch(
         viewer,
         batch: MonsterSpawnBatch,
@@ -540,6 +572,17 @@ class WorldService:
 
     @staticmethod
     def _cull_distant_monster_groups(
+            s: Session,
+            wire_position: tuple[float, float, float]) -> tuple[int, ...]:
+        # A cull must not overtake a NewMonster whose sent-ledger reservation
+        # was made but whose ordered socket write has not happened yet.
+        with CharacterService._monster_publication_lock(s):
+            return CharacterService._cull_distant_monster_groups_locked(
+                s, wire_position,
+            )
+
+    @staticmethod
+    def _cull_distant_monster_groups_locked(
             s: Session,
             wire_position: tuple[float, float, float]) -> tuple[int, ...]:
         """Discard actors beyond the visibility exit hysteresis boundary."""
@@ -739,6 +782,7 @@ class WorldService:
                     )
             return
         correction = None
+        cancel_home_teleport = False
         with s.flow_lock:
             s.gameplay_revive_movement_correction_until = 0.0
             previous_move = s.gameplay_last_move
@@ -784,8 +828,28 @@ class WorldService:
                         ),
                         frame,
                     )
+            teleport_state = getattr(
+                s, "gameplay_home_teleport_state", None
+            )
+            if teleport_state is not None:
+                initial_position = teleport_state.get("initial_position")
+                if initial_position is None:
+                    teleport_state["initial_position"] = move.relative_position
+                else:
+                    dx = move.relative_position[0] - initial_position[0]
+                    dz = move.relative_position[2] - initial_position[2]
+                    distance = math.hypot(dx, dz)
+                    elapsed = time.perf_counter() - float(
+                        teleport_state.get("start_time", 0.0)
+                    )
+                    if distance > 0.5 or (
+                        move.scalar_byte > 0 and elapsed > 0.15
+                    ):
+                        cancel_home_teleport = True
             if ((int(move.start_tick) - int(s.gameplay_chase_server_tick)) & 0xFFFFFFFF) < 0x80000000:
                 s.gameplay_chase_server_tick = move.start_tick
+        if cancel_home_teleport:
+            CharacterService._cancel_home_teleport(s, "player movement")
         if refusal is not None:
             CharacterService._accept_gameplay_state_command(s, MOVE_COMMAND)
             if correction is not None:
@@ -1002,16 +1066,13 @@ class WorldService:
                     positions=current_positions,
                 )
                 if scripted_group is not None:
-                    batch = CharacterService._new_monster_batch_for_viewer(
+                    batch = CharacterService._publish_monster_spawn_batch(
                         s, combat, scripted_group.spawn_batch,
                         label="authored-priority-monster-spawn",
                     )
                 else:
                     batch = None
                 if batch is not None:
-                    WorldService._send_monster_spawn_batch(
-                        s, batch, label="authored-priority-monster-spawn",
-                    )
                     with s.flow_lock:
                         s.gameplay_spawned_monster_actor_ids.update(
                             scripted_group.actor_ids
@@ -1203,13 +1264,10 @@ class WorldService:
                 f"{MONSTER_VISIBILITY_EXIT_RADIUS:.1f}-unit exit radius"
             )
         if spawn_batch is not None:
-            spawn_batch = CharacterService._new_monster_batch_for_viewer(
+            spawn_batch = CharacterService._publish_monster_spawn_batch(
                 s, combat, spawn_batch, label="monster-spawn-batch",
             )
         if spawn_batch is not None:
-            WorldService._send_monster_spawn_batch(
-                s, spawn_batch, label="monster-spawn-batch",
-            )
             # Keep the visibility publication here, after NewMonster has an
             # ordered slot, so map workers cannot send Move/attacks ahead of
             # actor creation.
@@ -1234,48 +1292,56 @@ class WorldService:
                         if combat.monster_health.get(actor_id, 0) <= 0
                     )
                 if dead_after_spawn:
-                    with s.flow_lock:
-                        if s.gameplay_combat_state is not combat:
-                            dead_after_spawn = ()
-                        else:
-                            s.gameplay_spawned_monster_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            CharacterService._forget_published_monsters(
-                                s, dead_after_spawn
-                            )
-                            s.gameplay_announced_monster_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            s.gameplay_requested_actor_ids.difference_update(
-                                dead_after_spawn
-                            )
-                            s.gameplay_delivered_monster_positions = {
-                                actor_id: position
-                                for actor_id, position
-                                in s.gameplay_delivered_monster_positions.items()
-                                if actor_id not in dead_after_spawn
-                            }
-                            s.gameplay_monsters_spawned = bool(
-                                s.gameplay_spawned_monster_actor_ids
-                            )
-                            s.gameplay_vicinity_announced = bool(
-                                s.gameplay_announced_monster_actor_ids
+                    with CharacterService._monster_publication_lock(s):
+                        with s.flow_lock:
+                            if s.gameplay_combat_state is not combat:
+                                dead_after_spawn = ()
+                                published_dead = ()
+                            else:
+                                published_dead = tuple(
+                                    actor_id for actor_id in dead_after_spawn
+                                    if actor_id in s.gameplay_new_monster_sent_actor_ids
+                                )
+                                s.gameplay_spawned_monster_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                CharacterService._forget_published_monsters(
+                                    s, dead_after_spawn
+                                )
+                                s.gameplay_announced_monster_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                s.gameplay_requested_actor_ids.difference_update(
+                                    dead_after_spawn
+                                )
+                                s.gameplay_delivered_monster_positions = {
+                                    actor_id: position
+                                    for actor_id, position
+                                    in s.gameplay_delivered_monster_positions.items()
+                                    if actor_id not in dead_after_spawn
+                                }
+                                s.gameplay_monsters_spawned = bool(
+                                    s.gameplay_spawned_monster_actor_ids
+                                )
+                                s.gameplay_vicinity_announced = bool(
+                                    s.gameplay_announced_monster_actor_ids
+                                )
+                        if published_dead:
+                            s.send_reliable_ordered(
+                                encode_discard_monster_batch(published_dead),
+                                track=True,
+                                label="monster-spawn-race-discard",
                             )
                     if dead_after_spawn:
-                        s.send_reliable_ordered(
-                            encode_discard_monster_batch(dead_after_spawn),
-                            track=True,
-                            label="monster-spawn-race-discard",
-                        )
-                        print(
-                            f"[{GAMEPLAY_SERVICE_NAME}] discarded dead actor(s) "
-                            f"recreated by a late ActorRequest: {dead_after_spawn}"
-                        )
                         spawned_actor_ids = tuple(
                             actor_id
                             for actor_id in spawned_actor_ids
                             if actor_id not in dead_after_spawn
+                        )
+                    if published_dead:
+                        print(
+                            f"[{GAMEPLAY_SERVICE_NAME}] discarded dead actor(s) "
+                            f"recreated by a late ActorRequest: {published_dead}"
                         )
             if VERBOSE_PACKET_LOGGING:
                 print(
@@ -1396,6 +1462,32 @@ class WorldService:
 
     @staticmethod
     def _reconcile_world_loot_visibility(
+            s: Session,
+            wire_position: tuple[float, float, float] | None = None,
+            *,
+            label: str = "world-loot-vicinity",
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        # Item registration and pickup both mutate the client's ItemManager.
+        # Serialize their complete reliable writes so a pickup response cannot
+        # overtake the NewItem that makes its DiscardItem valid on the client.
+        pickup_lock = getattr(s, "gameplay_world_loot_pickup_lock", None)
+        if pickup_lock is None:
+            # Keep lightweight Session stand-ins usable in offline tooling;
+            # production sessions initialize this lock in transport.py.
+            with s.flow_lock:
+                pickup_lock = getattr(
+                    s, "gameplay_world_loot_pickup_lock", None
+                )
+                if pickup_lock is None:
+                    pickup_lock = threading.RLock()
+                    s.gameplay_world_loot_pickup_lock = pickup_lock
+        with pickup_lock:
+            return CharacterService._reconcile_world_loot_visibility_serialized(
+                s, wire_position, label=label,
+            )
+
+    @staticmethod
+    def _reconcile_world_loot_visibility_serialized(
             s: Session,
             wire_position: tuple[float, float, float] | None = None,
             *,
@@ -1852,16 +1944,6 @@ class WorldService:
             response_bits,
             label='world-loot-pickup-response',
         )
-        if wisdom_pickup:
-            pickup_packet, pickup_bits = encode_pickup_info_batch(
-                drop.item.template_id
-            )
-            CharacterService._send_world_loot_state_batch(
-                s,
-                pickup_packet,
-                pickup_bits,
-                label='world-loot-pickup-info',
-            )
         if instant_definition is not None:
             CharacterService._apply_instant_consumable_effect(
                 s,
@@ -2014,6 +2096,17 @@ class WorldService:
             encounter = s.gameplay_monster_encounter
             if encounter is None:
                 return
+            membership_type = int(
+                getattr(s, "gameplay_membership_type", 0) or 0
+            )
+            auto_pickup_quest_items = (
+                membership_type in (PREMIUM_MEMBERSHIP, DELUXE_MEMBERSHIP)
+                and membership_is_active(
+                    membership_type,
+                    bool(getattr(s, "gameplay_membership_active", False)),
+                    getattr(s, "gameplay_membership_expires_at", ""),
+                )
+            )
             player_position = encounter.coordinate_frame.wire_to_world(
                 wire_position
             )
@@ -2030,6 +2123,9 @@ class WorldService:
                             }
                         )
                         or drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
+                        # Premium and Deluxe members automatically collect
+                        # quest drops when they enter the normal pickup radius.
+                        or (auto_pickup_quest_items and bool(drop.quest_id))
                     )
                     # Keys reach world loot only as event Loot-list drops
                     # (christmas sugar beets) and amphorae, authored to

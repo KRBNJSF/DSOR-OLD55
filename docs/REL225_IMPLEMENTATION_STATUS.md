@@ -29,9 +29,9 @@ Target: release225_13 x64, SHA-256
   codec now treats a request as one rank and rejects extra trailing words.
   Later profiles retain their rank-delta field.
 - `_Template_TalentXPLevelSkill` does not exist in the legacy database. The
-  fallback awards two skill points per completed level as a **reconstruction
-  policy**, not as a recovered original-server formula. Original award policy
-  and the R225 category-zero UI progression still require further evidence.
+  fallback mirrors the available authored skill progression curve: one point
+  per character level, including level 1. This prevents the server from
+  accepting allocations beyond the client's level-based budget.
 - Actual legacy wisdom data awards nine starting points (`WisdomLevel0`, XP 0).
   The integration test spends those points, rejects overspending, then permits
   another rank after adding earned wisdom. It also checks skill allocation,

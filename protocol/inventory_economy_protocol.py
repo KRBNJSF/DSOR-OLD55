@@ -1099,7 +1099,12 @@ def refresh_item_economy_values(
     except (ValueError, KeyError):
         return item
     item.field_30 = item_stack_vc_value(item, row)
-    if force_melt_value or int(item.field_34) <= 0:
+    upgrade_glyphs_spent = max(
+        0, int(getattr(item, "upgrade_glyphs_spent", 0))
+    )
+    if upgrade_glyphs_spent > 0:
+        item.field_34 = upgrade_glyphs_spent
+    elif force_melt_value or int(item.field_34) <= 0:
         enchantments = {
             enchantment.template_id: _enchantment_economy_row(
                 path, enchantment.template_id

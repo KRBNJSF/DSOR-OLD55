@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -326,12 +327,36 @@ class PlayerProgressionService:
         monsters = tuple(monsters)
         if not monsters:
             return 0
+        requested, character, generation = (
+            CharacterService._monster_kill_xp_for_session(
+                s, monsters, database_path=database_path,
+            )
+        )
+        if requested <= 0 or character is None:
+            return 0
+        return CharacterService._award_experience(
+            s, requested, database_path=database_path, label='monster-kill-xp',
+            character=character, generation=generation,
+        )
+
+    @staticmethod
+    def _monster_kill_xp_for_session(
+        s: Session,
+        monsters: Iterable[object],
+        *,
+        database_path: str | Path,
+    ) -> tuple[int, object | None, int]:
+        """Calculate the kill XP this session earns without applying it."""
+
+        monsters = tuple(monsters)
+        if not monsters:
+            return 0, None, 0
         catalog = load_player_progression_catalog(database_path)
         with s.flow_lock:
             character = s.gameplay_character
             generation = int(s.gameplay_chase_generation)
             if character is None:
-                return 0
+                return 0, None, generation
             difficulty = max(
                 int(s.gameplay_map_difficulty),
                 int(getattr(s, 'gameplay_scaling_difficulty', 0)),
@@ -354,12 +379,58 @@ class PlayerProgressionService:
             )))
             for monster in monsters
         )
-        if requested <= 0:
+        return requested, character, generation
+
+    @staticmethod
+    def _award_group_progress_xp(
+        server,
+        s: Session,
+        amount: int,
+    ) -> int:
+        """Advance the Group talent track for a member present at a kill."""
+
+        if int(amount) <= 0:
             return 0
-        return CharacterService._award_experience(
-            s, requested, database_path=database_path, label='monster-kill-xp',
-            character=character, generation=generation,
+        database = getattr(server, 'talent_database', None)
+        if database is None:
+            return 0
+        maximum = database.maximum_progress_xp(2)
+        with s.flow_lock:
+            points = tuple(s.gameplay_talent_category_points)
+            if len(points) != 4 or len(s.gameplay_talent_categories) != 4:
+                return 0
+            current = max(0, int(points[2]))
+            updated_xp = min(maximum, current + int(amount))
+            if updated_xp <= current:
+                return 0
+            updated_points = (
+                int(points[0]), int(points[1]), updated_xp, int(points[3]),
+            )
+            s.gameplay_talent_category_points = updated_points
+            categories = tuple(copy.deepcopy(s.gameplay_talent_categories))
+
+        packet, packet_bits = encode_server_command_batch(
+            (
+                ServerCommand(
+                    TALENT_CATEGORY_POINTS_INFO_COMMAND,
+                    TalentCategoryPointsInfo(0xFF, updated_points),
+                    0,
+                ),
+                # The Group talent window caches its available-point total;
+                # refresh the selection snapshot together with the XP.
+                ServerCommand(
+                    TALENT_SELECTION_INFO_COMMAND,
+                    TalentSelectionInfo(0, categories),
+                    0,
+                ),
+            ),
+            include_terminator=True,
         )
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label='group-progression-update'
+        )
+        CharacterService._request_account_save(s, 'group progression')
+        return updated_xp - current
 
     @staticmethod
     def _award_experience(

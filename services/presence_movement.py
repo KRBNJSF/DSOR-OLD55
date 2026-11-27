@@ -27,11 +27,15 @@ from dso_server.services.base import CharacterService
 PRESENCE_MOVEMENT_TICK_ENABLED = os.getenv(
     "DSO_PRESENCE_MOVEMENT_TICK", "1"
 ).strip().lower() not in {"0", "false", "no", "off"}
-# Players further apart than this are not relayed at all. Retail refreshes
-# actors about 95 m away on its slowest (12-tick) schedule.
+# Ordinary remote player actors use a proximity radius. Same-instance group
+# members bypass it so their avatars and active group state stay visible across
+# the map; combat and interaction ranges remain proximity-limited.
 REMOTE_PLAYER_RELAY_RADIUS = max(
-    PLAYER_ACTIVITY_VICINITY_RADIUS,
-    float(os.getenv("DSO_REMOTE_PLAYER_RELAY_RADIUS", "150")),
+    MONSTER_VISIBILITY_EXIT_RADIUS,
+    float(os.getenv(
+        "DSO_REMOTE_PLAYER_RELAY_RADIUS",
+        str(MONSTER_VISIBILITY_EXIT_RADIUS),
+    )),
 )
 # Up to this distance a moving player is relayed on every new MoveCommand.
 REMOTE_PLAYER_FULL_RATE_RADIUS = max(
@@ -60,6 +64,62 @@ REMOTE_PLAYER_BASE_SPEED = 5.0
 # a jump (blink, teleport, knock-back) and stays a hard stop.
 _WRAPPED_SPEED_RANGE = (15.0, 40.0)
 _MEASURABLE_TICKS = 12
+
+
+def remote_player_position(session) -> tuple[float, float, float] | None:
+    """Return a session position in the map-relative MoveCommand space."""
+
+    move = getattr(session, "gameplay_last_move", None)
+    if move is not None:
+        return tuple(float(value) for value in move.relative_position[:3])
+    spawn = getattr(session, "gameplay_spawn_position", None)
+    coordinate_frame = getattr(session, "gameplay_coordinate_frame", None)
+    if spawn is None or coordinate_frame is None:
+        return None
+    return tuple(
+        float(value)
+        for value in coordinate_frame.world_to_wire(spawn)[:3]
+    )
+
+
+def remote_player_distance(first, second) -> float:
+    """Map-plane distance between two sessions, or infinity if unknown."""
+
+    first_position = remote_player_position(first)
+    second_position = remote_player_position(second)
+    if first_position is None or second_position is None:
+        return math.inf
+    return math.hypot(
+        first_position[0] - second_position[0],
+        first_position[2] - second_position[2],
+    )
+
+
+def remote_player_relay_allowed(
+        server, viewer, source, *, distance: float | None = None) -> bool:
+    """Keep same-instance group members visible outside the normal radius."""
+
+    if (
+        CharacterService._gameplay_instance_key(viewer)
+        != CharacterService._gameplay_instance_key(source)
+    ):
+        return False
+    if distance is None:
+        distance = remote_player_distance(viewer, source)
+    if distance <= REMOTE_PLAYER_RELAY_RADIUS:
+        return True
+    store = getattr(server, "social_store", None)
+    viewer_character = getattr(viewer, "gameplay_character", None)
+    source_character = getattr(source, "gameplay_character", None)
+    if store is None or viewer_character is None or source_character is None:
+        return False
+    viewer_group = store.group_for(int(viewer_character.character_id))
+    source_group = store.group_for(int(source_character.character_id))
+    return (
+        viewer_group is not None
+        and source_group is not None
+        and viewer_group.group_id == source_group.group_id
+    )
 
 
 def _direction_byte(dx: float, dz: float) -> int:
@@ -176,7 +236,8 @@ class PresenceMovementService:
         """
 
         groups = {}
-        for session in self._active_gameplay_sessions():
+        active_sessions = self._active_gameplay_sessions()
+        for session in active_sessions:
             key = (
                 session.gameplay_map,
                 CharacterService._gameplay_instance_key(session),
@@ -208,12 +269,13 @@ class PresenceMovementService:
                     previous = latest
                 history[actor_id] = (move, previous)
                 seen.add(actor_id)
-                entries.append(
-                    (session, actor_id, move, relayed_player_move(move, previous))
-                )
+                entries.append((
+                    session, actor_id, move,
+                    relayed_player_move(move, previous),
+                ))
             for viewer, _actor_id, viewer_move, _relayed in entries:
                 sent += CharacterService._publish_viewer_movement(
-                    self, viewer, viewer_move, entries, tick
+                    self, viewer, viewer_move, entries, tick,
                 )
         for actor_id in tuple(history):
             if actor_id not in seen:
@@ -241,7 +303,9 @@ class PresenceMovementService:
                 continue
             position = move.relative_position
             distance = math.hypot(position[0] - origin[0], position[2] - origin[2])
-            if distance > REMOTE_PLAYER_RELAY_RADIUS:
+            if not remote_player_relay_allowed(
+                server, viewer, source, distance=distance,
+            ):
                 state.pop(actor_id, None)
                 with viewer.flow_lock:
                     was_registered = (
