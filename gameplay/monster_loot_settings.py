@@ -380,7 +380,7 @@ def _region_equipment_cached(path: str, modified_ns: int, size: int) -> dict[str
             "RequiredLevel, MinDropLevel, MaxDropLevel, SlotType "
             "FROM _Template_Item WHERE DefaultRarity IN ('Unique','Set') "
             "AND SlotType<>'' AND ItemCategory IN ('Absorber','Armor','Book',"
-            "'DefenseBackitem','DefenseQuiver','EquipmentJewel','Jewelry',"
+            "'DefenseBackitem','DefenseQuiver','Jewelry',"
             "'OffenseBackitem','OffenseQuiver','OffenseShield','Orb','Shield',"
             "'SmallWeapon','Weapon','WeaponModifier','Wrench') "
             "AND COALESCE(Obsolete,0)=0 AND COALESCE(OnlyActiveDuringEvent,0)=0 "

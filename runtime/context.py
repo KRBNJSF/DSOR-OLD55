@@ -1,6 +1,6 @@
 """Shared protocol imports, configuration, and pure runtime helpers."""
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dso_server.runtime.player_level import MAX_PLAYER_LEVEL, PLAYER_LEVEL_CAP
 import socket
 import struct
@@ -24,7 +24,6 @@ from dso_server.persistence.account_state import (
     AccountState,
     AccountStateStore,
     CharacterProfile,
-    STARTER_EQUIPMENT_VERSION,
 )
 from dso_server.protocol.chat_protocol import (
     CHAT_CLIENT_SERVICE,
@@ -185,7 +184,6 @@ from dso_server.protocol.inventory_codec import (
     encode_bootstrap_inventory_info,
     inventory_armament_state,
     rekey_inventory_items,
-    repair_bootstrap_class_equipment,
     repair_ammunition_slot_allocations,
     repair_consumable_slot_allocations,
     store_inventory_item,
@@ -633,7 +631,7 @@ DAILY_LOGIN_REWARDS_ENABLED = os.getenv(
 EVENT_SCHEDULE_PATH = Path(
     os.getenv(
         "DSO_EVENT_SCHEDULE",
-        str(DATA_ROOT / ("events_rel225_13.json" if is_release225() else "events.json")),
+        str(DATA_ROOT / "events_rel225_13.json"),
     )
 )
 SET_EVENT_PARTICIPATION_COMMAND = command_id("Commands::SetEventParticipationCommand", 0x0078)

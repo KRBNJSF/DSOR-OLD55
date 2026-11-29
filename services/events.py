@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from datetime import datetime, timezone
 from functools import lru_cache
 import os
@@ -75,8 +75,6 @@ def _release225_difficulty_key_state(
     remains at the non-PW cap of 6.
     """
 
-    if not is_release225():
-        return (), EventProgressInfo(())
     path = resident_content.resolved(static_database_path)
     try:
         with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as database:
@@ -762,21 +760,12 @@ class EventService:
             progress=int(advance.progress["amount"]),
         )
 
-        if is_release225():
-            progress_values = (
-                int(advance.event.event_id),
-                int(advance.progress["amount"]),
-                int(advance.progress["level"]),
-                int(advance.progress["currency_level"]),
-            )
-        else:
-            progress_values = (
-                int(advance.event.event_id),
-                int(advance.progress["amount"]),
-                int(advance.progress["level"]),
-                int(advance.progress["currency_level"]),
-                int(advance.progress["group"]),
-            )
+        progress_values = (
+            int(advance.event.event_id),
+            int(advance.progress["amount"]),
+            int(advance.progress["level"]),
+            int(advance.progress["currency_level"]),
+        )
         changed = EventProgressChanged(progress_values)
         packet, packet_bits = encode_server_command_batch((
             ServerCommand(

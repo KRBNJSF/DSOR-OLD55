@@ -1,8 +1,6 @@
 import argparse
 import os,runpy,unittest
 from unittest.mock import Mock
-os.environ['DSO_COMMAND_IDS']='docs/command_ids_rel225_13.json'
-os.environ['DSO_SKILL_HIT_MARKER_BITS']='0'
 os.environ['DSO_EVENT_SCHEDULE']='data/events_rel225_13.json'
 runpy.run_path('run.py')['load_package']()
 from dso_server.tests.fixtures.characters import character_profile,character_server

@@ -793,7 +793,7 @@ class BattlegroundService(BattlegroundObjectiveService):
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(current_health, resource),
                 actor_id=(
-                    actor_id if is_release225() else LOCAL_PLAYER_ACTOR_ID
+                    actor_id
                 ),
             ),
             label="pvp-round-restore",

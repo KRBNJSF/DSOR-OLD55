@@ -13,7 +13,6 @@ import { starterGrantsPage } from "./admin_starter_grants.js";
 import { settingsPage, serverControlPage } from "./admin_control.js";
 
 let generation = 0, shownPath = null, loginInProgress = false, initialSession = null;
-let clientFeatures = {};
 function applyInterface(accountId) {
   const mode = readInterfacePreference(accountId);
   const classic = mode === "legacy";
@@ -41,7 +40,6 @@ function signedOut() {
   setSession("");
   $("#app").hidden = true;
   delete window.dsoAdminAccountId;
-  applyClientFeatures({});
   applyInterface(null);
   $("#identity").textContent = "";
   $("#login-view").hidden = false;
@@ -77,7 +75,6 @@ function markCurrentPage(path) {
 }
 function signedIn(data) {
   setSession(data.csrf);
-  applyClientFeatures(data.features || {});
   window.dsoAdminAccountId = data.account.account_id;
   applyInterface(data.account.account_id);
   $("#identity").textContent = data.account.username;
@@ -85,20 +82,10 @@ function signedIn(data) {
   $("#app").hidden = false;
   render();
 }
-function applyClientFeatures(features) {
-  clientFeatures = {...features};
-  for (const item of document.querySelectorAll("[data-client-feature]")) {
-    item.hidden = clientFeatures[item.dataset.clientFeature] !== true;
-  }
-}
 async function render() {
   if (!hasSession()) return;
   const version = ++generation, route = routeInfo();
   const [routeName] = route.parts;
-  if (routeName === "season-pass" && clientFeatures.season_pass !== true) {
-    location.replace("#status");
-    return;
-  }
   $("#refresh").disabled = true;
   $("#content").setAttribute("aria-busy", "true");
   $("#confirmation").close();
@@ -114,10 +101,6 @@ async function render() {
     else if (name === "settings" && !id) result = settingsPage();
     else if (name === "npc-shops") result = id ? await npcShopPage(route) : await npcShopsPage(route);
     else if (name === "events") result = id === "new" ? await newEventPage(route) : id ? await eventPage(route) : await eventsPage(route);
-    else if (name === "season-pass" && clientFeatures.season_pass === true) {
-      const {seasonPassPage} = await import("./admin_season_pass.js");
-      result = await seasonPassPage(route);
-    }
     else if (name === "loot-rates") result = await lootRatesPage(route);
     else if (name === "monster-drops") {
       const region = route.params.region;
@@ -169,7 +152,7 @@ async function render() {
   }
 }
 bindConfirmation();
-bindQuickFind(() => clientFeatures);
+bindQuickFind();
 $("#skip-to-content").addEventListener("click", () => $("#page-title").focus());
 $("#content").addEventListener("change", event => {
   const input = event.target.closest("[data-page-limit]");

@@ -869,8 +869,6 @@ class MonsterActivityService:
                     # The generational id is also the authoritative pool key.
                     actor_id=(
                         local_server_actor_id
-                        if is_release225()
-                        else LOCAL_PLAYER_ACTOR_ID
                     ),
                 )
                 s.send_reliable_ordered(

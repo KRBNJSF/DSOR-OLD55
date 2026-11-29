@@ -22,7 +22,6 @@ from dso_server.protocol.currency_protocol import (
 
 from dso_server.runtime.context import *
 from dso_server.services.pvp_team_identity import battleground_team_for_map
-from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.premium_bags import reconcile_premium_bags
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP,
@@ -54,9 +53,6 @@ from dso_server.gameplay.status_runtime_catalog import (
 )
 from dso_server.gameplay.player_skill_timing import restore_player_skill_timing
 from dso_server.services.rune_progression import unlocked_rune_slots
-from dso_server.gameplay.endless_tower_effects import (
-    endless_tower_player_buffs,
-)
 from dso_server.gameplay.event_system import event_status_entry
 from dso_server.gameplay.membership_effects import (
     membership_status_effect,
@@ -226,7 +222,6 @@ class PlayerInitializationState:
     # persistent set so combat, XP and the client see them, but they are
     # rebuilt from the schedule on every initialization and never saved.
     event_status_effect_instance_ids: frozenset = frozenset()
-    fractured_planes_status_effect_instance_ids: frozenset = frozenset()
     next_status_effect_instance_id: int = 0
     item_set_evaluation: Any = None
     item_set_effects: dict = field(default_factory=dict)
@@ -390,10 +385,7 @@ class PlayerInitializationStateService:
             template_row_index = 0
 
         gameplay_map = s.gameplay_map or DEFAULT_GAMEPLAY_MAP
-        if (is_release225()
-                and str(gameplay_map).strip().casefold().startswith(
-                    "h0009_endlesstower"
-                )):
+        if (str(gameplay_map).strip().casefold().startswith('h0009_endlesstower')):
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] redirecting unsupported "
                 f"R225 map {gameplay_map!r} to {DEFAULT_GAMEPLAY_MAP!r}"
@@ -631,33 +623,32 @@ class PlayerInitializationStateService:
                 f"unknown templates on character {character.character_id}: "
                 f"{repaired_unknown_items}"
             )
-        if is_release225():
-            from dso_server.protocol.item_upgrade_protocol import (
-                normalize_server_upgraded_item_levels,
-            )
+        from dso_server.protocol.item_upgrade_protocol import (
+            normalize_server_upgraded_item_levels,
+        )
 
-            normalized_item_ids = (
-                normalize_server_upgraded_item_levels(
-                    inventory,
-                    static_database_path=self.static_database_path,
-                )
+        normalized_item_ids = (
+            normalize_server_upgraded_item_levels(
+                inventory,
+                static_database_path=self.static_database_path,
             )
-            state.upgraded_item_levels_normalized = normalized_item_ids
-            if normalized_item_ids:
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] normalized upgraded item "
-                    f"levels for client compatibility: {normalized_item_ids}"
-                )
-            moved_to_bag, unslotted_ids = reconcile_r225_ingredient_bag(
-                inventory, self.static_database_path
+        )
+        state.upgraded_item_levels_normalized = normalized_item_ids
+        if normalized_item_ids:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] normalized upgraded item "
+                f"levels for client compatibility: {normalized_item_ids}"
             )
-            if moved_to_bag or unslotted_ids:
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] character {character.character_id}: "
-                    f"moved {len(moved_to_bag)} ingredient item(s) into the "
-                    f"ingredient bag {moved_to_bag}; allocated "
-                    f"{len(unslotted_ids)} unslotted item(s) {unslotted_ids}"
-                )
+        moved_to_bag, unslotted_ids = reconcile_r225_ingredient_bag(
+            inventory, self.static_database_path
+        )
+        if moved_to_bag or unslotted_ids:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] character {character.character_id}: "
+                f"moved {len(moved_to_bag)} ingredient item(s) into the "
+                f"ingredient bag {moved_to_bag}; allocated "
+                f"{len(unslotted_ids)} unslotted item(s) {unslotted_ids}"
+            )
         removed_r225_starters = remove_unsupported_r225_starter_items(
             inventory
         )
@@ -667,28 +658,6 @@ class PlayerInitializationStateService:
                 f"{removed_r225_starters} unsupported R225 starter item(s) "
                 f"from character {character.character_id}"
             )
-        if (
-            persisted_state is None
-            or int(getattr(persisted_state, "starter_equipment_version", 0))
-            < STARTER_EQUIPMENT_VERSION
-        ):
-            # Reconcile the starter loadout once. After this snapshot is saved,
-            # missing starter items reflect player choices (discard/drop) and
-            # must not be recreated every time the character logs in.
-            overflowed_starter_ids: list[int] = []
-            inventory = repair_bootstrap_class_equipment(
-                inventory,
-                class_name=CLASS_NAMES[int(character.class_id)],
-                item_level=max(1, int(character.level)),
-                overflowed=overflowed_starter_ids,
-            )
-            if overflowed_starter_ids:
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] character {character.character_id}: "
-                    f"inventory full, {len(overflowed_starter_ids)} displaced "
-                    "starter item(s) wait in overflow until a slot frees up: "
-                    f"{overflowed_starter_ids}"
-                )
         inventory, relocated_essences = repair_ammunition_slot_allocations(
             inventory
         )
@@ -1010,17 +979,13 @@ class PlayerInitializationStateService:
                 if session is not None else 0xFFFFFFFF
             ),
         )
-        if is_release225():
-            # R225's NewPlayer wire schema has no R261 wallet block. Preserve
-            # these semantic values on the in-memory model for the following
-            # CurrencyChanged command; the R225 NewPlayer writer omits them.
-            new_player = replace(
-                new_player,
-                fields_170=(0, 0, 0, 0, 0, 0, max(0, int(premium))),
-                field_190=gold_amount,
-                fields_198=(0, 0, 0),
-                field_1a8=0,
-            )
+        new_player = replace(
+            new_player,
+            fields_170=(0, 0, 0, 0, 0, 0, max(0, int(premium))),
+            field_190=gold_amount,
+            fields_198=(0, 0, 0),
+            field_1a8=0,
+        )
         # NewPlayer +0x388 initializes GamePlayer +0x18, the team used by
         # ClientBattlegroundManager's personal victory/loss lookup. It is
         # independent of both the local actor ID and scoreboard row metadata.
@@ -1066,13 +1031,17 @@ class PlayerInitializationStateService:
                 )
             }
         )
+        # R225 has four skill/talent preselection slots. Later-release paid
+        # slots are discarded when an older character save is loaded.
+        skill_talent_presets = {
+            int(preselection): layouts
+            for preselection, layouts in skill_talent_presets.items()
+            if 0 <= int(preselection) < 4
+        }
         active_skill_preselection = int(
             talent_categories[0].preselection
         )
-        # R225 has no UnlockSkillTalentPreselection request/response. Keep
-        # saved paid layouts intact for a later R261 session, but never make
-        # one of those later-build-only slots the active R225 layout.
-        if is_release225() and active_skill_preselection >= 4:
+        if active_skill_preselection >= 4:
             active_skill_preselection = 0
         active_skill_selections = tuple(
             skill_talent_presets.setdefault(
@@ -1505,51 +1474,6 @@ class PlayerInitializationStateService:
                 persistent_status_effects[effect.field_04] = effect
                 event_status_effect_instance_ids.add(effect.field_04)
                 next_status_effect_instance_id += 1
-        fractured_planes_status_effect_instance_ids = set()
-        tower_buffs = endless_tower_player_buffs(
-            self.static_database_path,
-            state.map_access.request_map_id,
-            character_id=int(character.character_id),
-        )
-        # These run-specific buffs are rebuilt on every floor entry. Remove
-        # any stale saved tower effects first, then restore the acts reached
-        # by this Fractured Planes run.
-        stale_tower_instance_ids = {
-            instance_id
-            for instance_id, effect in persistent_status_effects.items()
-            if int(effect.effect_id) in tower_buffs.all_effect_ids
-        }
-        persistent_status_effects = {
-            instance_id: effect
-            for instance_id, effect in persistent_status_effects.items()
-            if int(effect.effect_id) not in tower_buffs.all_effect_ids
-        }
-        timed_status_effect_expiries = {
-            instance_id: expires_at
-            for instance_id, expires_at in timed_status_effect_expiries.items()
-            if instance_id not in stale_tower_instance_ids
-        }
-        if (
-            bool(getattr(character, "fractured_planes_run", False))
-            and tower_buffs.act_number > 0
-        ):
-            for spec in tower_buffs.specs:
-                effect = event_status_entry(
-                    spec,
-                    instance_id=next_status_effect_instance_id,
-                    actor_id=state.local_actor_id,
-                )
-                persistent_status_effects[effect.field_04] = effect
-                fractured_planes_status_effect_instance_ids.add(
-                    effect.field_04
-                )
-                next_status_effect_instance_id += 1
-            if tower_buffs.specs:
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] restored Fractured Planes "
-                    f"act {tower_buffs.act_number} player effects: "
-                    f"{len(tower_buffs.specs)}"
-                )
         collector_owned = {
             entry.resource_id
             for entry in (
@@ -1668,9 +1592,6 @@ class PlayerInitializationStateService:
         state.event_status_effect_instance_ids = frozenset(
             event_status_effect_instance_ids
         )
-        state.fractured_planes_status_effect_instance_ids = frozenset(
-            fractured_planes_status_effect_instance_ids
-        )
         state.next_status_effect_instance_id = next_status_effect_instance_id
         state.item_set_evaluation = item_set_evaluation
         state.item_set_effects = item_set_effects
@@ -1781,14 +1702,6 @@ class PlayerInitializationStateService:
             s.gameplay_map_access_group_id = (
                 state.map_access.access_group_id
             )
-            s.gameplay_fractured_planes_run = (
-                not is_release225()
-                and bool(getattr(state.character, "fractured_planes_run", False))
-            )
-            s.gameplay_fractured_planes_deadline = (
-                getattr(state.character, "fractured_planes_deadline", None)
-                if not is_release225() else None
-            )
             s.gameplay_map_difficulty = state.map_access.map_difficulty
             s.gameplay_scaling_difficulty = (
                 state.map_access.scaling_difficulty
@@ -1858,8 +1771,6 @@ class PlayerInitializationStateService:
             )
             CharacterService._restore_event_state(s, persisted_state)
             CharacterService._restore_quest_state(s, persisted_state, catalog=quest_catalog)
-            CharacterService._restore_wanted_thief_state(s, persisted_state)
-            CharacterService._restore_season_pass_state(s, persisted_state)
             CharacterService._restore_daily_challenge_state(s, persisted_state)
             CharacterService._restore_map_unlocks(self, s, persisted_state)
             CharacterService._restore_achievement_state(s, persisted_state)
@@ -2007,9 +1918,6 @@ class PlayerInitializationStateService:
             )
             s.gameplay_event_status_effect_instance_ids = frozenset(
                 state.event_status_effect_instance_ids
-            )
-            s.gameplay_fractured_planes_status_effect_instance_ids = (
-                frozenset(state.fractured_planes_status_effect_instance_ids)
             )
             s.gameplay_map_status_effect_instance_ids = frozenset()
             s.gameplay_item_set_effects = state.item_set_effects

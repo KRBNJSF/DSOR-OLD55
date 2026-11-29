@@ -1091,84 +1091,84 @@
     },
     {
       "source": "protocol\\character_selection.py",
-      "line": 30,
+      "line": 32,
       "class": "Commands::CharacterSelectionCommand",
       "id": 134,
       "layout_verified": false
     },
     {
       "source": "protocol\\character_selection.py",
-      "line": 82,
+      "line": 84,
       "class": "Commands::PlayerDeletedCommand",
       "id": 16,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 27,
+      "line": 26,
       "class": "SkillCommand",
       "id": 69,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 28,
+      "line": 27,
       "class": "TargetSkillCommand",
       "id": 70,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 29,
+      "line": 28,
       "class": "BulletSkillCommand",
       "id": 71,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 30,
+      "line": 29,
       "class": "TargetPointBulletSkillCommand",
       "id": 72,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 31,
+      "line": 30,
       "class": "ShiftedSkillCommand",
       "id": 73,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 32,
+      "line": 31,
       "class": "TargetBulletSkillCommand",
       "id": 74,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 33,
+      "line": 32,
       "class": "SustainedSkillCommand",
       "id": 75,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 34,
+      "line": 33,
       "class": "Commands::HitCommand",
       "id": 106,
       "layout_verified": false
     },
     {
       "source": "protocol\\combat_protocol.py",
-      "line": 35,
+      "line": 34,
       "class": "Commands::KillCommand",
       "id": 107,
       "layout_verified": false
     },
     {
       "source": "protocol\\commerce_protocol.py",
-      "line": 35,
+      "line": 37,
       "class": "Commands::TransactionCommand",
       "id": 90,
       "layout_verified": false
@@ -1181,6 +1181,13 @@
       "layout_verified": false
     },
     {
+      "source": "protocol\\currency_protocol.py",
+      "line": 26,
+      "class": "Commands::CurrencyConversionCommand",
+      "id": 86,
+      "layout_verified": false
+    },
+    {
       "source": "protocol\\daily_challenge_protocol.py",
       "line": 9,
       "class": "Commands::DailyChallengeSelectionCommand",
@@ -1188,10 +1195,17 @@
       "layout_verified": false
     },
     {
-      "source": "protocol\\food_recycling_protocol.py",
-      "line": 29,
-      "class": "Commands::SalvageCookItemCommand",
-      "id": null,
+      "source": "protocol\\destroyable_protocol.py",
+      "line": 16,
+      "class": "Commands::NewDestroyableCommand",
+      "id": 57,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\destroyable_protocol.py",
+      "line": 19,
+      "class": "Commands::DestroyablePropUpdateCommand",
+      "id": 58,
       "layout_verified": false
     },
     {
@@ -1231,415 +1245,443 @@
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 17,
+      "line": 27,
       "class": "MoveCommand",
       "id": 94,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 18,
+      "line": 28,
       "class": "Commands::LogoutCommand",
       "id": 98,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 19,
+      "line": 29,
       "class": "Commands::SettingsInfoCommand",
       "id": 37,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 20,
+      "line": 30,
       "class": "Commands::GauntletNotificationInfoCommand",
       "id": 297,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 21,
+      "line": 31,
       "class": "Commands::GauntletNotificationResponseCommand",
       "id": 298,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 22,
+      "line": 32,
       "class": "Commands::MessageCommand",
       "id": 136,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 23,
+      "line": 33,
       "class": "Commands::ServerToClientMsgCommand",
       "id": null,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 24,
+      "line": 34,
       "class": "Commands::ActorStatsUpdateCommand",
       "id": 122,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 25,
+      "line": 35,
+      "class": "Commands::FightingCapabilityUpdateCommand",
+      "id": 285,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 38,
       "class": "Commands::PlayerQueryCommand",
       "id": 179,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 26,
+      "line": 39,
       "class": "Commands::PlayerQueryResultCommand",
       "id": 180,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 27,
+      "line": 40,
       "class": "Commands::ActorRequestCommand",
       "id": 28,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 28,
+      "line": 41,
       "class": "Commands::NPCRequestCommand",
       "id": 41,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 29,
+      "line": 42,
       "class": "Commands::EncounterCommand",
       "id": 101,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 30,
+      "line": 43,
       "class": "Commands::PropRequestCommand",
       "id": 55,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 31,
+      "line": 44,
       "class": "Commands::StillAliveCommand",
       "id": 110,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 32,
+      "line": 45,
       "class": "Commands::GuildMessageOfTheDayRequestCommand",
       "id": 186,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 33,
+      "line": 46,
       "class": "ChatClientLoggedInCommand",
       "id": 225,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 34,
+      "line": 47,
       "class": "Commands::OCPOfferRequestCommand",
       "id": 266,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 35,
+      "line": 48,
       "class": "Commands::StagingSignalCommand",
       "id": 274,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 36,
+      "line": 49,
       "class": "Commands::UseStickerBookItemCommand",
       "id": 306,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 37,
+      "line": 50,
       "class": "Commands::AddStickerbookFromInventoryCommand",
       "id": 304,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 38,
+      "line": 51,
       "class": "Commands::UpdateStickerbookFavoriteCommand",
       "id": 303,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 39,
+      "line": 52,
       "class": "Commands::UpgradeStickerbookItemCommand",
       "id": 305,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 40,
+      "line": 53,
       "class": "Commands::QuickSlotsCommand",
       "id": 80,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 41,
+      "line": 54,
+      "class": "Commands::LockQuickbarCommand",
+      "id": 82,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 55,
+      "class": "Commands::SendQuickbarsCommand",
+      "id": 300,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\gameplay_protocol.py",
+      "line": 56,
       "class": "Commands::InventoryCommand",
       "id": 84,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 42,
+      "line": 57,
       "class": "Commands::DiscardMonsterCommand",
       "id": 43,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 43,
+      "line": 58,
       "class": "Commands::UnlockMapCommand",
       "id": 95,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 44,
+      "line": 59,
       "class": "Commands::TravelCommand",
       "id": 96,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 45,
+      "line": 60,
       "class": "Commands::UseTravelItemCommand",
       "id": 120,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 46,
+      "line": 61,
       "class": "Commands::RespawnCommand",
       "id": 97,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 47,
+      "line": 62,
       "class": "Commands::RequestOfferCommand",
       "id": 88,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 48,
+      "line": 63,
       "class": "Commands::SetTitleCommand",
       "id": 276,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 49,
+      "line": 64,
       "class": "Commands::ClientLogEventCommand",
       "id": 233,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 50,
+      "line": 65,
       "class": "Commands::ClientAverageFrameInfoTrackingCommand",
       "id": 231,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 51,
+      "line": 66,
       "class": "Commands::ClientCurrentPositionFrameInfoTrackingCommand",
       "id": 232,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 53,
+      "line": 68,
       "class": "Commands::InstanceConfigClientInfoCommand",
       "id": 27,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 54,
+      "line": 69,
       "class": "Commands::ActorsEnterVicinityCommand",
       "id": 115,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 55,
+      "line": 70,
       "class": "Commands::ConversionStoryInfoCommand",
       "id": 132,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 56,
+      "line": 71,
       "class": "Commands::ForceTransformCommand",
       "id": 112,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 57,
+      "line": 72,
       "class": "Commands::PropInfoCommand",
       "id": 53,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 58,
+      "line": 73,
       "class": "Commands::MonsterUpdateCommand",
       "id": 44,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 59,
+      "line": 74,
       "class": "StatusEffects::LocationEffectInfoCommand",
       "id": 61,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 60,
+      "line": 75,
       "class": "StatusEffects::NewLocationEffectCommand",
       "id": 59,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 61,
+      "line": 76,
       "class": "StatusEffects::DiscardLocationEffectCommand",
       "id": 60,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 62,
+      "line": 77,
       "class": "StatusEffects::NewTrapCommand",
       "id": 62,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 63,
+      "line": 78,
       "class": "StatusEffects::DiscardTrapCommand",
       "id": 63,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 64,
+      "line": 79,
       "class": "StatusEffects::TrapTrippedCommand",
       "id": 65,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 65,
+      "line": 80,
       "class": "StatusEffects::StatusEffectCommand",
       "id": 78,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 66,
+      "line": 81,
       "class": "Commands::NewNPCCommand",
       "id": 38,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 67,
+      "line": 82,
       "class": "Commands::NPCInfoCommand",
       "id": 40,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 68,
+      "line": 83,
       "class": "Commands::NewMonsterCommand",
       "id": 42,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 69,
+      "line": 84,
       "class": "Commands::GuildStatusCommand",
       "id": 166,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 70,
+      "line": 85,
       "class": "Commands::IgnoredStatusCommand",
       "id": 178,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 71,
+      "line": 86,
       "class": "Commands::OCPMethodsCommand",
       "id": 267,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 72,
+      "line": 87,
       "class": "Commands::OCPOfferResponseCommand",
       "id": 269,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 73,
+      "line": 88,
       "class": "Commands::FactionInfoCommand",
       "id": 121,
       "layout_verified": false
     },
     {
       "source": "protocol\\gameplay_protocol.py",
-      "line": 134,
+      "line": 149,
       "class": "Commands::PlayerLogoutInfoCommand",
       "id": null,
       "layout_verified": false
     },
     {
       "source": "protocol\\gem_protocol.py",
-      "line": 33,
+      "line": 34,
       "class": "Commands::GemRemovalResponseCommand",
       "id": 85,
       "layout_verified": false
     },
     {
       "source": "protocol\\gem_protocol.py",
-      "line": 41,
+      "line": 42,
       "class": "Commands::ItemUpdateCommand",
       "id": 48,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\glyph_removal_protocol.py",
+      "line": 11,
+      "class": "Commands::GlyphRemovalCommand",
+      "id": 50,
       "layout_verified": false
     },
     {
@@ -1651,21 +1693,21 @@
     },
     {
       "source": "protocol\\inventory_economy_protocol.py",
-      "line": 42,
+      "line": 44,
       "class": "Commands::SalvageCommand",
       "id": 49,
       "layout_verified": false
     },
     {
       "source": "protocol\\inventory_economy_protocol.py",
-      "line": 43,
+      "line": 45,
       "class": "Commands::CraftingCommand",
       "id": 91,
       "layout_verified": false
     },
     {
       "source": "protocol\\inventory_economy_protocol.py",
-      "line": 44,
+      "line": 46,
       "class": "Commands::CraftingResultAcceptanceCommand",
       "id": 93,
       "layout_verified": false
@@ -1700,287 +1742,273 @@
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 70,
+      "line": 86,
       "class": "Commands::NewPlayerCommand",
       "id": 29,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 71,
+      "line": 87,
       "class": "Commands::PlayerReadyCommand",
       "id": 31,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 72,
+      "line": 88,
       "class": "Commands::NotificationCommand",
       "id": 135,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 73,
+      "line": 89,
       "class": "Commands::PlayerQueryResultCommand",
       "id": 180,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 74,
+      "line": 90,
       "class": "Commands::EventProgressChangedCommand",
       "id": 224,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 75,
+      "line": 91,
       "class": "Achievements::AchievementInfoCommand",
       "id": 275,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 76,
+      "line": 92,
+      "class": "Achievements::ClearDungeonInfoCommand",
+      "id": 277,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 95,
       "class": "Talents::TalentCategoryPointsInfoCommand",
       "id": 281,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 77,
+      "line": 96,
       "class": "TalentSelectionInfoCommand",
       "id": 282,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 78,
+      "line": 97,
       "class": "Commands::ItemCustomizationInfoCommand",
       "id": 317,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 79,
+      "line": 98,
+      "class": "Commands::ItemCustomizationUpdateCommand",
+      "id": 318,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 101,
+      "class": "Commands::ItemUpdateCommand",
+      "id": 48,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 102,
       "class": "Commands::StickerbookInfoCommand",
       "id": 301,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 80,
+      "line": 103,
       "class": "Commands::StickerbookItemInfoCommand",
       "id": 302,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 81,
+      "line": 104,
       "class": "Commands::RecipeBookInfoCommand",
       "id": 308,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 82,
+      "line": 105,
       "class": "Commands::CurrencyChangedCommand",
       "id": 127,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 83,
+      "line": 106,
       "class": "Commands::PlayerLevelUpdateCommand",
       "id": 123,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 84,
+      "line": 107,
       "class": "Commands::XPChangedCommand",
       "id": 124,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 85,
+      "line": 108,
+      "class": "Commands::GroupXPChangedCommand",
+      "id": 125,
+      "layout_verified": false
+    },
+    {
+      "source": "protocol\\player_init_protocol.py",
+      "line": 111,
       "class": "SkillBookInfoCommand",
       "id": 87,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 86,
+      "line": 112,
       "class": "Commands::QuickSlotsInfoCommand",
       "id": 79,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 87,
+      "line": 113,
       "class": "Commands::QuickbarInfoCommand",
       "id": 81,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 88,
+      "line": 114,
       "class": "Commands::CraftingResultCommand",
       "id": 92,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 89,
+      "line": 115,
       "class": "Talents::UnlockSkillTalentPreselectionInfoCommand",
       "id": null,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 90,
+      "line": 116,
       "class": "Commands::QuestLogInfoCommand",
       "id": 139,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 91,
+      "line": 117,
       "class": "Commands::ChapterProgressCommand",
       "id": 146,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 92,
+      "line": 118,
       "class": "Commands::EventUpdateCommand",
       "id": 220,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 93,
+      "line": 119,
       "class": "Commands::DailyChallengeProgressCommand",
       "id": 148,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 94,
+      "line": 120,
       "class": "Commands::TimedChallengesInfoCommand",
       "id": 130,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 95,
+      "line": 121,
       "class": "SpecialOfferCommand",
       "id": 131,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 96,
+      "line": 122,
       "class": "Commands::TimedOffersInfoCommand",
       "id": 129,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 97,
+      "line": 123,
       "class": "Commands::UpdateProgressTierSpenderChallengesCommand",
       "id": 311,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 98,
+      "line": 124,
       "class": "Commands::EventProgressInfoCommand",
       "id": 223,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 99,
+      "line": 125,
       "class": "Commands::EventParticipationInfoCommand",
       "id": 222,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 100,
+      "line": 126,
       "class": "Commands::VariationInfoCommand",
       "id": 66,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 101,
+      "line": 127,
       "class": "Commands::ExitInfoCommand",
       "id": 67,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 107,
+      "line": 130,
       "class": "Commands::KickOutToHubLimitTimeLeftCommand",
       "id": null,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 116,
-      "class": "Commands::KillMonsterGetTotalScoresCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
-      "line": 119,
-      "class": "Commands::GetSelfEndlessTowerDataCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
-      "line": 122,
-      "class": "Commands::GetEndlessTowerAllBuffsResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
-      "line": 133,
-      "class": "Commands::UserHatchEggsInfoCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
-      "line": 134,
-      "class": "Commands::GetSeasonPassRewardsInfoResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
       "line": 135,
-      "class": "Commands::GetSeasonPassMissionsInfoResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\player_init_protocol.py",
-      "line": 136,
       "class": "Commands::GetSecondDaySignedAwardCommand",
       "id": null,
       "layout_verified": false
     },
     {
       "source": "protocol\\player_init_protocol.py",
-      "line": 137,
+      "line": 136,
       "class": "Commands::ObstacleUpdateCommand",
       "id": 113,
       "layout_verified": false
@@ -2169,268 +2197,240 @@
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 29,
+      "line": 28,
       "class": "Commands::QuestCommand",
       "id": 137,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 30,
+      "line": 29,
       "class": "Commands::QuestUpdateCommand",
       "id": 138,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 31,
+      "line": 30,
       "class": "Commands::QuestLogInfoCommand",
       "id": 139,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 32,
+      "line": 31,
       "class": "Commands::QuestMonsterIndicationRequestCommand",
       "id": 140,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 35,
+      "line": 34,
       "class": "Commands::QuestMonsterIndicationInfoCommand",
       "id": 141,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 38,
+      "line": 37,
       "class": "Commands::QuestTriggerIndicationRequestCommand",
       "id": 142,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 41,
+      "line": 40,
       "class": "Commands::QuestTriggerIndicationInfoCommand",
       "id": 143,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 44,
+      "line": 43,
       "class": "Commands::QuestDisableCommand",
       "id": 144,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 45,
+      "line": 44,
       "class": "Commands::ChapterUnlockedCommand",
       "id": 145,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 46,
+      "line": 45,
       "class": "Commands::ChapterProgressCommand",
       "id": 146,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 47,
+      "line": 46,
       "class": "Commands::TalkCommand",
       "id": 102,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 48,
+      "line": 47,
       "class": "Commands::DeliverCommand",
       "id": 103,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 49,
+      "line": 48,
       "class": "Commands::PayCommand",
       "id": 104,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 50,
+      "line": 49,
       "class": "Commands::DefendCommand",
       "id": 105,
       "layout_verified": false
     },
     {
       "source": "protocol\\quest_protocol.py",
-      "line": 51,
+      "line": 50,
       "class": "Commands::EncounterCommand",
       "id": 101,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 64,
+      "line": 17,
       "class": "Ranking::HonorRankingInfoCommand",
       "id": 234,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 65,
+      "line": 18,
       "class": "Ranking::HonorRankingResponseCommand",
       "id": 235,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 66,
+      "line": 19,
       "class": "Ranking::HonorRankingMatchUpdateCommand",
       "id": 236,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 68,
+      "line": 21,
       "class": "Ranking::HonorRankingUpdateCommand",
       "id": 238,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 69,
+      "line": 22,
       "class": "Ranking::HonorOverallUserRankingInfoCommand",
       "id": 239,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 71,
+      "line": 24,
       "class": "Ranking::HonorOverallUserRankingResponseCommand",
       "id": 240,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 73,
+      "line": 26,
       "class": "Ranking::HonorLocalUserRankingInfoCommand",
       "id": 241,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 75,
+      "line": 28,
       "class": "Ranking::HonorLocalUserRankingInfoResponseCommand",
       "id": 242,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 77,
+      "line": 30,
       "class": "Ranking::HonorOverallLocalUserRankingInfoCommand",
       "id": 243,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 79,
+      "line": 32,
       "class": "Ranking::HonorOverallLocalUserRankingInfoResponseCommand",
       "id": 244,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 81,
+      "line": 34,
       "class": "Ranking::ParallelWorldUserRankingInfoCommand",
       "id": 245,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 83,
+      "line": 36,
       "class": "Ranking::ParallelWorldUserRankingResponseCommand",
       "id": 246,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 85,
+      "line": 38,
       "class": "Ranking::ParallelWorldLocalUserRankingInfoCommand",
       "id": 247,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 87,
+      "line": 40,
       "class": "Ranking::ParallelWorldLocalUserRankingResponseCommand",
       "id": 248,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 89,
+      "line": 42,
       "class": "Ranking::ParallelWorldUserRankingUpdateCommand",
       "id": 249,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 91,
+      "line": 44,
       "class": "Ranking::OverallUserRankingInfoCommand",
       "id": 251,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 93,
+      "line": 46,
       "class": "Ranking::OverallUserRankingResponseCommand",
       "id": 252,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 95,
+      "line": 48,
       "class": "Ranking::OverallLocalUserRankingInfoCommand",
       "id": 253,
       "layout_verified": false
     },
     {
       "source": "protocol\\ranking_protocol.py",
-      "line": 97,
+      "line": 50,
       "class": "Ranking::OverallLocalUserRankingInfoResponseCommand",
       "id": 254,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\ranking_protocol.py",
-      "line": 101,
-      "class": "Commands::GetHighScoreRankAllDataCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\ranking_protocol.py",
-      "line": 103,
-      "class": "Commands::GetHighScoreRankAllDataResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\ranking_protocol.py",
-      "line": 105,
-      "class": "Commands::GetHighScoreRankGroupDataCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\ranking_protocol.py",
-      "line": 107,
-      "class": "Commands::GetHighScoreRankGroupDataResultCommand",
-      "id": null,
       "layout_verified": false
     },
     {
@@ -2476,155 +2476,36 @@
       "layout_verified": false
     },
     {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 125,
-      "class": "Commands::GetCraftingCakesInfoCommand",
-      "id": null,
+      "source": "protocol\\reward_protocol.py",
+      "line": 37,
+      "class": "Commands::RedeemVoucherCommand",
+      "id": 271,
       "layout_verified": false
     },
     {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 128,
-      "class": "Commands::GetCraftingCakesInfoResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 131,
-      "class": "Commands::GetCraftingCakesAwardCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 134,
-      "class": "Commands::GetCameBackSigninInfoCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 137,
-      "class": "Commands::GetCameBackSigninInfoResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 140,
-      "class": "Commands::GetCameBackSigninAwardCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 143,
-      "class": "Commands::OperateHatchEggsCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 146,
-      "class": "Commands::SelectWishingWellMsgCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 149,
-      "class": "Commands::GetCameBackSigninInfo2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 152,
-      "class": "Commands::GetCameBackSigninInfoResult2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 155,
-      "class": "Commands::GetCameBackSigninAward2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 158,
-      "class": "Commands::GetCameBackUserInfo2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 161,
-      "class": "Commands::GetCameBackUserInfoResult2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 164,
-      "class": "Commands::GetCameBackUserBindOrPointsAward2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\seasonal_activity_protocol.py",
-      "line": 168,
-      "class": "Commands::CameBackBindUser2026Command",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\season_pass_protocol.py",
-      "line": 16,
-      "class": "Commands::GetSeasonPassRewardsInfoCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\season_pass_protocol.py",
-      "line": 19,
-      "class": "Commands::GetSeasonPassAwardCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\season_pass_protocol.py",
-      "line": 22,
-      "class": "Commands::AddSeasonPassExpCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\season_pass_protocol.py",
-      "line": 25,
-      "class": "Commands::GetSeasonPassMissionsInfoCommand",
-      "id": null,
+      "source": "protocol\\reward_protocol.py",
+      "line": 38,
+      "class": "Commands::RedeemVoucherResponseCommand",
+      "id": 272,
       "layout_verified": false
     },
     {
       "source": "protocol\\shop_protocol.py",
-      "line": 23,
+      "line": 24,
       "class": "Commands::RequestOfferCommand",
       "id": 88,
       "layout_verified": false
     },
     {
       "source": "protocol\\shop_protocol.py",
-      "line": 24,
+      "line": 25,
       "class": "Commands::OfferCommand",
       "id": 89,
       "layout_verified": false
     },
     {
       "source": "protocol\\shop_protocol.py",
-      "line": 25,
+      "line": 26,
       "class": "Commands::TimedOffersInfoCommand",
       "id": 129,
       "layout_verified": false
@@ -2939,112 +2820,84 @@
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 17,
+      "line": 23,
       "class": "Talents::SelectTalentCommand",
       "id": 278,
       "layout_verified": false
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 18,
+      "line": 24,
       "class": "Talents::EnableTalentPreselectionCommand",
       "id": 280,
       "layout_verified": false
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 19,
+      "line": 25,
       "class": "Talents::ResetTalentsCommand",
       "id": 283,
       "layout_verified": false
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 20,
+      "line": 26,
       "class": "Talents::ResetTalentCategoryCommand",
       "id": 284,
       "layout_verified": false
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 21,
+      "line": 27,
       "class": "Talents::DeselectTalentCommand",
       "id": 279,
       "layout_verified": false
     },
     {
       "source": "protocol\\talent_protocol.py",
-      "line": 22,
+      "line": 28,
       "class": "Talents::UnlockSkillTalentPreselectionCommand",
       "id": null,
       "layout_verified": false
     },
     {
-      "source": "protocol\\wanted_thief_protocol.py",
-      "line": 16,
-      "class": "Commands::GetWantedThiefInfoCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\wanted_thief_protocol.py",
-      "line": 17,
-      "class": "Commands::GetWantedThiefInfoResultCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\wanted_thief_protocol.py",
-      "line": 19,
-      "class": "Commands::AcceptWantedThiefMissionCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
-      "source": "protocol\\wanted_thief_protocol.py",
-      "line": 21,
-      "class": "Commands::RefreshWantedThiefMissionCommand",
-      "id": null,
-      "layout_verified": false
-    },
-    {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 48,
+      "line": 59,
       "class": "Commands::NewItemCommand",
       "id": 45,
       "layout_verified": false
     },
     {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 49,
+      "line": 60,
       "class": "Commands::DiscardItemCommand",
       "id": 46,
       "layout_verified": false
     },
     {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 50,
+      "line": 61,
       "class": "Commands::PickupItemCommand",
       "id": 99,
       "layout_verified": false
     },
     {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 51,
+      "line": 62,
       "class": "Commands::PickupInfoCommand",
       "id": 100,
       "layout_verified": false
     },
     {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 52,
+      "line": 63,
       "class": "Commands::CurrencyChangedCommand",
       "id": 127,
       "layout_verified": false
     },
     {
       "source": "protocol\\world_loot_protocol.py",
-      "line": 53,
+      "line": 64,
       "class": "Commands::MessageCommand",
       "id": 136,
       "layout_verified": false

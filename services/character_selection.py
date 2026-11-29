@@ -4,7 +4,6 @@ from __future__ import annotations
 from dso_server.protocol.item_customization_protocol import item_tint
 from dso_server.protocol.currency_protocol import STARTER_GOLD_UNITS
 
-from dso_server.protocol.command_ids import is_release225
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.protocol.character_selection import encode_player_deleted
@@ -396,11 +395,6 @@ class CharacterSelectionService:
         with s.flow_lock:
             if s.selected_character_id == character_id:
                 s.selected_character_id = None
-        if not is_release225():
-            packet, bit_length = encode_player_deleted(character_id)
-            s.send_reliable_ordered(
-                (packet, bit_length), track=True, label="player-deleted"
-            )
         print(
             f"[DrasaCharacterService] deleted character {character_id} "
             f"({character.name!r}) for account {s.account_id} "

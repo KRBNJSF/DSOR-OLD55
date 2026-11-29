@@ -57,7 +57,6 @@ SUPPORTED_TYPES = MappingProxyType({
     "guildmembers": "guildmembers",
     "veteranlevelunlock": "veteranlevelunlock",
     "collectedgamecurrency": "collectedgamecurrency",
-    "highscoreranking": "highscoreranking",
 })
 
 # Kill rules whose parameter is not a monster template: retail retired
@@ -89,7 +88,7 @@ def battleground_mode(value: str) -> str:
 _ONE_HIT_KINDS = frozenset({
     "enter_map", "cleardungeon", "class_level", "crafting", "itemkill",
     "use", "pvp_kill", "pvp_match", "veteranlevelunlock",
-    "collectedgamecurrency", "kill", "highscoreranking",
+    "collectedgamecurrency", "kill",
 })
 _EQUIPMENT_KINDS = frozenset({"equipitem", "equiprarity"})
 _ABSOLUTE_KINDS = frozenset({
@@ -143,14 +142,6 @@ class AchievementDefinition:
         key = str(value or "").casefold()
         if not self.params:
             return False
-        if self.kind == "highscoreranking":
-            # Param is the worst qualifying place ("3;" = top three); the
-            # event value is the final place of one high-score settlement.
-            if not key.isdigit() or int(key) < 1:
-                return False
-            return any(
-                param.isdigit() and int(key) <= int(param) for param in self.params
-            )
         for param in self.params:
             # ClearDungeon rows carry "<map>:<seconds>"; only the map counts.
             if param == key or (

@@ -16,7 +16,6 @@ import struct
 from pathlib import Path
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import active_table_path
 from dso_server.protocol.gameplay_protocol import (
     ActorPlacement,
     NewNPC,
@@ -93,7 +92,6 @@ NPC_PROFESSIONS = (
     "gambler_trader",
     "fragment_trader",
     "lucky_sphere_trader",
-    "food_recycling",
     "rank_of_planar_fissure",
     "map_access_planar_fissure",
 )
@@ -368,18 +366,7 @@ def _active_client_map_database_path(map_id: str) -> Path | None:
     if local_app_data:
         candidates.append(Path(local_app_data) / "Temp" / "DSOClient" / "dlcache")
 
-    # The command table names the protocol target. R225_13 has its own 2019
-    # client build; R261 command-table variants share the release261 prefix.
-    table_path = active_table_path()
-    table_match = (
-        re.search(r"rel(\d+)(?:_(\d+))?", table_path.stem)
-        if table_path else None
-    )
-    expected_build = "release261" if table_path is None else None
-    if table_match:
-        expected_build = f"release{table_match.group(1)}"
-        if table_match.group(1) == "225" and table_match.group(2):
-            expected_build += f"_{table_match.group(2)}"
+    expected_build = "release225_13"
 
     def selected_database(cache: Path) -> Path | None:
         maps_dir = cache / "export_win32" / "maps"
@@ -415,11 +402,7 @@ def _active_client_map_database_path(map_id: str) -> Path | None:
     )
     if expected_build:
         for cache, database, build in available:
-            if build == expected_build or (
-                expected_build == "release261"
-                and build
-                and build.startswith("release261_")
-            ):
+            if build == expected_build:
                 return database
         # Do not borrow a different major release's map GUIDs when a matching
         # client's TOC is not present. Keep an explicit, unversioned cache
@@ -1432,31 +1415,12 @@ def _tiered_exit_clusters(static_database_path, exits):
         return ()
     placeholders = ",".join("?" for _ in destinations)
     with closing(_open_read_only(static_database_path)) as database:
-        if static_compat.table_exists(
-            database, static_compat.MAP_CONFIG_TABLE,
-        ):
-            # R225 gives every difficulty access its own AccessGroup. The
-            # stable physical MapTemplate is the family that ties those
-            # separate access IDs back together.
-            rows = database.execute(
-                "SELECT Id, MapTemplate, Difficulty "
-                "FROM _Template_MapConfig "
-                f"WHERE Id IN ({placeholders})",
-                tuple(destinations),
-            )
-        else:
-            # R261 access groups are normally stable across difficulty rows;
-            # MapTemplate also covers catalogs that split them per tier.
-            rows = database.execute(
-                "SELECT access.Id, "
-                "COALESCE(template.MapTemplate, access.AccessGroup), "
-                "access.Difficulty "
-                "FROM _Template_MapAccessGroup AS access "
-                "LEFT JOIN _Template_MapTemplate AS template "
-                "ON template.AccessGroup=access.AccessGroup "
-                f"WHERE access.Id IN ({placeholders})",
-                tuple(destinations),
-            )
+        rows = database.execute(
+            "SELECT Id, MapTemplate, Difficulty "
+            "FROM _Template_MapConfig "
+            f"WHERE Id IN ({placeholders})",
+            tuple(destinations),
+        )
         metadata = {
             str(access_id): (str(family), int(difficulty or 0))
             for access_id, family, difficulty in rows

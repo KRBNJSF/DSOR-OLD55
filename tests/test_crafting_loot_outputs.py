@@ -145,7 +145,6 @@ def test_backitem_loot_recipe_executes_through_the_server_workbench(monkeypatch)
     monkeypatch.setattr(CharacterService, "_request_account_save", Mock())
     monkeypatch.setattr(CharacterService, "_achievement_feed", Mock())
     monkeypatch.setattr(CharacterService, "_quest_feed", Mock())
-    monkeypatch.setattr(CharacterService, "_seasonal_record_crafting", Mock())
 
     writer = BitWriter()
     writer.write_bytes(b"\x8b" + CRAFTING_COMMAND.to_bytes(2, "little"))

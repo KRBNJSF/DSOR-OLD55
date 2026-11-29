@@ -1,13 +1,12 @@
-"""Publish owner-hosted minion auras and their timed programs.
+"""Publish release-225 owner-hosted minion auras and their timed programs.
 
 ``gameplay.minion_auras`` owns the map-scoped rules; this service gathers the
 owner's live aura sources, runs one owner pass under the map lock, and then
 publishes the result outside every lock:
 
 * hosted effects on minions go through the same ``player_summon_aura_refresh``
-  presence event as the constructions' own aura leases, so every viewer that
-  sees the turret sees its Lightning conversion, its overheat and its 20-stack
-  attack-speed buff, with the owner id remapped per viewer;
+  presence event as the summons' own aura leases, with the owner id remapped
+  per viewer;
 * ``Causer`` children are applied to (and ended on) the owner as ordinary
   runtime status effects, which ``active_item_set_evaluation`` already reads
   for modAE gates;
@@ -16,12 +15,10 @@ publishes the result outside every lock:
   resolution dispatch, and lifetime changes reschedule the summon's own
   ``player-summon-expire`` deadline.
 
-Only auras that come from item-set programs are hosted here: the set's
-``ImmediateManaged`` effects, its accepted event programs, and statuses named
-by its ``SkillStatusEffect`` rules (Tesla Turret's
-``SetLight2026_dwarf_buff_4_30_despawn_aura_trig``, Defiance's
-``skill_defiance_ham_despawn_aura``).  Other systems keep their existing
-handling until they register with the same owner pass.
+Only auras from item-set programs are hosted here: the set's
+``ImmediateManaged`` effects, accepted event programs, and statuses named by
+its ``SkillStatusEffect`` rules. Other systems keep their existing handling
+until they register with the same owner pass.
 """
 
 from __future__ import annotations
@@ -75,8 +72,6 @@ def owner_minion_auras(path, item_set_entries, runtime, tracked, evaluation):
     for entry, expires_at in candidates:
         definition = rules.load_minion_aura_by_id(path, int(entry.effect_id))
         if definition is None or definition.targets != "minion":
-            continue
-        if definition.resource_id in rules.LEGACY_MINION_AURAS:
             continue
         result.append(rules.OwnerMinionAura(
             key=f"{int(entry.field_04)}:{int(entry.effect_id)}",

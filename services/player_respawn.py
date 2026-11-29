@@ -5,8 +5,8 @@ from functools import lru_cache
 import sqlite3
 
 from dso_server.protocol.membership_protocol import parse_membership_expiry
-from dso_server.protocol.command_ids import is_release225
 from dso_server.persistence.readonly_db import connect
+from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.gameplay.local_map_state import _transform
 from dso_server.protocol.respawn_protocol import (
     RESPAWN_COMMAND,
@@ -40,34 +40,20 @@ def respawn_map_allowed(
     # basic arenas remain governed by their AreaType below.
     if battleground_ruleset(map_id) is not None:
         return False
+    if str(map_id).casefold() in LEGACY_HUB_MAPS:
+        return False
     with connect(database_path) as database:
         if database.execute(
             "SELECT 1 FROM _Template_BattlegroundSettings WHERE MapName=? LIMIT 1",
             (map_id,),
         ).fetchone():
             return False
-        has_legacy_map_schema = database.execute(
-            "SELECT 1 FROM main.sqlite_master "
-            "WHERE type IN ('table','view') AND name='_Template_MapTemplate' "
-            "LIMIT 1"
-        ).fetchone() is None
-        if is_release225() or has_legacy_map_schema:
-            # R225 has MapConfig, not AreaType. The compatibility MapTemplate
-            # view can identify hubs, but every other area's AreaType is NULL;
-            # treating that as unknown disabled the death-dialog timer on all
-            # ordinary R225 combat maps. Battlegrounds were excluded above,
-            # so a concrete MapConfig route is a respawn-capable PvE/event map.
-            row = database.execute(
-                "SELECT 1 FROM _Template_MapConfig "
-                "WHERE Id IN (?, ?) OR MapTemplate IN (?, ?) LIMIT 1",
-                (map_id, map_access_id, map_id, map_access_id),
-            ).fetchone()
-            return row is not None
         row = database.execute(
-            "SELECT AreaType FROM _Template_MapTemplate WHERE MapTemplate=? LIMIT 1",
-            (map_id,),
+            "SELECT 1 FROM _Template_MapConfig "
+            "WHERE Id IN (?, ?) OR MapTemplate IN (?, ?) LIMIT 1",
+            (map_id, map_access_id, map_id, map_access_id),
         ).fetchone()
-    return row is not None and row[0] in {"OpenPVE", "ClosedPVE", "Boss"}
+        return row is not None
 
 
 @lru_cache(maxsize=512)
@@ -386,7 +372,7 @@ class PlayerRespawnService:
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(health, resource),
                 actor_id=(
-                    actor_id if is_release225() else LOCAL_PLAYER_ACTOR_ID
+                    actor_id
                 ),
             ),
             track=True, label="player-respawn-vitals",
@@ -608,8 +594,6 @@ class PlayerRespawnService:
                 s, current_health=current_health, maximum_health=current_health,
                 server_tick=tick, event_seed=tick,
             )
-            if request.same_spot:
-                self._season_pass_feed(s, "RespawnInstantly")
             CharacterService._accept_gameplay_state_command(s, RESPAWN_COMMAND)
         except _InsufficientRespawnFunds:
             s.send_reliable_ordered(

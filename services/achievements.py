@@ -25,8 +25,7 @@ Kills also carry ``<template>:<difficulty>`` for the authored difficulty
 rows.  UnlockSkin counts the persisted collected-skin set
 (``gameplay/skin_collection.py``) and VeteranLevelUnlock the account's
 veteran rank (``gameplay/veteran_levels.py``); both are reconciled on map
-entry.  HighScoreRanking is fed by the high-score settlement with the final
-place; PvP_Match by battleground results.
+entry.  PvP_Match is fed by battleground results.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ import traceback
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
-from dso_server.protocol.command_ids import is_release225
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.achievement_content import (
     AchievementCatalog,
@@ -374,8 +372,6 @@ class AchievementService:
         # shops, chests or rewards since the last hook, and the account's age.
         self._achievement_on_skins_collected(s, reconcile=True)
         self._achievement_on_veteran_status(s)
-        for map_key in map_keys:
-            self._season_pass_feed(s, "EnterMap", value=str(map_key))
 
     @staticmethod
     def _achievement_kill_difficulty(s: Session) -> int:
@@ -546,36 +542,7 @@ class AchievementService:
         every character it owns (gameplay/veteran_levels.py).
         """
 
-        if is_release225():
-            return
-        character = s.gameplay_character
-        store = getattr(self, "account_store", None)
-        registry = getattr(self, "account_registry", None) or getattr(
-            store, "account_registry", None)
-        if character is None or registry is None:
-            return
-        character_id = int(character.character_id)
-        try:
-            owner = registry.character_owner(character_id)
-            if owner is None:
-                return
-            levels = [int(character.level)]
-            for other_id in owner.character_ids:
-                if int(other_id) == character_id or store is None:
-                    continue
-                profile = store.get_profile(int(other_id))
-                if profile is not None:
-                    levels.append(int(profile.level))
-            rank = veteran_level(
-                load_veteran_rules(self.static_database_path),
-                account_created_at=float(owner.created_at),
-                character_levels=levels,
-            )
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            _log(f"veteran rank unavailable: {type(exc).__name__}: {exc}")
-            return
-        if rank is not None:
-            self._achievement_feed(s, "veteranlevelunlock", (rank.level_id,))
+        return
 
     def _achievement_on_prop_interacted(self, s: Session, instance_id: str, template_id: str) -> None:
         if any(token in (instance_id + ' ' + template_id).casefold()
@@ -590,10 +557,6 @@ class AchievementService:
 
     def _achievement_on_quest_closed(self, s: Session, quest_id: str) -> None:
         operations = [lambda: self._daily_challenge_feed(s, "QuestsClosed")]
-        wanted = None if is_release225() else self._wanted_catalog()
-        if wanted is not None and any(mission.quest_id.casefold() == str(quest_id).casefold()
-               for mission in wanted.missions.values()):
-            operations.append(lambda: self._season_pass_feed(s, "WantedThief"))
         operations.append(lambda: self._achievement_feed(s, "quest", (quest_id,)))
         failure = None
         for operation in operations:

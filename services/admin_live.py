@@ -23,7 +23,6 @@ from dso_server.protocol.player_init_protocol import (
     TalentCategoryPointsInfo, TalentSelectionInfo, MESSAGE_COMMAND,
 )
 from dso_server.protocol.item_receipt_protocol import ItemReceiptGrant, build_item_receipts, item_received_message
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.pvp_match_protocol import (
     HonorPointsChanged, encode_honor_points_changed,
 )
@@ -119,11 +118,8 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
         delta.field_1e0 = True
         final = copy.deepcopy(after.inventory)
         final.items, final.changed_item_ids, final.field_158, final.field_1e0 = [], [], {}, False
-        if is_release225():
-            # Bookings only add to storage. Do not replay existing equipped
-            # objects twice through the legacy client's equipment initializer.
-            delta.equipment_slots = {}
-            final.equipment_slots = {}
+        delta.equipment_slots = {}
+        final.equipment_slots = {}
         grants = []
         for entry in entries:
             if entry['kind'] != 'item':
@@ -167,8 +163,7 @@ def booking_packet(after, booking, mutation, details=None, *, actor_id, before=N
         if entry['kind'] == 'item':
             raw_rarity = (entry.get('options') or {}).get('rarity')
             rarity_idx = int(raw_rarity) if raw_rarity is not None else created_rarity_by_template.get(resource, 0)
-            if is_release225():
-                rarity_idx = min(max(0, rarity_idx), 5)
+            rarity_idx = min(max(0, rarity_idx), 5)
             rarity = EQUIPMENT_RARITIES[rarity_idx]
         else:
             rarity = 'Common'

@@ -1,8 +1,7 @@
-"""Group/guild management and ignore-list codecs follow the client layouts.
+"""Group/guild management and ignore-list codecs follow the R225 layouts.
 
-Every expected layout below is the release261_1024 generated Decode of the
-command class (vtable slot 5), read independently of the module under test:
-the spec readers/writers here only know the primitive order the client uses.
+Expected layouts are kept separate from the codecs under test: the spec
+readers/writers here only know the primitive order the client uses.
 """
 
 from __future__ import annotations
@@ -284,8 +283,8 @@ def test_group_status_first_flag_is_the_receivers_leader_rights():
     assert decoded.private is True
 
 
-def test_fallback_ids_match_the_current_client_table():
-    table = json.loads((DOCS / "command_ids_rel261_1024.json").read_text(encoding="utf-8"))
+def test_command_ids_match_the_r225_client_table():
+    table = json.loads((DOCS / "command_ids_rel225_13.json").read_text(encoding="utf-8"))
     flat = {}
 
     def walk(value):

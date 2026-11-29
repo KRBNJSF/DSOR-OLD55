@@ -706,10 +706,10 @@ The minimum comes from the monster's StartupDuration. For the bundled client,
 conex turret Spawn clips (characters/dwarf_turret_conex_animations.nax3 and
 characters/dwarf_turret_tesla_conex_animations.nax3) contain 26 keys at 40 ms:
 1.04 seconds. Explicit AnimationHijack tracks in sequences/spawn.pbxml hold
-woodwrath_spawn for 25 frames, dwarf_taunt_spawn for 14, and
-minion_nian_cny2026_spawn for 10, at 25 fps. These small content overrides are
-kept in the summon definition loader; the running server needs no client asset
-installation. Sound/light/particle tails do not extend the action lock.
+woodwrath_spawn for 25 frames and dwarf_taunt_spawn for 14, at 25 fps. These
+content overrides are kept in the summon definition loader; the running server
+needs no client asset installation. Sound/light/particle tails do not extend
+the action lock.
 
 Attack readiness takes the maximum of deployment, authored initial attack delay,
 and the sustained-skill initial delay. Tesla still waits 1.5 seconds. Mobile

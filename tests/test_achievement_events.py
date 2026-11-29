@@ -11,7 +11,6 @@ from dso_server.gameplay.achievement_content import (
     AchievementProgress, apply_achievement_event, load_achievement_catalog,
 )
 from dso_server.gameplay.event_system import load_event_catalog
-from dso_server.gameplay.season_pass import SeasonPassCatalog, normalize_season_pass_state
 from dso_server.gameplay.local_combat_state import DamageResolution
 from dso_server.gameplay.stickerbook_state import load_cosmetic_definition
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
@@ -165,28 +164,10 @@ def test_mapped_chest_direct_currency_award_counts_once_without_inventory_use(pl
     assert labels.index("mapped-chest-open-mapped-chest-open") < labels.index("achievement-collectedgamecurrency")
 
 
-def test_season_pass_direct_currency_award_counts_once_on_claim_replay(player):
-    server, session = player
-    session.gameplay_inventory = InventoryInfo()
-    session.gameplay_next_item_id = 52
-    session.gameplay_currency_state = CurrencyChanged(0, 0, (0, 0, 0), 0, False)
-    session.gameplay_game_currencies = {"money_cc": 100}
-    session.gameplay_season_pass = normalize_season_pass_state({"level": 1})
-    catalog = SeasonPassCatalog({}, ((1, 0),), {1: ("Loot:money_cc,30", "", "")})
-    request = SimpleNamespace(award_ids=(1,))
-    for _ in range(2):
-        server._handle_season_pass_awards(session, request, session.gameplay_season_pass, catalog)
-    assert session.gameplay_game_currencies["money_cc"] == 130
-    assert session.gameplay_achievements["collected_cook_currency_01"].progress == 30
-    labels = [label for _, _, label in session.recorder.messages]
-    assert labels.index("season-pass-awards") < labels.index("achievement-collectedgamecurrency")
-
-
 def test_retired_placeholder_kills_are_not_guessed(catalog):
     # Retail retired the "nomob" Kill rows; they stay without an evaluator.
     assert catalog.achievement("pw_kill_boss_mortis_02").event_kind is None
     assert catalog.achievement("general_kill_mortis_01").event_kind is None
-    assert catalog.achievement("fracturedplanes_rank3").event_kind == "highscoreranking"
     assert apply_achievement_event(catalog, {}, "kill", ("nomob",), count=1000) == ()
 
 

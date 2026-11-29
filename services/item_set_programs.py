@@ -49,14 +49,11 @@ def _program_children(path, definition, column):
 def wearer_children(s, definition, *, column=1):
     """Immediate AE children with their ActorVariable parameters resolved.
 
-    ``column`` selects the program: 1 Start, 2 Stop, 3 Done. Jewel of Glory's
-    children name skill-level variables (``$0:skill_lvl_frostwind_jewel_
-    bgh2026_dmg_iceball``: +1% per Frost Wind level), which the static parser
-    can only read at their initial value.
+    ``column`` selects the program: 1 Start, 2 Stop, 3 Done. Child parameters
+    that name actor variables are resolved from the wearer's live state.
     """
     rulesets = _active_rulesets(s)
-    # ``EnableOnRuleSet``/``DisableOnRuleSet`` pick one of two authored
-    # children (CNY Iron Dwarf: a PvE and a PvP health upgrade).
+    # ``EnableOnRuleSet``/``DisableOnRuleSet`` select authored children.
     found = tuple(
         (child, variables)
         for child, variables, enable, disable in _program_children(
@@ -119,14 +116,7 @@ def _children(path, _modified, _size, definition, column=1):
 
 
 def run_instant_item_set_programs(s, definitions, *, server_tick):
-    """Execute set programs whose effect has no duration at all.
-
-    Jewel of Glory's ``jewel_bgh2026_warrior_trigger`` (no
-    ``StatusEffectDuration``) exists only to run its Start program: two
-    ``ON:Immediate`` children whose Done programs grant ten Battle Frenzy
-    stacks. A zero-duration effect is never installed, so it starts and is
-    done at once.
-    """
+    """Run Start and Done programs for zero-duration set effects."""
     for definition in definitions:
         followups = wearer_children(s, definition, column=1)
         _terminal_programs(s, (definition,), server_tick=server_tick, reason="start")
@@ -211,8 +201,8 @@ def accepted_item_set_programs(s, applied, *, server_tick, effect_position=None,
             except OSError as error:
                 output_error = output_error or error
     if accepted:
-        # A set program can host a Minion aura or a live group-duration
-        # modifier (Black Dwarf tiers 3-4): the owner's minions follow it now.
+        # A set program can host a Minion aura or live group-duration
+        # modifier, so refresh the owner's summons after it changes.
         try:
             _sync_minion_auras(s)
         except OSError as error:
@@ -283,9 +273,9 @@ def stop_item_set_effects(s, effect_ids, *, server_tick, reason="stop", expected
             if definition is not None:
                 ended.append(definition)
             removed.append(entry)
-            # Unmanaged delayed starts can be authored exactly at parent end
-            # (Black Dwarf overheat). Their callback retains its own generation
-            # guard; managed children additionally require a live parent.
+            # Unmanaged delayed starts can be authored exactly at parent end.
+            # Their callback retains its generation guard; managed children
+            # additionally require a live parent.
             for prefix in ("player-status-tick", "runtime-effect-expire", "item-set-program-expire"):
                 timer = s.gameplay_projectile_timers.pop((prefix, int(instance_id)), None)
                 if timer is not None:
@@ -309,8 +299,8 @@ def stop_item_set_effects(s, effect_ids, *, server_tick, reason="stop", expected
         try:
             _publish_program_changes(s, publication, generation=generation)
         finally:
-            # An ended program can end a Minion aura or a live group-duration
-            # bonus (Black Dwarf); the owner's minions follow it.
+            # An ended program can end a Minion aura or live group-duration
+            # bonus, so refresh the owner's summons.
             _sync_minion_auras(s)
 
 
@@ -418,8 +408,6 @@ def _publish_program_changes(s, publication, *, generation):
             return
         packet_actor_id = (
             CharacterService._inventory_actor_id(s)
-            if is_release225()
-            else LOCAL_PLAYER_ACTOR_ID
         )
         if kind == "status":
             packet = encode_status_effect_batch(value, actor_id=packet_actor_id)

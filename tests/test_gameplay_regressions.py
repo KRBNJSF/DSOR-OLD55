@@ -137,7 +137,6 @@ def test_release225_replays_skill_book_after_player_ready(monkeypatch):
                     type(server), '_send_stickerbook_commands',
                     side_effect=lambda _session, commands, **_kwargs: sent.extend(commands),
                 ), \
-                patch.object(type(server), '_seasonal_send_initial_hatch_info'), \
                 patch.object(player_init_world.threading, 'Timer', InertTimer):
             server._send_initialization_followups(session, state)
 

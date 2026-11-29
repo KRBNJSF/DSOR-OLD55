@@ -11,7 +11,7 @@ application payload is replayed.
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass, replace
 from pathlib import Path
 import re
@@ -24,9 +24,7 @@ from dso_server.protocol.inventory_codec import ItemInfo, encode_item_info, deco
 REQUEST_OFFER_COMMAND = command_id("Commands::RequestOfferCommand", 0x0059)
 OFFER_COMMAND = command_id("Commands::OfferCommand", 0x005A)
 TIMED_OFFERS_INFO_COMMAND = command_id("Commands::TimedOffersInfoCommand", 0x0082)
-# Values are IngamePaymentData::StringToOfferCategory results recovered from
-# dro_client64.exe. R225 omits SeasonPassItem so unknown strings (Misc, Key)
-# fall back to 45 (0x2d) and QA is 46 (0x2e); R261 shifts Misc/Key to 46 and QA to 47.
+# Values are IngamePaymentData::StringToOfferCategory results for release225_13.
 _BASE_OFFER_CATEGORY_IDS = {
     "Potion": 0,
     "Elixir": 1,
@@ -77,16 +75,8 @@ _BASE_OFFER_CATEGORY_IDS = {
 
 
 def offer_category_ids() -> dict[str, int]:
-    """Return the active OfferCategory enum mapping for the selected client build."""
-    if is_release225():
-        return {**_BASE_OFFER_CATEGORY_IDS, "Misc": 45, "Key": 45, "QA": 46}
-    return {
-        **_BASE_OFFER_CATEGORY_IDS,
-        "SeasonPassItem": 45,
-        "Misc": 46,
-        "Key": 46,
-        "QA": 47,
-    }
+    """Return the release225_13 OfferCategory enum mapping."""
+    return {**_BASE_OFFER_CATEGORY_IDS, "Misc": 45, "Key": 45, "QA": 46}
 
 
 def offer_category_id(name: str) -> int:
@@ -306,54 +296,27 @@ def _write_shop_offer(writer: BitWriter, value: ShopOffer | None) -> None:
         value.max_player_level,
     ):
         writer.write_uint32_le(number)
-    if is_release225():
-        for flag in (
-            value.is_recommended,
-            value.dynamic_price,
-            value.is_new,
-            value.auto_identify,
-            value.once_per_character,
-            value.scale_to_player_level,
-            value.hide_not_suitable,
-        ):
-            writer.write_bool(flag)
-        writer.write_uint8(value.rarity)
-        writer.write_bytes(int(value.category).to_bytes(2, "little"))
-        writer.write_string(value.icon_brush)
-        writer.write_string(value.item_id)
-        _write_string_floats(writer, value.discount_events)
-        # R225 ShopOffer::Decode reads +0x180 (ConversionStory string->float map)
-        # before +0xf8/+0x118 string arrays, and +0x1a8 (PrivilegeDiscount enum->float pairs) last.
-        _write_string_floats(writer, value.conversion_stories)
-        _write_strings(writer, value.disabled_events)
-        _write_strings(writer, value.completed_quest_requirements)
-        _write_privilege_discounts(writer, value.privilege_discounts)
-    else:
-        for flag in (
-            value.is_recommended,
-            value.dynamic_price,
-            value.is_new,
-            value.auto_identify,
-            value.once_per_character,
-            value.scale_to_player_level,
-            value.hide_not_suitable,
-            value.event_timed,
-            # release261 reads DirectlyBuyOffer as the ninth flag before Rarity.
-            value.directly_buy_offer,
-        ):
-            writer.write_bool(flag)
-        writer.write_uint8(value.rarity)
-        writer.write_bytes(int(value.category).to_bytes(2, "little"))
-        writer.write_string(value.icon_brush)
-        writer.write_string(value.icon_configuration)
-        writer.write_string(value.item_id)
-        _write_string_floats(writer, value.discount_events)
-        _write_string_floats(writer, value.privilege_discounts)
-        _write_strings(writer, value.disabled_events)
-        _write_strings(writer, value.completed_quest_requirements)
-        _write_string_floats(writer, value.conversion_stories)
-        _write_string_floats(writer, value.veteran_discounts)
-        writer.write_bool(value.timed_offer)
+    for flag in (
+        value.is_recommended,
+        value.dynamic_price,
+        value.is_new,
+        value.auto_identify,
+        value.once_per_character,
+        value.scale_to_player_level,
+        value.hide_not_suitable,
+    ):
+        writer.write_bool(flag)
+    writer.write_uint8(value.rarity)
+    writer.write_bytes(int(value.category).to_bytes(2, "little"))
+    writer.write_string(value.icon_brush)
+    writer.write_string(value.item_id)
+    _write_string_floats(writer, value.discount_events)
+    # R225 ShopOffer::Decode reads +0x180 (ConversionStory string->float map)
+    # before +0xf8/+0x118 string arrays, and +0x1a8 (PrivilegeDiscount enum->float pairs) last.
+    _write_string_floats(writer, value.conversion_stories)
+    _write_strings(writer, value.disabled_events)
+    _write_strings(writer, value.completed_quest_requirements)
+    _write_privilege_discounts(writer, value.privilege_discounts)
 
 
 def _read_shop_offer(reader: BitReader) -> ShopOffer | None:
@@ -362,63 +325,35 @@ def _read_shop_offer(reader: BitReader) -> ShopOffer | None:
     resource_id = reader.read_string()
     wire = tuple(reader.read_uint32_le() for _ in range(12))
     numbers = (wire[0], wire[1], wire[3], wire[4], wire[5], wire[2], *wire[6:])
-    if is_release225():
-        flags = tuple(reader.read_bool() for _ in range(7))
-        rarity = reader.read_uint8()
-        category = int.from_bytes(reader.read_bytes(2), "little")
-        icon_brush = reader.read_string()
-        item_id = reader.read_string()
-        discount_events = _read_string_floats(reader)
-        conversion_stories = _read_string_floats(reader)
-        disabled_events = _read_strings(reader)
-        completed_quest_requirements = _read_strings(reader)
-        privilege_discounts = _read_privilege_discounts(reader)
-        return ShopOffer(
-            resource_id,
-            *numbers,
-            *flags,
-            False,
-            False,
-            rarity,
-            category,
-            icon_brush,
-            "",
-            item_id,
-            discount_events,
-            privilege_discounts,
-            disabled_events,
-            completed_quest_requirements,
-            conversion_stories,
-            (),
-            False,
-        )
-    else:
-        flags = tuple(reader.read_bool() for _ in range(9))
-        rarity = reader.read_uint8()
-        category = int.from_bytes(reader.read_bytes(2), "little")
-        strings = tuple(reader.read_string() for _ in range(3))
-        discount_events = _read_string_floats(reader)
-        privilege_discounts = _read_string_floats(reader)
-        disabled_events = _read_strings(reader)
-        completed_quest_requirements = _read_strings(reader)
-        conversion_stories = _read_string_floats(reader)
-        veteran_discounts = _read_string_floats(reader)
-        timed_offer = reader.read_bool()
-        return ShopOffer(
-            resource_id,
-            *numbers,
-            *flags,
-            rarity,
-            category,
-            *strings,
-            discount_events,
-            privilege_discounts,
-            disabled_events,
-            completed_quest_requirements,
-            conversion_stories,
-            veteran_discounts,
-            timed_offer,
-        )
+    flags = tuple(reader.read_bool() for _ in range(7))
+    rarity = reader.read_uint8()
+    category = int.from_bytes(reader.read_bytes(2), "little")
+    icon_brush = reader.read_string()
+    item_id = reader.read_string()
+    discount_events = _read_string_floats(reader)
+    conversion_stories = _read_string_floats(reader)
+    disabled_events = _read_strings(reader)
+    completed_quest_requirements = _read_strings(reader)
+    privilege_discounts = _read_privilege_discounts(reader)
+    return ShopOffer(
+        resource_id,
+        *numbers,
+        *flags,
+        False,
+        False,
+        rarity,
+        category,
+        icon_brush,
+        "",
+        item_id,
+        discount_events,
+        privilege_discounts,
+        disabled_events,
+        completed_quest_requirements,
+        conversion_stories,
+        (),
+        False,
+    )
 
 
 def write_offer_command_body(writer: BitWriter, value: OfferCommand) -> None:

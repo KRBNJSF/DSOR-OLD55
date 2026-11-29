@@ -1,7 +1,8 @@
 # Daily Challenges
 
-Daily Challenges and Wanted Thief use separate commands and state. Daily's
-loading label stays visible while its objective list is empty. Initialization
+Daily Challenges use command `0x0083`; Wanted Thief is not part of the R225
+server and its routes and state handling have been removed. Daily's loading
+label stays visible while its objective list is empty. Initialization
 previously sent an empty `TimedChallengesInfoCommand` (`0x0083`); it now sends
 four offers (Cooking, General, PvP, Boss) and seven bonus objectives for
 characters at level 10 or above.
@@ -16,9 +17,8 @@ established the server's exact rollover behavior.
 
 ## Protocol evidence
 
-The user-provided `capture_20260909_000000_sample_12.log` includes Daily PvP refreshes
-and acceptance, as well as the separate Wanted board request. Relevant Daily
-commands:
+The user-provided `capture_20260909_000000_sample_12.log` includes Daily PvP
+refreshes and acceptance. Relevant Daily commands:
 
 | ID | Direction | Body |
 | --- | --- | --- |

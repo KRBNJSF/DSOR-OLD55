@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id, is_release225
+from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -242,7 +242,7 @@ def decode_select_talent(
     talent_id = reader.read_string()
     # R225 Encode/Decode 0x1409368c0/0x140936678 only transfer the string.
     # Each request acquires one rank; the later rank-delta word is absent.
-    request = SelectTalent(talent_id, 1 if is_release225() else reader.read_uint32_le())
+    request = SelectTalent(talent_id, 1)
     if not request.talent_id:
         raise ValueError("SelectTalent requires a talent id")
     if not 1 <= request.rank_delta <= MAX_TALENT_RANK_DELTA:
@@ -272,11 +272,8 @@ def encode_select_talent(value: SelectTalent) -> tuple[bytes, int]:
     writer.write_uint8(0x8B)
     writer.write_bytes(SELECT_TALENT_COMMAND.to_bytes(2, "little"))
     writer.write_string(value.talent_id)
-    if is_release225():
-        if int(value.rank_delta) != 1:
-            raise ValueError('release225 SelectTalent acquires exactly one rank per request')
-    else:
-        writer.write_uint32_le(int(value.rank_delta))
+    if int(value.rank_delta) != 1:
+        raise ValueError('release225 SelectTalent acquires exactly one rank per request')
     return writer.finish()
 
 

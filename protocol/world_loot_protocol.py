@@ -15,7 +15,7 @@ chance) and uses a small rank policy only for the missing list cardinality.
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from collections.abc import Callable, Mapping
 import copy
 import json
@@ -3398,33 +3398,7 @@ def encode_world_pickup_response(
         write_game_currency_changed_body(writer, game_currency)
         writer.write_uint32_le(int(actor_id))
     elif inventory is not None:
-        is_ingredient = (
-            not is_release225()
-            and (
-                str(drop.item_category).casefold() == "ingredientitem"
-                or any(
-                    str(item.template_id).casefold().startswith("ore_")
-                    or str(item.template_id).casefold().startswith("herb_")
-                    for item in inventory.delta.items
-                )
-                or any(
-                    int(item.item_id) in set(inventory.inventory.field_180)
-                    for item in inventory.delta.items
-                )
-            )
-        )
-        if is_ingredient:
-            # Ingredient-bag stacks have no ordinary primary storage slot.
-            # Supplying them through the changed-item delta path causes the
-            # client to assert in UI::InventoryWidget::UpdateItemInIngredientBag
-            # when the ingredient bag widget is uninitialized or not open.
-            # Resend one authoritative full view with field_1e0=False.
-            if include_pickup_info:
-                writer.write_uint8(0xFF)
-            writer.write_bytes(INVENTORY_INFO_COMMAND.to_bytes(2, "little"))
-            write_inventory_info_body(writer, inventory.inventory)
-            writer.write_uint32_le(int(actor_id))
-        elif is_equipment:
+        if is_equipment:
             # Keep the allocation incremental. Replaying the full inventory
             # as an allocation attempts to place already-occupied storage
             # slots again and asserts in the client.

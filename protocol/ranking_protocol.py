@@ -1,56 +1,9 @@
-"""Client leaderboard queries and actor-scoped ranking responses.
+"""R225 Honor, Parallel World and overall PvE ranking messages.
 
-Honor layouts are from the release261 client serializers at
-0x140a13488..0x140a13c74. The Parallel World, overall PvE and high-score
-(Fractured Planes) layouts were read from the R261_1024 generated decoders:
-
-========================================  ========================================
-``Ranking::ParallelWorldUserRankingInfo``   0x140a567d4: i32 start, i32 count,
-                                            u32 context, u16 filter, enum8 board
-                                            -1..8, i8 class, i8 sort, enum8 type
-                                            -1..1
-``...ParallelWorldUserRankingResponse``     0x140a568c8: i32 total, u32 context,
-                                            i8 status, rows (0x140aa7148: string,
-                                            i32 rank, 4 x u32), i32 start, u16
-                                            filter, enum8 board, i8 class, i8 sort,
-                                            enum8 type
-``...ParallelWorldLocalUserRankingInfo``    0x140a56660: u32 context, enum8 board,
-                                            enum8 type
-``...ParallelWorldLocalUserRanking``        0x140a566d4: u32 context, 4 x u32
-``Response``                                (score, best time seconds, monster
-                                            kills, boss kills), enum8 board,
-                                            enum8 type, i8 status
-``Ranking::OverallUserRankingInfo``         0x140a564a4: i32 start, i32 count,
-                                            u32 context, u16 filter, i8 class,
-                                            enum8 type
-``...OverallUserRankingResponse``           0x140a56560: i32 total, u32 context,
-                                            i8 status, rows (0x140aa71b0: string,
-                                            u32 score, i32 rank), i32 start, u16
-                                            filter, i8 class, enum8 type
-``...OverallLocalUserRankingInfo``          0x140a563b4: u32 context, enum8 type
-``...OverallLocalUserRankingInfoResponse``  0x140a56410: u32 context, u32 rank,
-                                            enum8 type, i8 status
-``Commands::GetHighScoreRankAllData``       0x14097a8f8: i32 class filter
-``...GetHighScoreRankAllDataResult``        0x14097a938: i32 class filter, u32
-                                            array, u32 array, string array
-``Commands::GetHighScoreRankGroupData``     0x14097a9cc: no body
-``...GetHighScoreRankGroupDataResult``      0x14097a9e0: u32 array, u32 array,
-                                            string array
-========================================  ========================================
-
-The PW/overall requests are built by ClientRankingManager (0x14031a8c0,
-0x14031aff4, 0x14031acbc, 0x14031a6ac, 0x14031aee0, 0x14031a9f4); the high
-score requests by 0x14031a364 (Ladder/"Challenge Ranking": the class
-selector) and 0x14031a3f4 (Group Ranking). Their result handlers
-(0x1403180d4, 0x140318314) turn element ``i`` of the three arrays into one
-row ``{rank i + 1, floor, remaining time, name}``; the table formats the
-second value as ``%02u:%02u`` (0x14031fdd8) and pages the whole list
-locally ten rows at a time (0x140317b70).
-
-List ranks are zero-based; local-player rank responses use one-based ranks.
-Client update commands (``HonorRankingMatchUpdate``, ``HonorRankingUpdate``,
-``ParallelWorldUserRankingUpdate``) have no client creator call sites; they
-are ranking-server inputs and are never accepted from a game client.
+The active command table provides every wire command ID. High-score and
+Fractured Planes ranking messages are not supported by this client profile.
+List ranks are zero-based; local-player ranks are one-based. Client update
+commands are server inputs and are rejected from game clients.
 """
 
 from __future__ import annotations
@@ -96,17 +49,6 @@ OVERALL_LOCAL_USER_RANKING_INFO_COMMAND = command_id(
     "Ranking::OverallLocalUserRankingInfoCommand", 0xFE)
 OVERALL_LOCAL_USER_RANKING_RESPONSE_COMMAND = command_id(
     "Ranking::OverallLocalUserRankingInfoResponseCommand", 0xFF)
-# dro_client64-patch5 numbers these 0x169/0x16a and has no group query;
-# release261_1024 uses 0x16d/0x16e and 0x172/0x173.
-GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND = command_id(
-    "Commands::GetHighScoreRankAllDataCommand", 0x169)
-GET_HIGH_SCORE_RANK_ALL_DATA_RESULT_COMMAND = command_id(
-    "Commands::GetHighScoreRankAllDataResultCommand", 0x16A)
-GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND = command_id(
-    "Commands::GetHighScoreRankGroupDataCommand", UNAVAILABLE_COMMAND_ID)
-GET_HIGH_SCORE_RANK_GROUP_DATA_RESULT_COMMAND = command_id(
-    "Commands::GetHighScoreRankGroupDataResultCommand", UNAVAILABLE_COMMAND_ID)
-
 HONOR_LIST_COMMANDS = frozenset({
     HONOR_RANKING_INFO_COMMAND, HONOR_OVERALL_USER_RANKING_INFO_COMMAND,
 })
@@ -119,9 +61,6 @@ PVE_LIST_COMMANDS = frozenset({
 PVE_LOCAL_COMMANDS = frozenset({
     PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND, OVERALL_LOCAL_USER_RANKING_INFO_COMMAND,
 })
-HIGH_SCORE_COMMANDS = frozenset({
-    GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND, GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND,
-}) - {UNAVAILABLE_COMMAND_ID}
 RANKING_UPDATE_COMMANDS = frozenset({
     HONOR_RANKING_MATCH_UPDATE_COMMAND, HONOR_RANKING_UPDATE_COMMAND,
     PARALLEL_WORLD_USER_RANKING_UPDATE_COMMAND,
@@ -130,7 +69,7 @@ RANKING_UPDATE_COMMANDS = frozenset({
 # so they are rejected explicitly instead of falling through as unknown.
 RANKING_REQUEST_COMMANDS = (
     HONOR_LIST_COMMANDS | HONOR_LOCAL_COMMANDS | PVE_LIST_COMMANDS
-    | PVE_LOCAL_COMMANDS | HIGH_SCORE_COMMANDS | RANKING_UPDATE_COMMANDS
+    | PVE_LOCAL_COMMANDS | RANKING_UPDATE_COMMANDS
 )
 FILTER_ALL = 0x01
 FILTER_FRIENDS = 0x02
@@ -187,17 +126,6 @@ class ParallelWorldSummary:
     boss_kills: int
 
 
-@dataclass(frozen=True)
-class HighScoreEntry:
-    name: str
-    floor: int
-    remaining_seconds: int
-
-
-def _signed32(value: int) -> int:
-    return value - (1 << 32) if value & 0x80000000 else value
-
-
 def decode_ranking_request(payload: bytes, bit_length: int | None = None) -> RankingRequest:
     reader = BitReader(payload, bit_length)
     if reader.read_uint8() != 0x8B:
@@ -242,13 +170,8 @@ def decode_ranking_request(payload: bytes, bit_length: int | None = None) -> Ran
     elif command == OVERALL_LOCAL_USER_RANKING_INFO_COMMAND:
         context, board_type = reader.read_uint32_le(), reader.read_uint8()
         value = RankingRequest(command, context=context, board=0, board_type=board_type)
-    elif command == GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND:
-        class_id = _signed32(reader.read_uint32_le())
-        if class_id not in range(ALL_CLASSES + 1):
-            raise ValueError("invalid high-score class filter")
-        value = RankingRequest(command, class_id=class_id, board=0)
-    else:  # GetHighScoreRankGroupDataCommand carries no fields.
-        value = RankingRequest(command, board=0)
+    else:
+        raise ValueError(f"unsupported ranking request 0x{command:04x}")
     if value.class_id not in range(ALL_CLASSES + 1):
         raise ValueError("invalid ranking class filter")
     if command in PVE_LIST_COMMANDS | PVE_LOCAL_COMMANDS:
@@ -316,7 +239,6 @@ def encode_ranking_page(
         writer.write_uint8(request.class_id)
     writer.write_uint32_le(actor_id)
     return writer.finish()
-
 
 def encode_local_ranking(
     request: RankingRequest, row: RankingRow | None, *, actor_id: int = 1,
@@ -439,44 +361,5 @@ def encode_overall_local(
     writer.write_uint32_le(UNRANKED if rank is None else _u32(rank + 1))
     writer.write_uint8(request.board_type)
     writer.write_uint8(0)
-    writer.write_uint32_le(actor_id)
-    return writer.finish()
-
-
-def _write_high_score_arrays(writer: BitWriter, entries) -> None:
-    writer.write_uint32_le(len(entries))
-    for entry in entries:
-        writer.write_uint32_le(_u32(entry.floor))
-    writer.write_uint32_le(len(entries))
-    for entry in entries:
-        writer.write_uint32_le(_u32(entry.remaining_seconds))
-    writer.write_uint32_le(len(entries))
-    for entry in entries:
-        writer.write_string(entry.name)
-
-
-def encode_high_score_all_data(
-    class_filter: int, entries: tuple[HighScoreEntry, ...], *, actor_id: int = 1,
-) -> tuple[bytes, int]:
-    """``GetHighScoreRankAllDataResultCommand``, ranked best first.
-
-    The class filter is echoed: the handler stores the list under it
-    (ClientRankingManager +0x1e0) and serves later pages from that cache.
-    """
-
-    writer = _response_writer(GET_HIGH_SCORE_RANK_ALL_DATA_RESULT_COMMAND)
-    writer.write_uint32_le(int(class_filter) & 0xFFFFFFFF)
-    _write_high_score_arrays(writer, entries)
-    writer.write_uint32_le(actor_id)
-    return writer.finish()
-
-
-def encode_high_score_group_data(
-    entries: tuple[HighScoreEntry, ...], *, actor_id: int = 1,
-) -> tuple[bytes, int]:
-    """``GetHighScoreRankGroupDataResultCommand``, ranked best first."""
-
-    writer = _response_writer(GET_HIGH_SCORE_RANK_GROUP_DATA_RESULT_COMMAND)
-    _write_high_score_arrays(writer, entries)
     writer.write_uint32_le(actor_id)
     return writer.finish()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,18 +36,12 @@ GEM_REMOVAL_RESPONSE_COMMAND = command_id(
 )
 
 
-UNLOCK_GEM_SOCKET_ACTION = 0x0016 if is_release225() else 0x0015
-REMOVE_GEM_ACTION = 0x0215 if is_release225() else 0x0114
+UNLOCK_GEM_SOCKET_ACTION = 0x0016
+REMOVE_GEM_ACTION = 0x0215
 INSERT_GEM_ACTION = 0x0211
 ITEM_INFO_COMMAND = command_id("Commands::ItemUpdateCommand", 0x0030)
 EQUIPMENT_GEM_CATEGORY = "EquipmentGem"
-EQUIPMENT_JEWEL_CATEGORY = "EquipmentJewel"
-EQUIPMENT_RUNE_CATEGORY = "EquipmentRune"
-SOCKET_CATEGORY_BY_CONTAINER = {
-    "JewelTrinket": EQUIPMENT_JEWEL_CATEGORY,
-    "RuneTrinket": EQUIPMENT_RUNE_CATEGORY,
-    "AncientTrinket": "EquipmentAncient",
-}
+RUNE_TRINKET_CATEGORY = "RuneTrinket"
 
 
 @dataclass(frozen=True)
@@ -128,18 +122,20 @@ def _socket_contents(item: ItemInfo, *, rune: bool) -> list[str]:
     return item.socketed_runes if rune else item.socketed_templates
 
 
-def _required_socket_category(
+def _required_socket_rune(
     static_database_path: str | Path,
     container: ItemInfo,
-) -> str:
-    """Return the only item category accepted by this socket container."""
+) -> bool | None:
+    """Return whether the R225 socket accepts a rune, jewel, or either."""
 
     definition = load_purchase_item_definition(
         static_database_path, container.template_id
     )
-    return SOCKET_CATEGORY_BY_CONTAINER.get(
-        definition.item_category, EQUIPMENT_GEM_CATEGORY
-    )
+    if definition.item_category == RUNE_TRINKET_CATEGORY:
+        return True
+    if definition.item_category == "JewelTrinket":
+        return False
+    return None
 
 
 def _validate_socket_content(
@@ -152,14 +148,16 @@ def _validate_socket_content(
     definition = load_purchase_item_definition(
         static_database_path, socket_item.template_id
     )
-    required = _required_socket_category(
+    required_rune = _required_socket_rune(
         static_database_path, container
     )
-    if definition.item_category != required:
+    if (definition.item_category != EQUIPMENT_GEM_CATEGORY
+            or (required_rune is not None
+                and definition.rune_gem is not required_rune)):
         raise ValueError(
-            f"item {socket_item.item_id} category "
-            f"{definition.item_category!r} cannot be inserted into "
-            f"{container.template_id!r}; expected {required!r}"
+            f"item {socket_item.item_id} category/rune marker "
+            f"({definition.item_category!r}, {definition.rune_gem}) cannot "
+            f"be inserted into {container.template_id!r}"
         )
     return definition.item_category
 
@@ -232,7 +230,9 @@ def _socket_unlock_rules(
         # socket 5 ("je peux pas ouvrir plus que le Socket 5").
         # ASSUMPTION: the owner's level, from the trinkets' level-1 creation;
         # the retail rule was not traced in the client.
-        trinket = str(row["ItemCategory"] or "") in SOCKET_CATEGORY_BY_CONTAINER
+        trinket = str(row["ItemCategory"] or "") in {
+            "RuneTrinket", "JewelTrinket",
+        }
         level = max(1, int(item.item_level))
         if trinket:
             level = max(level, int(owner_level))
@@ -462,13 +462,15 @@ def remove_gem(
     definition = load_purchase_item_definition(
         static_database_path, gem_template_id
     )
-    required_category = _required_socket_category(
+    required_rune = _required_socket_rune(
         static_database_path, equipment
     )
-    if definition.item_category != required_category:
+    if (definition.item_category != EQUIPMENT_GEM_CATEGORY
+            or (required_rune is not None
+                and definition.rune_gem is not required_rune)):
         raise ValueError(
-            f"socket {socket_index} contains {definition.item_category!r} "
-            f"{gem_template_id!r}, expected {required_category!r}"
+            f"socket {socket_index} contains incompatible R225 gem/rune "
+            f"{gem_template_id!r}"
         )
     _socket_contents(equipment, rune=stored_in_rune_array)[socket_index] = ""
     added = add_purchased_item(
@@ -640,10 +642,10 @@ def upgrade_rune(
     rune_definition = load_purchase_item_definition(
         static_database_path, rune_item.template_id
     )
-    if rune_definition.item_category != "EquipmentRune":
+    if (rune_definition.item_category != EQUIPMENT_GEM_CATEGORY
+            or not rune_definition.rune_gem):
         raise ValueError(
-            f"item {rune_item_id} is {rune_definition.item_category!r}, "
-            "not an equipment rune"
+            f"item {rune_item_id} is not an R225 rune gem"
         )
     match = re.fullmatch(r"(.+)_([0-9]{2})", rune_item.template_id)
     if match is None:
@@ -656,7 +658,8 @@ def upgrade_rune(
     upgraded_definition = load_purchase_item_definition(
         static_database_path, upgraded_template_id
     )
-    if upgraded_definition.item_category != "EquipmentRune":
+    if (upgraded_definition.item_category != EQUIPMENT_GEM_CATEGORY
+            or not upgraded_definition.rune_gem):
         raise ValueError(
             f"rune {rune_item.template_id!r} is already at its maximum tier"
         )

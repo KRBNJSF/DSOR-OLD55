@@ -15,27 +15,28 @@ import os
 import threading
 import time
 
+from dso_server.protocol.command_ids import command_id
+
 
 # A dungeon fight is often over within a minute; a shorter window keeps it
 # visible on its own instead of averaged into map entry.
 REPORT_SECONDS = max(0.0, float(os.getenv("DSO_LATENCY_REPORT_SECONDS", "30")))
 _SAMPLES = 2048
 
-# Short names for the gameplay commands that dominate the input queue.
-# (rel261 ids, docs/command_ids_rel261_1024.json)
+# Short names for the gameplay commands that dominate the R225 input queue.
 COMMAND_NAMES = {
-    0x001C: "actor-request",
-    0x0029: "npc-request",
-    0x0046: "skill",
-    0x0047: "target-skill",
-    0x0048: "bullet-skill",
-    0x0049: "target-point-bullet",
-    0x004A: "shifted-skill",
-    0x0055: "inventory",
-    0x005F: "move",
-    0x0061: "travel",
-    0x0062: "respawn",
-    0x0064: "pickup-item",
+    command_id("ActorRequestCommand", 0x001C): "actor-request",
+    command_id("Commands::NPCRequestCommand", 0x0029): "npc-request",
+    command_id("SkillCommand", 0x0046): "skill",
+    command_id("TargetSkillCommand", 0x0047): "target-skill",
+    command_id("BulletSkillCommand", 0x0048): "bullet-skill",
+    command_id("TargetPointBulletSkillCommand", 0x0049): "target-point-bullet",
+    command_id("ShiftedSkillCommand", 0x004A): "shifted-skill",
+    command_id("InventoryCommand", 0x0055): "inventory",
+    command_id("MoveCommand", 0x005F): "move",
+    command_id("TravelCommand", 0x0061): "travel",
+    command_id("RespawnCommand", 0x0062): "respawn",
+    command_id("PickupItemCommand", 0x0064): "pickup-item",
 }
 
 _lock = threading.Lock()

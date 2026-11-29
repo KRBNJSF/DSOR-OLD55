@@ -10,7 +10,7 @@ round-trippable.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,12 +34,9 @@ AMMUNITION_SLOTS = (ACTIVE_AMMUNITION_SLOT, SECONDARY_AMMUNITION_SLOT)
 
 
 def ammunition_equipment_slots() -> tuple[int, int]:
-    """Return the ammo equipment pair used by the active client protocol."""
+    """Return R225's AmmoSlot equipment pair."""
 
-    # R225 serializes AmmoSlot allocations with EquipmentSlotId 13/14. 35/36
-    # belong to the later allocation table and make release225_13 assert while
-    # rebuilding InventoryInfo after an equip or map transition.
-    return (13, 14) if is_release225() else AMMUNITION_SLOTS
+    return (13, 14)
 
 
 # Later-client potion allocation ids. R225's BottombarWidget maps action slots
@@ -49,9 +46,9 @@ CONSUMABLE_EQUIPMENT_SLOTS = (37, 38, 39, 40)
 
 
 def consumable_equipment_slots() -> tuple[int, ...]:
-    """Return the potion equipment ids used by the active client protocol."""
+    """Return the R225 potion equipment ids."""
 
-    return (15, 16, 17, 18) if is_release225() else CONSUMABLE_EQUIPMENT_SLOTS
+    return (15, 16, 17, 18)
 
 
 def active_ammunition_equipment_slot() -> int:
@@ -153,8 +150,6 @@ _CLASS_CORE_EQUIPMENT: dict[str, tuple[tuple[str, tuple[int, ...]], ...]] = {
     ),
 }
 
-_BOOTSTRAP_CORE_ITEM_ID_START = 0x00F00100
-_BOOTSTRAP_CORE_ITEM_ID_END = 0x00F00110
 
 
 @dataclass(frozen=True)
@@ -216,7 +211,7 @@ def item_info_wire_levels(item: ItemInfo) -> tuple[int, int]:
     """
 
     base_level = int(getattr(item, "upgrade_base_level", 0))
-    if is_release225() and base_level > 0:
+    if base_level > 0:
         return max(0, int(item.item_level) - base_level), base_level
     return int(item.field_04), int(item.item_level)
 
@@ -252,44 +247,27 @@ def encode_item_info(writer: BitWriter, item: ItemInfo) -> None:
     for value in item.field_100:
         writer.write_float(value)
     writer.write_string(item.field_80)
-    if is_release225():
-        writer.write_uint32_le(0)
-        writer.write_uint32_le(item.field_38)
-        writer.write_string(item.field_f8)
-        writer.write_bool(item.field_3e)
+    writer.write_uint32_le(0)
+    writer.write_uint32_le(item.field_38)
+    writer.write_string(item.field_f8)
+    writer.write_bool(item.field_3e)
 
-        writer.write_uint8(len(item.enchantments))
-        for enchantment in item.enchantments:
-            writer.write_float(enchantment.value)
-            writer.write_uint8(enchantment.kind)
-            writer.write_uint32_le(enchantment.field_08)
-            writer.write_uint32_le(enchantment.field_0c)
-            writer.write_string(enchantment.template_id)
+    writer.write_uint8(len(item.enchantments))
+    for enchantment in item.enchantments:
+        writer.write_float(enchantment.value)
+        writer.write_uint8(enchantment.kind)
+        writer.write_uint32_le(enchantment.field_08)
+        writer.write_uint32_le(enchantment.field_0c)
+        writer.write_string(enchantment.template_id)
 
-        writer.write_uint8(len(item.socketed_templates))
-        for template_id in item.socketed_templates:
-            writer.write_string(template_id)
+    writer.write_uint8(len(item.socketed_templates))
+    for template_id in item.socketed_templates:
+        writer.write_string(template_id)
 
-        socketed_runes = getattr(item, "socketed_runes", ())
-        writer.write_uint8(len(socketed_runes))
-        for template_id in socketed_runes:
-            writer.write_string(template_id)
-    else:
-        writer.write_uint32_le(item.field_38)
-        writer.write_string(item.field_f8)
-        writer.write_bool(item.field_3e)
-
-        writer.write_uint8(len(item.enchantments))
-        for enchantment in item.enchantments:
-            writer.write_float(enchantment.value)
-            writer.write_uint8(enchantment.kind)
-            writer.write_uint32_le(enchantment.field_08)
-            writer.write_uint32_le(enchantment.field_0c)
-            writer.write_string(enchantment.template_id)
-
-        writer.write_uint8(len(item.socketed_templates))
-        for template_id in item.socketed_templates:
-            writer.write_string(template_id)
+    socketed_runes = getattr(item, "socketed_runes", ())
+    writer.write_uint8(len(socketed_runes))
+    for template_id in socketed_runes:
+        writer.write_string(template_id)
 
     if len(item.created_at) != 6:
         raise ValueError("ItemInfo.created_at must contain six uint32 values")
@@ -320,53 +298,33 @@ def decode_item_info(reader: BitReader) -> ItemInfo:
     field_88 = reader.read_string()
     field_100 = tuple(reader.read_float() for _ in range(3))
     field_80 = reader.read_string()
-    if is_release225():
-        field_3c_u32 = reader.read_uint32_le()
-        field_38 = reader.read_uint32_le()
-        field_f8 = reader.read_string()
-        field_3e = reader.read_bool()
+    field_3c_u32 = reader.read_uint32_le()
+    field_38 = reader.read_uint32_le()
+    field_f8 = reader.read_string()
+    field_3e = reader.read_bool()
 
-        enchantments = [
-            ItemEnchantmentInfo(
-                value=reader.read_float(),
-                kind=reader.read_uint8(),
-                field_08=reader.read_uint32_le(),
-                field_0c=reader.read_uint32_le(),
-                template_id=reader.read_string(),
-            )
-            for _ in range(reader.read_uint8())
-        ]
-        socketed_templates = [
-            reader.read_string() for _ in range(reader.read_uint8())
-        ]
-        socketed_runes = [
-            reader.read_string() for _ in range(reader.read_uint8())
-        ]
-    else:
-        field_38 = reader.read_uint32_le()
-        field_f8 = reader.read_string()
-        field_3e = reader.read_bool()
-
-        enchantments = [
-            ItemEnchantmentInfo(
-                value=reader.read_float(),
-                kind=reader.read_uint8(),
-                field_08=reader.read_uint32_le(),
-                field_0c=reader.read_uint32_le(),
-                template_id=reader.read_string(),
-            )
-            for _ in range(reader.read_uint8())
-        ]
-        socketed_templates = [
-            reader.read_string() for _ in range(reader.read_uint8())
-        ]
-        socketed_runes = []
+    enchantments = [
+        ItemEnchantmentInfo(
+            value=reader.read_float(),
+            kind=reader.read_uint8(),
+            field_08=reader.read_uint32_le(),
+            field_0c=reader.read_uint32_le(),
+            template_id=reader.read_string(),
+        )
+        for _ in range(reader.read_uint8())
+    ]
+    socketed_templates = [
+        reader.read_string() for _ in range(reader.read_uint8())
+    ]
+    socketed_runes = [
+        reader.read_string() for _ in range(reader.read_uint8())
+    ]
     created_at = tuple(reader.read_uint32_le() for _ in range(6))
 
     # Rebuild the server's absolute item level from the R225 upgrade-delta
     # plus base-level representation described in encode_item_info().
     upgrade_base_level = 0
-    if is_release225() and field_04 > 0:
+    if field_04 > 0:
         upgrade_base_level = item_level
         item_level += field_04
         field_04 = 0
@@ -424,9 +382,7 @@ class InventoryInfo:
     storage_upgrade: int = 30
     bank_storage_upgrade: int = 53
     storage_size: int = 224
-    bank_storage_size: int = (
-        R225_MAX_BANK_STORAGE_SLOTS if is_release225() else 270
-    )
+    bank_storage_size: int = R225_MAX_BANK_STORAGE_SLOTS
     extra_bank_storage_size: int = 0
     extra_storage_size: int = 0
     health_points: float = 3459715.25
@@ -630,8 +586,6 @@ def repair_r225_two_hand_weapon_allocations(
     does not initialize two weapons against the same armament state.
     """
 
-    if not is_release225():
-        return ()
     from dso_server.paths import DEFAULT_STATIC_DB_PATH
     from dso_server.persistence.readonly_db import connect
 
@@ -1066,9 +1020,9 @@ def active_equipment_slots(
     ).items():
         slots = tuple(int(slot) for slot in raw_slots)
         secondary_slot = ammunition_equipment_slots()[1]
-        parked_secondary = secondary_slot in slots or (
-            not is_release225()
-            and LEGACY_SECONDARY_AMMUNITION_SLOT in slots
+        parked_secondary = (
+            secondary_slot in slots
+            or LEGACY_SECONDARY_AMMUNITION_SLOT in slots
         )
         if parked_secondary:
             category = str(
@@ -1089,12 +1043,9 @@ def repair_ammunition_slot_allocations(
     legacy_by_id: dict[int, int] = {}
     for item_id, raw_slots in info.equipment_slots.items():
         slots = tuple(int(slot) for slot in raw_slots)
-        if is_release225():
-            if ACTIVE_AMMUNITION_SLOT in slots:
-                legacy_by_id[int(item_id)] = active_slot
-            elif SECONDARY_AMMUNITION_SLOT in slots or LEGACY_SECONDARY_AMMUNITION_SLOT in slots:
-                legacy_by_id[int(item_id)] = secondary_slot
-        elif LEGACY_SECONDARY_AMMUNITION_SLOT in slots:
+        if ACTIVE_AMMUNITION_SLOT in slots:
+            legacy_by_id[int(item_id)] = active_slot
+        elif SECONDARY_AMMUNITION_SLOT in slots or LEGACY_SECONDARY_AMMUNITION_SLOT in slots:
             legacy_by_id[int(item_id)] = secondary_slot
     if not legacy_by_id:
         return info, ()
@@ -1141,8 +1092,6 @@ def repair_consumable_slot_allocations(
     ever serialized.
     """
 
-    if not is_release225():
-        return info, ()
     active_slots = consumable_equipment_slots()
     legacy_to_active = dict(
         zip(CONSUMABLE_EQUIPMENT_SLOTS, active_slots)
@@ -1298,457 +1247,11 @@ def encode_bootstrap_inventory_info(
     class_name: str = "dwarf",
     item_level: int = 1,
 ) -> tuple[bytes, int]:
-    """Create a typed inventory satisfying the client's equipment UI contract.
+    """Build the R225 starter snapshot from the legacy equipment table."""
 
-    ``TransmogWidget::UpdateEquipmentSlots`` indexes equipment slots 0..7 and
-    requires each to contain a valid item.  Use the class' enchantment-free
-    valid class-specific starter templates for those slots, followed by the three
-    independently reconstructed trinket, consumable and travel allocations.
-    """
-
-    if is_release225():
-        return encode_inventory_info(legacy_starter_inventory(actor_id, class_name, item_level))
-    try:
-        core_templates = _CLASS_CORE_EQUIPMENT[class_name]
-    except KeyError as exc:
-        raise ValueError(
-            f"unsupported bootstrap inventory class {class_name!r}"
-        ) from exc
-
-    now = datetime.now()
-    created_at = (
-        now.year,
-        now.month,
-        now.day,
-        now.hour,
-        now.minute,
-        now.second,
-    )
-    core_items: list[ItemInfo] = []
-    core_allocations: dict[int, tuple[int, ...]] = {}
-    for index, (template_id, slots) in enumerate(core_templates):
-        item_id = 0x00F00100 + index
-        core_items.append(
-            ItemInfo(
-                item_id=item_id,
-                template_id=template_id,
-                # All gameplay starter rows are Common.  CharCreation rows are
-                # intentionally excluded from this packet.
-                field_08=0,
-                socket_count=0,
-                socketed_templates=[],
-                item_level=max(1, int(item_level)),
-                field_18=0x1000 + index,
-                field_30=1,
-                field_38=0,
-                enchantments=[],
-                created_at=created_at,
-            )
-        )
-        core_allocations[item_id] = slots
-
-    starter_trinkets: list[ItemInfo] = []
-    trinket_allocations: dict[int, tuple[int, ...]] = {}
-    for index in range(5):
-        item_id = BOOTSTRAP_STARTER_RUNE_ID_START + index
-        starter_trinkets.append(
-            ItemInfo(
-                item_id=item_id,
-                template_id="all_base_trinket_rune_01",
-                socket_count=5,
-                socketed_templates=["", "", "", "", ""],
-                item_level=1,
-                field_08=0,
-                field_18=0x2100 + index,
-                field_30=1,
-                field_38=0,
-                created_at=created_at,
-            )
-        )
-        trinket_allocations[item_id] = (13 + index,)
-    for index in range(3):
-        item_id = BOOTSTRAP_STARTER_JEWEL_ID_START + index
-        starter_trinkets.append(
-            ItemInfo(
-                item_id=item_id,
-                template_id="all_base_trinket_jewel_01",
-                socket_count=5,
-                socketed_templates=["", "", "", "", ""],
-                item_level=1,
-                field_08=0,
-                field_18=0x2110 + index,
-                field_30=1,
-                field_38=0,
-                created_at=created_at,
-            )
-        )
-        trinket_allocations[item_id] = (20 + index,)
-    ring_death = ItemInfo(
-        item_id=BOOTSTRAP_STARTER_RING_DEATH_ID,
-        template_id="all_mythic_ring_death",
-        field_08=6,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=1,
-        field_18=0x2120,
-        field_30=1,
-        field_38=0,
-        created_at=created_at,
-    )
-    ring_life = ItemInfo(
-        item_id=BOOTSTRAP_STARTER_RING_LIFE_ID,
-        template_id="all_mythic_ring_life",
-        field_08=6,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=1,
-        field_18=0x2121,
-        field_30=1,
-        field_38=0,
-        created_at=created_at,
-    )
-    manticore = ItemInfo(
-        item_id=BOOTSTRAP_STARTER_MOUNT_ID,
-        template_id="mythical_mount_manticore_01",
-        field_08=7,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=1,
-        field_18=0x2122,
-        field_30=1,
-        field_38=0,
-        created_at=created_at,
-    )
-    mortis_pet = ItemInfo(
-        item_id=BOOTSTRAP_STARTER_MORTIS_PET_ID,
-        template_id="pet_mortis_phase2_epic",
-        field_08=4,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=1,
-        field_18=0x2123,
-        field_30=1,
-        field_38=0,
-        created_at=created_at,
-    )
-    health_potion = ItemInfo(
-        item_id=BOOTSTRAP_CONSUMABLE_ID,
-        template_id=BOOTSTRAP_CONSUMABLE_TEMPLATE,
-        amount=1,
-        field_08=4,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=1,
-        field_18=22721,
-        field_30=151600,
-        field_38=0,
-        created_at=created_at,
-    )
-    travel_map = ItemInfo(
-        item_id=BOOTSTRAP_TRAVEL_ITEM_ID,
-        template_id=BOOTSTRAP_TRAVEL_ITEM_TEMPLATE,
-        amount=1,
-        socket_count=0,
-        socketed_templates=[],
-        item_level=10,
-        field_18=18045,
-        field_30=22498,
-        field_38=0,
-        created_at=created_at,
-    )
-    season_pass_tickets = [
-        ItemInfo(
-            item_id=item_id,
-            template_id=template_id,
-            field_08=rarity,
-            socket_count=0,
-            socketed_templates=[],
-            item_level=1,
-            field_18=0x2124 + index,
-            field_30=1,
-            field_38=0,
-            created_at=created_at,
-        )
-        for index, (item_id, template_id, rarity) in enumerate(zip(
-            BOOTSTRAP_STARTER_SEASON_PASS_IDS,
-            ("gold_pass", "gold_pass_2", "red_pass", "red_pass_2"),
-            (5, 5, 7, 7),
-        ))
-    ]
-    equipment_slots = {**core_allocations, **trinket_allocations}
-    equipment_slots[ring_death.item_id] = (8,)
-    equipment_slots[ring_life.item_id] = (9,)
-    # Five rune and three jewel trinkets are available initially. Divination
-    # Stones earn the two additional rune slots; each base item has five sockets.
     return encode_inventory_info(
-        InventoryInfo(
-            items=core_items + starter_trinkets + [
-                ring_death,
-                ring_life,
-                manticore,
-                mortis_pet,
-                health_potion,
-                travel_map,
-            ] + season_pass_tickets,
-            equipment_slots=equipment_slots,
-            # Retail places TravelMapItem in ordinary inventory storage. It
-            # must never enter equipment_slots: AddItemAtEquipmentSlot calls
-            # CanBeEquipped(), which correctly rejects misc_travelmap.
-            storage_58={
-                travel_map.item_id: 0,
-                health_potion.item_id: 1,
-                manticore.item_id: 2,
-                mortis_pet.item_id: 3,
-                **{
-                    item.item_id: 4 + index
-                    for index, item in enumerate(season_pass_tickets)
-                },
-            },
-            actor_id=actor_id,
-        )
+        legacy_starter_inventory(actor_id, class_name, item_level)
     )
-
-
-def repair_bootstrap_class_equipment(
-    inventory: InventoryInfo,
-    *,
-    class_name: str,
-    item_level: int,
-    overflowed: list[int] | None = None,
-) -> InventoryInfo:
-    """Replace only old server-generated core gear with the current loadout.
-
-    Early localhost saves used the visual ``CharCreation_*`` hand items from
-    ``_Template_StartEquipment.CharGenItems``.  Those are character-editor
-    previews, not gameplay starter weapons; on newer clients, two-handed
-    ranger/warrior previews can leave the player state inconsistent. Rebuild stale bootstrap gear
-    from ``Items``-compatible templates while preserving every acquired item
-    and its storage/equipment allocation. Bootstrap items are recognized by
-    template after the destination server has assigned fresh item IDs.
-
-    A starter item displaced from its equipment slot moves to the first free
-    ordinary inventory slot. With the inventory full it waits in
-    ``premium_inventory_overflow`` instead, which returns it to the first slot
-    that frees up (gameplay/premium_bags.py); its ID is appended to
-    ``overflowed`` when a list is passed.
-    """
-
-    if is_release225():
-        # Existing inventory is player-owned. Never inject the R261 starter kit.
-        return inventory
-
-    def _overflow(target: InventoryInfo, item_id: int) -> None:
-        for item in target.items:
-            if int(item.item_id) == item_id:
-                target.items.remove(item)
-                target.premium_inventory_overflow.append(item)
-                break
-        if overflowed is not None:
-            overflowed.append(item_id)
-
-    generated_packet, generated_bits = encode_bootstrap_inventory_info(
-        actor_id=inventory.actor_id,
-        class_name=class_name,
-        item_level=item_level,
-    )
-    generated = decode_inventory_info(generated_packet, generated_bits)
-    generated_core = [
-        copy.deepcopy(item)
-        for item in generated.items
-        if _BOOTSTRAP_CORE_ITEM_ID_START
-        <= int(item.item_id)
-        < _BOOTSTRAP_CORE_ITEM_ID_END
-    ]
-
-    # Migrate the old development-only auxiliary allocations before the core
-    # early-return path.  Match the known bootstrap IDs so player-acquired
-    # runes/potions are never unequipped.
-    inventory = copy.deepcopy(inventory)
-    auxiliary_ids = {
-        int(item.item_id)
-        for item in inventory.items
-        if int(item.item_id) in {
-            BOOTSTRAP_ITEM_ID,
-            BOOTSTRAP_SECOND_RUNE_ID,
-            BOOTSTRAP_CONSUMABLE_ID,
-        }
-    }
-    used_storage_slots = set(inventory.storage_58.values())
-    for item_id in sorted(auxiliary_ids):
-        if item_id not in inventory.equipment_slots:
-            continue
-        inventory.equipment_slots.pop(item_id, None)
-        slot = next(
-            (
-                candidate
-                for candidate in range(inventory.storage_size)
-                if candidate not in used_storage_slots
-            ),
-            None,
-        )
-        if slot is None:
-            _overflow(inventory, item_id)
-            continue
-        inventory.storage_58[item_id] = slot
-        used_storage_slots.add(slot)
-
-    expected_template_ids = {
-        item.template_id for item in generated_core
-    }
-    reserved_core_ids = {
-        int(item.item_id)
-        for item in inventory.items
-        if _BOOTSTRAP_CORE_ITEM_ID_START
-        <= int(item.item_id)
-        < _BOOTSTRAP_CORE_ITEM_ID_END
-    }
-    selected_core_ids: set[int] = set()
-    for template_id in expected_template_ids:
-        candidates = [
-            item
-            for item in inventory.items
-            if (
-                item.template_id == template_id
-                and int(item.item_id) not in selected_core_ids
-            )
-        ]
-        if not candidates:
-            continue
-        selected = min(
-            candidates,
-            key=lambda item: (
-                int(item.item_id) not in reserved_core_ids,
-                inventory.items.index(item),
-            ),
-        )
-        selected_core_ids.add(int(selected.item_id))
-    existing_core_ids = reserved_core_ids | selected_core_ids
-    templates_are_current = (
-        len(selected_core_ids) == len(expected_template_ids)
-        and all(
-            item.template_id in expected_template_ids
-            for item in inventory.items
-            if int(item.item_id) in reserved_core_ids
-        )
-    )
-    acquired_slots = {
-        int(slot)
-        for item_id, slots in inventory.equipment_slots.items()
-        if int(item_id) not in existing_core_ids
-        for slot in slots
-    }
-    conflicting_core_ids = {
-        int(item_id)
-        for item_id, slots in inventory.equipment_slots.items()
-        if (
-            int(item_id) in existing_core_ids
-            and acquired_slots.intersection(int(slot) for slot in slots)
-        )
-    }
-    if (
-        templates_are_current
-        and not conflicting_core_ids
-    ):
-        # A correctly generated starter item may have been deliberately
-        # unequipped and moved to storage. Its allocation is player state,
-        # not evidence that the class bootstrap needs rebuilding.
-        return inventory
-
-    result = copy.deepcopy(inventory)
-    if not templates_are_current:
-        # Starter items whose template is still in the loadout stay as they
-        # are: level, sockets, gems and wherever the player put them. Only
-        # stale templates are replaced, and loadout pieces the save lacks
-        # (e.g. the amulet, belt and weapon mod a newer loadout adds) added.
-        kept_templates = {
-            item.template_id
-            for item in result.items
-            if int(item.item_id) in selected_core_ids
-        }
-        added_core = [
-            item for item in generated_core
-            if item.template_id not in kept_templates
-        ]
-        removed_ids = existing_core_ids - selected_core_ids
-        held_ids = {
-            int(item.item_id)
-            for item in (*result.items, *result.premium_inventory_overflow)
-        } - removed_ids
-        if any(int(item.item_id) in held_ids for item in added_core):
-            # A kept item already holds a generated ID: rebuild the set.
-            added_core = list(generated_core)
-            removed_ids = set(existing_core_ids)
-        added_ids = {int(item.item_id) for item in added_core}
-        result.items = [
-            item
-            for item in result.items
-            if int(item.item_id) not in removed_ids
-        ]
-        result.items.extend(added_core)
-        for item_id in removed_ids | added_ids:
-            result.equipment_slots.pop(item_id, None)
-            for storage_name in (
-                "storage_58",
-                "storage_80",
-                "storage_a8",
-                "storage_d0",
-            ):
-                getattr(result, storage_name).pop(item_id, None)
-        # A kept starter that shares a slot with an acquired item yields it
-        # and moves to storage below; removed ones need no storage.
-        conflicting_core_ids -= removed_ids
-        for item_id in conflicting_core_ids:
-            result.equipment_slots.pop(item_id, None)
-
-        acquired_slots = {
-            int(slot)
-            for item_id, slots in result.equipment_slots.items()
-            if int(item_id) not in added_ids
-            for slot in slots
-        }
-        for item_id, slots in generated.equipment_slots.items():
-            if item_id not in added_ids:
-                continue
-            slots = tuple(int(slot) for slot in slots)
-            if not acquired_slots.intersection(slots):
-                result.equipment_slots[item_id] = slots
-                acquired_slots.update(slots)
-            else:
-                conflicting_core_ids.add(item_id)
-    else:
-        # Repair account snapshots produced by the previous migration: if a
-        # starter and an acquired item both claim a slot, retain the acquired
-        # item and return the starter to ordinary storage.
-        for item_id in conflicting_core_ids:
-            result.equipment_slots.pop(item_id, None)
-
-    allocated_ids = set(result.equipment_slots)
-    for storage_name in (
-        "storage_58",
-        "storage_80",
-        "storage_a8",
-        "storage_d0",
-    ):
-        allocated_ids.update(getattr(result, storage_name))
-    free_slots = (
-        slot
-        for slot in range(max(0, int(result.storage_size)))
-        if slot not in set(result.storage_58.values())
-    )
-    for item_id in sorted(conflicting_core_ids):
-        if item_id in allocated_ids:
-            continue
-        storage_slot = next(free_slots, None)
-        if storage_slot is None:
-            _overflow(result, item_id)
-            continue
-        result.storage_58[item_id] = storage_slot
-        allocated_ids.add(item_id)
-
-    result.changed_item_ids = []
-    result.field_158 = {}
-    result.field_1e0 = False
-    return result
 
 
 def _starter_inventory_from_config(
@@ -1767,10 +1270,7 @@ def _starter_inventory_from_config(
     from dso_server.persistence.static_game_database import StaticGameDatabase
 
     catalog = StaticGameDatabase(DEFAULT_STATIC_DB_PATH)
-    unsupported = (
-        {name.casefold() for name in R225_UNSUPPORTED_STARTER_TEMPLATES}
-        if is_release225() else set()
-    )
+    unsupported = {name.casefold() for name in R225_UNSUPPORTED_STARTER_TEMPLATES}
     items: list[ItemInfo] = []
     allocations: dict[int, tuple[int, ...]] = {}
     storage: dict[int, int] = {}
@@ -1847,9 +1347,7 @@ def _starter_inventory_from_config(
         items=items,
         equipment_slots=allocations,
         storage_58=storage,
-        bank_storage_size=(
-            R225_MAX_BANK_STORAGE_SLOTS if is_release225() else 270
-        ),
+        bank_storage_size=R225_MAX_BANK_STORAGE_SLOTS,
         actor_id=actor_id,
     )
 
@@ -1953,9 +1451,7 @@ def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) ->
     return InventoryInfo(
         items=items,
         equipment_slots=allocations,
-        bank_storage_size=(
-            R225_MAX_BANK_STORAGE_SLOTS if is_release225() else 270
-        ),
+        bank_storage_size=R225_MAX_BANK_STORAGE_SLOTS,
         actor_id=actor_id,
     )
 
@@ -1963,14 +1459,11 @@ def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) ->
 def remove_unsupported_r225_starter_items(inventory: InventoryInfo) -> int:
     """Remove the newer-build starter kit from an R225 character snapshot.
 
-    Earlier local-server builds may already have persisted the R261 starter
-    mount, pet, trinkets, jewels and season-pass tickets. Match both their
-    original bootstrap IDs and templates because inventory migration can
-    rekey those IDs before they are saved.
+    Earlier local-server builds may already have persisted starter items that
+    this server build cannot load. Match their bootstrap IDs and templates
+    because inventory migration can rekey those IDs before they are saved.
     """
 
-    if not is_release225():
-        return 0
     unsupported_ids = {
         BOOTSTRAP_ITEM_ID,
         BOOTSTRAP_SECOND_RUNE_ID,

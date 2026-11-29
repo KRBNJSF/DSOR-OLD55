@@ -10,7 +10,7 @@ EQUIPMENT_ITEM_CATEGORIES = frozenset((
     'Book',
     'DefenseBackitem',
     'DefenseQuiver',
-    'EquipmentJewel',
+    'EquipmentGem',
     'JewelTrinket',
     'Jewelry',
     'LootGenItem',

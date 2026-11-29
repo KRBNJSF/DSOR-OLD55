@@ -24,7 +24,6 @@ from typing import Iterable, Iterator, Mapping
 
 from dso_server.runtime import resident_content
 from dso_server.persistence import static_schema_compat as compat
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.gameplay_protocol import StatusEffectEntry
 from dso_server.protocol.player_init_protocol import (
     EventParticipation,
@@ -374,8 +373,6 @@ class EventCatalog:
                 int(state.get("level", UINT32_MAX)) & UINT32_MAX,
                 int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX,
             )
-            if not is_release225():
-                values += (max(0, int(state.get("group", 0))),)
             result.append(EventProgressInfoEntry(event.event_id, values))
         return EventProgressInfo(tuple(result))
 

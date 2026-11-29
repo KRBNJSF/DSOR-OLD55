@@ -10,7 +10,7 @@ unlocked premium ``storage_80`` bag.
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -524,10 +524,7 @@ def add_purchased_item(
                 raise ValueError("ordinary inventory storage is full")
             storage_name, slot = location
             getattr(info, storage_name)[new_id] = slot
-            if is_release225() and (
-                definition.template_id.startswith("ore_")
-                or definition.template_id.startswith("herb_")
-            ):
+            if definition.template_id.startswith('ore_') or definition.template_id.startswith('herb_'):
                 if definition.template_id not in info.field_1a0:
                     info.field_1a0.append(definition.template_id)
         changed_items.append(new_item)

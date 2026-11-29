@@ -793,30 +793,6 @@ def load_quest_catalog(path: str | Path) -> QuestCatalog:
 # Progress engine
 # ---------------------------------------------------------------------------
 
-def reconcile_quest_progress(quest: QuestDefinition, progress: QuestProgress) -> None:
-    """Restore progress after a content update removes trailing objectives.
-
-    Release 261_1024 removes the final encounter task from three summer quests.
-    Their remaining task indices and token names are unchanged. Retain those
-    counters and earned completion bits, discard bits outside the current task
-    layout, and make an already delivered quest ready for its normal turn-in.
-    Closed quests stay closed: changing rewards must never pay them again.
-
-    This does not infer task completion from guards (an eventless CompleteTask
-    can still require an NPC encounter), replay events, or grant rewards.
-    Reordering/removing interior tasks needs an explicit identity migration.
-    """
-
-    current_mask = sum(1 << task.index for task in quest.tasks)
-    progress.finished_mask &= current_mask
-    if (
-        progress.state == QUEST_STATE_ACCEPTED
-        and current_mask
-        and progress.finished_mask == current_mask
-    ):
-        progress.state = QUEST_STATE_FINISHED
-
-
 def active_tasks(
     quest: QuestDefinition, progress: QuestProgress,
 ) -> tuple[TaskDefinition, ...]:
@@ -1035,6 +1011,5 @@ __all__ = [
     "apply_quest_event",
     "explore_trigger_for_task",
     "load_quest_catalog",
-    "reconcile_quest_progress",
     "task_counters",
 ]

@@ -1,25 +1,8 @@
-"""Leaderboards: honor, Parallel World, overall PvE and Fractured Planes.
+"""R225 Honor, Parallel World and overall PvE leaderboard service.
 
-Every board the leaderboard window can request is answered from durable,
-server-measured results (docs/LEADERBOARDS.md):
-
-* Honor boards read persisted career results with live sessions overlaid.
-  Daily, weekly and PvP-season honor are the career counters minus the
-  counters recorded when the period opened; solo/team boards accumulate the
-  results of settled matches by mode.
-* Parallel World boards score runs by speed through a structure's maps:
-  each completed map is recorded as it completes, and killing the authored
-  end boss finishes the run for far more; the PvE "Overall Rank" sums the
-  authored ranking points of each board place.
-* Fractured Planes (and the client's older "Challenge Ranking" tab, which
-  asks for the same high-score list) record the highest floor cleared and
-  the run time remaining at that clear.
-
-Season boards follow the scheduled ``pvp_seasons_event``/``pve_season_event``
-and the ``HighScoreRankingEventId`` event; when none is active the boards
-show the all-time results. When a season ends a background tick freezes its
-standings and grants the authored place rewards exactly once (receipts in
-:mod:`dso_server.persistence.ranking_state`).
+Durable player records and server-measured gameplay results feed the supported
+boards. Season snapshots and item rewards are settled once and recorded in
+``ranking.sqlite3``.
 """
 
 from __future__ import annotations
@@ -28,7 +11,6 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-import math
 import threading
 import time
 
@@ -45,15 +27,13 @@ from dso_server.persistence.ranking_state import (
 )
 from dso_server.protocol.ranking_protocol import (
     ALL_CLASSES, FILTER_ALL, FILTER_FRIENDS, FILTER_GUILD, FILTER_PLAYER_PAGE,
-    GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND, HIGH_SCORE_COMMANDS,
     HONOR_LOCAL_USER_RANKING_INFO_COMMAND, HONOR_OVERALL_LOCAL_USER_RANKING_INFO_COMMAND,
     HONOR_OVERALL_USER_RANKING_INFO_COMMAND, MAX_RANKING_PAGE_SIZE,
     OVERALL_LOCAL_USER_RANKING_INFO_COMMAND, OVERALL_USER_RANKING_INFO_COMMAND,
     PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND,
     PARALLEL_WORLD_USER_RANKING_INFO_COMMAND, UNRANKED,
-    HighScoreEntry, ParallelWorldRow, ParallelWorldSummary, RankingRow,
-    decode_ranking_request, encode_high_score_all_data,
-    encode_high_score_group_data, encode_local_ranking, encode_overall_local,
+    ParallelWorldRow, ParallelWorldSummary, RankingRow,
+    decode_ranking_request, encode_local_ranking, encode_overall_local,
     encode_overall_page, encode_parallel_world_local, encode_parallel_world_page,
     encode_ranking_page,
 )
@@ -70,23 +50,16 @@ MAX_CACHED_RANKING_BOARDS = 8
 # seasons and retries pending deliveries. Period boundaries are therefore
 # observed within this many seconds.
 RANKING_SCHEDULER_SECONDS = 30.0
-# The high-score result carries the whole list (the client pages it itself);
-# the last authored _Template_HighScoreRankRewards place range ends at 999.
-MAX_HIGH_SCORE_ENTRIES = 999
 
 # Period families (one settlement receipt per family and period).
 HONOR_DAILY = "honor.daily"
 HONOR_WEEKLY = "honor.weekly"
 PVP_SEASON = "pvp.season"
 PVE_SEASON = "pve.season"
-FP_SEASON = "fp.season"
 # Boards (score rows, history snapshots and entitlements).
 BOARD_PVP_OVERALL = "pvp.overall"
 BOARD_PVP_SOLO = "pvp.solo"
 BOARD_PVP_TEAM = "pvp.team"
-BOARD_FRACTURED_PLANES = "fp"
-BOARD_FRACTURED_PLANES_GROUP = "fp.group"
-HIGH_SCORE_ACHIEVEMENT_KIND = "highscoreranking"
 _HONOR_BOARD_PERIODS = {2: HONOR_DAILY, 3: HONOR_WEEKLY}
 # Solo board modes, as BattlegroundService counts solo/team matches.
 SOLO_MATCH_MODES = frozenset({MATCH_MODE_BEST_OF_3_1V1, MATCH_MODE_LAST_MAN_STANDING_8FFA})
@@ -277,7 +250,7 @@ class RankingService:
             return PVP_SEASON_EVENT
         if family == PVE_SEASON:
             return PVE_SEASON_EVENT
-        return self._leaderboard_catalog().high_score_event_id
+        raise ValueError(f"unsupported ranking season {family!r}")
 
     def _ranking_season_events(self, family: str, now: datetime, catalog=None):
         catalog = catalog if catalog is not None else self._ranking_event_catalog()
@@ -426,17 +399,6 @@ class RankingService:
             for identity, total in points.items() if identity in profiles
         )
 
-    def _fractured_planes_records(self, requester, period: str):
-        profiles = self._ranking_profiles(requester)
-        result = []
-        for identity, score in self._ranking_store().scores(
-                BOARD_FRACTURED_PLANES, period).items():
-            if identity not in profiles or score.score <= 0:
-                continue
-            name, class_id = profiles[identity]
-            result.append(BoardRecord(identity, name, class_id, (score.score,), (score.tiebreak,)))
-        return tuple(result)
-
     def _ranking_snapshot(self, key):
         if key == ("honor", "career"):
             snapshot = getattr(self, "_honor_ranking_snapshot", None)
@@ -498,9 +460,7 @@ class RankingService:
             s.gameplay_client_command_state[request.command_id] = request
         CharacterService._accept_gameplay_state_command(s, request.command_id)
         now = datetime.now(timezone.utc)
-        if request.command_id in HIGH_SCORE_COMMANDS:
-            response, label = self._high_score_response(s, request, now), "high-score-ranking"
-        elif request.command_id in {PARALLEL_WORLD_USER_RANKING_INFO_COMMAND,
+        if request.command_id in {PARALLEL_WORLD_USER_RANKING_INFO_COMMAND,
                                     PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND,
                                     OVERALL_USER_RANKING_INFO_COMMAND,
                                     OVERALL_LOCAL_USER_RANKING_INFO_COMMAND}:
@@ -596,21 +556,6 @@ class RankingService:
             ParallelWorldRow(record.name, start + offset, tuple(record.values[:4]))
             for offset, record in enumerate(rows)
         ), start=start, total=len(ranked))
-
-    def _high_score_response(self, s, request, now):
-        period = self._ranking_display_period(FP_SEASON, now)
-        class_id = (request.class_id
-                    if request.command_id == GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND
-                    else ALL_CLASSES)
-        ranked, _positions = self._ranking_snapshot((BOARD_FRACTURED_PLANES, period)).board(
-            lambda: self._fractured_planes_records(s, period), class_id, 0)
-        entries = tuple(
-            HighScoreEntry(record.name, record.values[0], record.order[0])
-            for record in ranked[:MAX_HIGH_SCORE_ENTRIES]
-        )
-        if request.command_id == GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND:
-            return encode_high_score_all_data(request.class_id, entries)
-        return encode_high_score_group_data(entries)
 
     # ------------------------------------------------------------------
     # Score recording (authoritative transitions)
@@ -798,34 +743,6 @@ class RankingService:
             f"{score.total} points in {score.elapsed_seconds}s, {score.kills} kills"
         )
 
-    def _ranking_record_fractured_planes_floor(
-            self, s, floor: int, deadline: float | None) -> None:
-        """Record a cleared floor and the run time left at that clear.
-
-        ``deadline`` is the run's ``time.perf_counter()`` limit, which
-        Fractured Planes carries from floor to floor (map_events
-        ``fractured_planes_limit_deadline``); the high-score list shows the
-        time left as ``%02u:%02u``.
-        """
-
-        try:
-            with s.flow_lock:
-                character = s.gameplay_character
-            if character is None or not 1 <= int(floor) <= 100:
-                return
-            remaining = 0 if deadline is None else max(
-                0, math.ceil(float(deadline) - time.perf_counter()))
-            now = datetime.now(timezone.utc)
-            store = self._ranking_store()
-            for period in self._ranking_record_periods(FP_SEASON, now):
-                store.improve_score(
-                    BOARD_FRACTURED_PLANES, period, int(character.character_id),
-                    score=int(floor), tiebreak=remaining, stats=(int(floor), remaining),
-                    now=now,
-                )
-        except Exception as exc:  # Never disturb the floor completion.
-            _log(f"Fractured Planes floor not recorded: {type(exc).__name__}: {exc}")
-
     def _ranking_on_pvp_match_settled(
             self, s, *, match_mode: int, honor: int, outcome: str,
             kills: int, deaths: int) -> None:
@@ -898,7 +815,7 @@ class RankingService:
             catalog = self._ranking_event_catalog()
             seasons = {
                 family: self._ranking_season_events(family, now, catalog)
-                for family in (PVP_SEASON, PVE_SEASON, FP_SEASON)
+                for family in (PVP_SEASON, PVE_SEASON)
             }
             for family, events in seasons.items():
                 for event, state in events:
@@ -949,17 +866,17 @@ class RankingService:
         history: dict[str, tuple[SnapshotRow, ...]] = {}
         entitlements: list[Entitlement] = []
 
-        def entitle(board, ranked, rewards, *, achievement=False):
+        def entitle(board, ranked, rewards):
             for place, record in enumerate(ranked, 1):
                 reward = reward_for_place(rewards, place)
                 items = reward.items if reward is not None else ()
-                if not items and not achievement:
+                if not items:
                     continue
                 entitlements.append(Entitlement(
                     board, period, record.character_id, place, items,
-                    STATUS_PENDING if items else STATUS_NONE,
-                    place if achievement else None,
-                    STATUS_PENDING if achievement else STATUS_NONE,
+                    STATUS_PENDING,
+                    None,
+                    STATUS_NONE,
                 ))
 
         if family in (HONOR_DAILY, HONOR_WEEKLY):
@@ -988,16 +905,6 @@ class RankingService:
                                 key=_sort_key(0))
                 history[key] = self._snapshot(key, ranked)
                 entitle(key, ranked, catalog.overall_rewards.get(board_type, ()))
-        elif family == FP_SEASON:
-            # "Players with a Highest Passed Floor of 0 cannot receive Group
-            # Ranking rewards" (gui.window.leaderboards warnning): only
-            # characters with a cleared floor are ranked.
-            ranked = sorted(self._fractured_planes_records(None, period), key=_sort_key(0))
-            history[BOARD_FRACTURED_PLANES_GROUP] = self._snapshot(
-                BOARD_FRACTURED_PLANES_GROUP, ranked,
-                stats=lambda record: (record.values[0], record.order[0]))
-            entitle(BOARD_FRACTURED_PLANES_GROUP, ranked, catalog.high_score_rewards,
-                    achievement=True)
         else:
             return False
         settled = store.settle(family, period, history, entitlements, now=now)
@@ -1067,47 +974,9 @@ class RankingService:
                     store.mark_delivered(entitlement, reward=True)
                     _log(f"granted {entitlement.claim_key} (place {entitlement.rank}) "
                          f"to {entitlement.character_id}")
-        if entitlement.achievement_status == STATUS_PENDING and entitlement.achievement_rank:
-            self._ranking_feed_achievement(s, entitlement)
-
-    def _ranking_feed_achievement(self, s, entitlement: Entitlement) -> None:
-        """Emit the final rank once, using a marker saved with the progress."""
-
-        store = self._ranking_store()
-        key = entitlement.achievement_key
-        with s.flow_lock:
-            claims = dict(s.gameplay_timed_offer_purchases)
-            if claims.get(key):
-                done = True
-            else:
-                done = False
-                claims[key] = int(entitlement.achievement_rank)
-                s.gameplay_timed_offer_purchases = claims
-        if done:
-            self._ranking_persist(s, "leaderboard achievement")
-            store.mark_delivered(entitlement, achievement=True)
-            return
-        try:
-            self._achievement_feed(
-                s, HIGH_SCORE_ACHIEVEMENT_KIND, (str(int(entitlement.achievement_rank)),))
-            self._ranking_persist(s, "leaderboard achievement")
-        except Exception as exc:
-            account = getattr(self, "account_store", None)
-            saved = account.get(int(entitlement.character_id)) if account is not None else None
-            if saved is None or not dict(saved.timed_offer_purchases).get(key):
-                with s.flow_lock:
-                    claims = dict(s.gameplay_timed_offer_purchases)
-                    claims.pop(key, None)
-                    s.gameplay_timed_offer_purchases = claims
-                store.note_error(entitlement, f"achievement: {exc}")
-                _log(f"achievement for {key} pending: {type(exc).__name__}: {exc}")
-                return
-        store.mark_delivered(entitlement, achievement=True)
-
 
 __all__ = [
-    "BOARD_FRACTURED_PLANES", "BOARD_FRACTURED_PLANES_GROUP", "BOARD_PVP_OVERALL",
-    "BOARD_PVP_SOLO", "BOARD_PVP_TEAM", "FP_SEASON", "HONOR_DAILY", "HONOR_WEEKLY",
-    "MAX_HIGH_SCORE_ENTRIES", "PVE_SEASON", "PVP_SEASON", "ParallelWorldRun",
+    "BOARD_PVP_OVERALL", "BOARD_PVP_SOLO", "BOARD_PVP_TEAM",
+    "HONOR_DAILY", "HONOR_WEEKLY", "PVE_SEASON", "PVP_SEASON", "ParallelWorldRun",
     "RankingService", "overall_pve_board", "parallel_world_board", "ranking_store_for",
 ]

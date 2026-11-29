@@ -348,8 +348,6 @@ class MonsterCombatService(
                 ActorStatsUpdate(current_health, current_resource),
                 actor_id=(
                     int(actor_id)
-                    if is_release225()
-                    else LOCAL_PLAYER_ACTOR_ID
                 ),
             )
             target_session.send_reliable_ordered(

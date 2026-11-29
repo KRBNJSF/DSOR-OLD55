@@ -1,9 +1,10 @@
 # R225 loot catalog conversion
 
-`tools/rebuild_release225_loot_catalogs.py` converts the four R261 catalog
-files from `DRASA_SERVER/data/catalogs` against `old-dso/data/db/static.db4`.
-It keeps only R225 template references, refreshes container metadata from the
-R225 database, and writes unresolved server-owned list IDs into the catalogs.
+These R225 catalog snapshots were converted from four R261 source catalogs in
+`DRASA_SERVER/data/catalogs` against `old-dso/data/db/static.db4`. The one-off
+conversion script has been removed. The conversion kept only R225 template
+references, refreshed container metadata from the R225 database, and recorded
+unresolved server-owned list IDs in the catalogs.
 The client database contains list names and item templates, but not the
 retail server's probability/amount rows for those lists.
 

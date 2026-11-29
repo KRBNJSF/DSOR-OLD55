@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import command_id, is_release225, UNAVAILABLE_COMMAND_ID
+from dso_server.protocol.command_ids import command_id, UNAVAILABLE_COMMAND_ID
 from dataclasses import dataclass
 from contextlib import closing
 import json
@@ -23,9 +23,9 @@ from dso_server.protocol.gameplay_protocol import OCPMethod, OCPOffer
 ACCEPTED_TIER_SPENDER_COMMAND = command_id("Commands::AcceptedTierSpenderChallengesCommand", 0x0139)
 # Client-only request. Retail calls this Commands::ShuffleTierSpenderDeals;
 # unlike server commands it is absent from the generated command-id dump.
-SHUFFLE_TIER_SPENDER_DEALS_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() else 0x0148
+SHUFFLE_TIER_SPENDER_DEALS_COMMAND = UNAVAILABLE_COMMAND_ID
 NOTIFICATION_COMMAND = command_id("Commands::NotificationCommand", 0x0088)
-ACTIVITY_SIGNIN_PROTOCOL_COMMAND = UNAVAILABLE_COMMAND_ID if is_release225() else 0x0149
+ACTIVITY_SIGNIN_PROTOCOL_COMMAND = UNAVAILABLE_COMMAND_ID
 OCP_BOOKING_COMMAND = command_id("Commands::OCPBookingCommand", 0x010F)
 # dro_client64.exe NotificationType::FromString (0x140912030) maps:
 # 13=maprework, 14=bookingconfirmation, 15=negativebooking, 16=ingamebookingconfirmation.

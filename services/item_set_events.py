@@ -23,15 +23,6 @@ BRIDGED_EVENTS = frozenset({
     "lowhealth", "costskillresource",
 })
 
-# These authored event names are aliases, not the full status resource ID.
-MAX_STACK_EVENTS = {
-    "set_cny2026_warrior_earthquake_dmg": "maxstacksizeearthquake",
-    "setlight2026_dwarf_simpleshot_10": "maxstacksizesimpleshot10",
-    "setlight2026_dwarf_simpleshot_20": "maxstacksizesimpleshot20",
-    "setlight2026_dwarf_simpleshot_30": "maxstacksizesimpleshot30",
-}
-
-
 @lru_cache(maxsize=256)
 def _equipment_actor_rules(path, _mtime, _size, templates):
     database = readonly_db.connect(path)
@@ -54,8 +45,8 @@ def _equipment_actor_rules(path, _mtime, _size, templates):
 def active_item_set_evaluation(session, evaluation, database_path):
     """Apply live modAE gates/parameters without mutating equipped rules.
 
-    Temple's conditional parent and Black Dwarf's minion feedback enable
-    otherwise zero-chance rules only while their authoring status is alive.
+    Conditional parents and minion feedback enable otherwise zero-chance
+    rules only while their authoring status is alive.
     """
     if evaluation is None or not evaluation.actor_effect_rules:
         return evaluation
@@ -112,22 +103,11 @@ def active_item_set_evaluation(session, evaluation, database_path):
     ))
 
 
-def dispatch_item_set_event(session, event, *, server_tick, event_seed=0,
-                            parent_definition=None):
+def dispatch_item_set_event(session, event, *, server_tick, event_seed=0):
     """Apply one accepted event; callers must not hold session/combat locks."""
     definitions = CharacterService._item_set_trigger_effects(session, event)
     if not definitions:
         return ()
-    if parent_definition is not None:
-        # CNY's zero-duration skill unlock is explicitly stopped by its
-        # counted parent's Stop/Done program. Refreshing the parent at the
-        # cap must not expire the unlock on an independent six-second lease.
-        definitions = tuple(
-            replace(value, item_set_parent_effect_id=int(parent_definition.effect_id))
-            if value.duration_ticks <= 0
-            and "unlockhiddenskillid" in value.modifier_kinds else value
-            for value in definitions
-        )
     users = tuple(value for value in definitions
                   if getattr(value, "item_set_target", "user") == "user")
     immediate = tuple(value for value in users if not value.delay_ticks)
@@ -164,8 +144,8 @@ def dispatch_item_set_event(session, event, *, server_tick, event_seed=0,
     )
     actor_id = (session.gameplay_remote_actor_id
                 or CharacterService._remote_actor_id(character.character_id))
-    from dso_server.services.endless_tower_buffs import tower_damage_range
-    damage = tower_damage_range(
+    from dso_server.services.player_damage import player_damage_range
+    damage = player_damage_range(
         database_path, session,
         CharacterService._active_skill_modifier_sources(session),
     )
@@ -227,19 +207,4 @@ def stop_item_set_condition(session, condition, *, server_tick):
     CharacterService._end_player_runtime_effects(
         session, lambda entry: int(entry.effect_id) in ids,
         label=f"item-set-{str(condition).casefold()}-stop",
-    )
-
-
-def dispatch_item_set_max_stack(session, definition, previous_stack_count,
-                                stack_count, *, server_tick):
-    """Emit once when an accepted stack crosses its authored maximum."""
-    cap = max(1, int(definition.max_stack_size))
-    if not int(previous_stack_count) < cap <= int(stack_count):
-        return ()
-    event = MAX_STACK_EVENTS.get(str(definition.resource_id).casefold())
-    if event is None:
-        return ()
-    return dispatch_item_set_event(
-        session, event, server_tick=server_tick,
-        event_seed=int(definition.effect_id), parent_definition=definition,
     )

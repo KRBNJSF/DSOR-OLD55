@@ -6,7 +6,6 @@ from pathlib import Path
 import sqlite3
 
 from dso_server.runtime import resident_content
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.inventory_codec import (
     InventoryInfo,
     R225_MAX_BANK_STORAGE_SLOTS,
@@ -14,7 +13,7 @@ from dso_server.protocol.inventory_codec import (
 from dso_server.protocol.player_init_protocol import ItemCustomization
 
 MAX_BANK_STORAGE_SLOTS = (
-    R225_MAX_BANK_STORAGE_SLOTS if is_release225() else 270
+    R225_MAX_BANK_STORAGE_SLOTS
 )
 
 

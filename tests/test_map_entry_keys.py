@@ -138,7 +138,6 @@ class MapExitEntryKeyTests(unittest.TestCase):
         )
         self.s.gameplay_character.level = 100
         self.s.gameplay_quest_log = {}
-        self.s.gameplay_fractured_planes_run = False
         self.give_item()
 
     def give_item(self, template_id="", amount=0, item_id=50):

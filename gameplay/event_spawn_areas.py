@@ -10,7 +10,6 @@ from dso_server.gameplay.local_map_state import (
     map_database_path,
 )
 from dso_server.gameplay.boss_encounter_policy import density_spawn_templates
-from dso_server.gameplay.fractured_planes_layout import is_tower_layout
 from dso_server.gameplay.local_monster_state import (
     _load_spawn_areas, _grounded_spawn_area_candidates,
     _grounded_spawn_position, _area_template_pool,
@@ -250,11 +249,8 @@ def event_area_spawn_rows(
                 and _load_runtime_definition(encounter.static_database_path, template, 0) is not None
             )
         else:
-            pool = (
-                _area_template_pool(encounter.static_database_path, runtime.map_id, area, ())
-                if is_tower_layout(runtime.map_id)
-                else tuple(metadata) or _area_template_pool(
-                    encounter.static_database_path, runtime.map_id, area, ())
+            pool = tuple(metadata) or _area_template_pool(
+                encounter.static_database_path, runtime.map_id, area, ()
             )
         name = area.spawn_list_id.casefold()
         # Adds/main populations exclude the bosses/guardians placed as fixed

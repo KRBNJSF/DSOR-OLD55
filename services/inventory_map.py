@@ -23,91 +23,6 @@ class InventoryMapService:
         return LOCAL_PLAYER_ACTOR_ID
 
 
-    def _activate_season_pass_item(
-            self, s: Session, item_id: int, template_id: str) -> bool:
-        pass_unlocks = {
-            "gold_pass": (1,),
-            "gold_pass_2": (1, 3),
-            "red_pass": (2,),
-            "red_pass_2": (2, 4),
-        }
-        unlocks = pass_unlocks.get(str(template_id).casefold())
-        if unlocks is None:
-            return False
-
-        from dso_server.gameplay.season_pass import normalize_season_pass_state
-        from dso_server.protocol.inventory_economy_protocol import InventoryMutationBuilder
-        from dso_server.protocol.player_init_protocol import (
-            INVENTORY_INFO_COMMAND,
-            SEASON_PASS_REWARDS_INFO_RESULT_COMMAND,
-            SeasonPassRewardsInfoResult,
-            ServerCommand,
-            encode_server_command_batch,
-        )
-
-        with s.flow_lock:
-            inventory = s.gameplay_inventory
-            if inventory is None or s.gameplay_character is None:
-                raise ValueError("player inventory is not initialized")
-            item = next((entry for entry in inventory.items
-                         if int(entry.item_id) == int(item_id)), None)
-            if item is None or str(item.template_id).casefold() != str(template_id).casefold():
-                raise ValueError("Season Pass ticket is no longer in inventory")
-            state = normalize_season_pass_state(
-                getattr(s, "gameplay_season_pass", None) or {}
-            )
-            current_types = set(state["pass_types"])
-            newly_unlocked = set(unlocks) - current_types
-            if not newly_unlocked:
-                print(
-                    f"[{GAMEPLAY_SERVICE_NAME}] retained duplicate Season Pass "
-                    f"ticket {template_id!r}; its reward track is already active"
-                )
-                return True
-
-            builder = InventoryMutationBuilder(
-                inventory, s.gameplay_next_item_id,
-            )
-            builder.consume(int(item_id), 1)
-            mutation = builder.finish()
-            state["pass_types"] = tuple(sorted(current_types | set(unlocks)))
-            result = SeasonPassRewardsInfoResult(
-                int(state["level"]), int(state["experience"]),
-                tuple(state["pass_types"]), tuple(state["claimed_awards"]),
-            )
-            actor_id = self._inventory_actor_id(s)
-            packet, packet_bits = encode_server_command_batch((
-                ServerCommand(
-                    INVENTORY_INFO_COMMAND, mutation.delta,
-                    actor_id,
-                ),
-                ServerCommand(
-                    SEASON_PASS_REWARDS_INFO_RESULT_COMMAND, result, 0,
-                ),
-                ServerCommand(
-                    INVENTORY_INFO_COMMAND, mutation.final,
-                    actor_id,
-                ),
-            ), include_terminator=True)
-            s.gameplay_inventory = mutation.inventory
-            s.gameplay_next_item_id = mutation.next_item_id
-            s.gameplay_season_pass = state
-
-        s.send_reliable_ordered_split(
-            packet,
-            total_bit_length=packet_bits,
-            track=True,
-            label_prefix="season-pass-ticket-activated",
-        )
-        CharacterService._request_account_save(
-            s, "Season Pass ticket activated", flush=True,
-        )
-        print(
-            f"[{GAMEPLAY_SERVICE_NAME}] activated Season Pass ticket "
-            f"{template_id!r}; pass types={state['pass_types']}"
-        )
-        return True
-
     def _handle_inventory_sort(
             self, s: Session, action, inventory) -> None:
         """Sort the active inventory page reported by the client.
@@ -126,20 +41,12 @@ class InventoryMapService:
                 raise ValueError(
                     "sort request must target the inventory with no item"
                 )
-            if is_release225():
-                if action.argument_count != 0:
-                    raise ValueError(
-                        "R225 sort request must not contain item arguments"
-                    )
-                page_start = int(action.trailing_1)
-                page_size = int(action.trailing_2)
-            else:
-                if action.argument_count != 0:
-                    raise ValueError(
-                        "legacy sort request must not contain arguments"
-                    )
-                page_start = int(action.field_0c)
-                page_size = int(action.field_10)
+            if action.argument_count != 0:
+                raise ValueError(
+                    "R225 sort request must not contain item arguments"
+                )
+            page_start = int(action.trailing_1)
+            page_size = int(action.trailing_2)
             if page_size <= 0 or page_size > 224:
                 raise ValueError(
                     f"invalid inventory sort page size {page_size}"
@@ -500,12 +407,12 @@ class InventoryMapService:
         CharacterService._accept_gameplay_state_command(s, 0x0055)
         actor_id = self._inventory_actor_id(s)
 
-        sort_operation = 0x1A if is_release225() else 0x19
+        sort_operation = 0x1A
         if action.operation == sort_operation:
             self._handle_inventory_sort(s, action, inventory)
             return
 
-        if is_release225() and action.operation == 0x14:
+        if action.operation == 20:
             shop_id = str(
                 getattr(s, "gameplay_interaction_npc_shop_id", "") or ""
             ).casefold()
@@ -1108,10 +1015,7 @@ class InventoryMapService:
                             ammunition_equipment_slots()
                         )
                         preferred_slots = tuple(
-                            secondary_ammo_slot
-                            if slot == LEGACY_SECONDARY_AMMUNITION_SLOT
-                            and not is_release225()
-                            else slot
+                            slot
                             for slot in preferred_slots
                         )
                     else:
@@ -1699,10 +1603,6 @@ class InventoryMapService:
                 raise ValueError(
                     f"inventory item {action.item_id} does not exist"
                 )
-            if self._activate_season_pass_item(
-                s, action.item_id, item.template_id,
-            ):
-                return
             try:
                 contents = load_payment_package_contents(
                     self.static_database_path,

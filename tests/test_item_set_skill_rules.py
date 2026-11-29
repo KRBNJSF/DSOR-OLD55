@@ -22,7 +22,7 @@ from dso_server.gameplay.item_set_procs import (
 )
 from dso_server.gameplay.local_combat_state import DamageResolution
 from dso_server.services.base import CharacterService
-from dso_server.tests.test_black_dwarf_turrets import (  # noqa: F401 (fixtures)
+from dso_server.tests.combat_fixture_support import (  # noqa: F401 (fixtures)
     clock, equip, owner, populated, sets, skill_index,
 )
 from dso_server.tests.test_pvp_matchmaking import _session
@@ -129,71 +129,10 @@ def test_item_set_catalogue_has_supported_modifiers_and_resolvable_programs(sets
     assert not unknown_triggers
 
 
-def test_mod_user_rule_is_applied_once_per_cast_as_a_set_program(owner, sets):
-    """CNY warrior: ``modUE,angrystrike,set_cny2026_warrior_earthquake_dmg``.
-
-    Twenty stacks unlock the hidden skill; two applications per cast reached
-    it after ten casts.
-    """
-    equip(owner, sets, 5, "set_cny2026_warrior", "warrior")
-    at_cast = cast_user_effects(owner, "angrystrike")
-    on_hit = cast_user_effects(owner, "angrystrike", "hit")
-    name = "set_cny2026_warrior_earthquake_dmg"
-    # angrystrike authors the entry ``ON:Hit``; the mod only enables it.
-    assert [x.resource_id for x in at_cast if x.resource_id == name] == []
-    stacks = [x for x in on_hit if x.resource_id == name]
-    assert len(stacks) == 1
-    CharacterService._send_player_skill_status_effects(
-        owner, at_cast, server_tick=600, label="test-cast")
-    CharacterService._send_player_skill_status_effects(
-        owner, on_hit, server_tick=605, label="test-hit")
-    (entry,) = [entry for entry, _ in owner.gameplay_runtime_status_effects.values()
-                if entry.effect_id == stacks[0].effect_id]
-    assert entry.field_18 == 0
-    # Delivered by the skill, still run as the set's program (its stack cap,
-    # children and unequip cleanup).
-    assert entry.field_04 in owner.gameplay_item_set_programs
 
 
-def test_mod_victim_rule_rolls_only_with_the_skill(owner, sets):
-    """Black Dwarf mage: ``modVE,lightningstrike,..._trig_chain_effect,C:0.3``."""
-    equip(owner, sets, 4, "set_blackdwarf2026_mage", "mage")
-    combat = owner.gameplay_combat_state
-    sources = tuple(CharacterService._active_skill_modifier_sources(owner))
-    geometry = combat._modified_player_skill_geometry(
-        combat._load_player_skill_geometry(skill_index("lightningstrike")), sources)
-    chain = next(x for x in geometry.victim_status_effects
-                 if x.resource_id == "SetLight2026_mage_trig_chain_effect")
-    assert chain.chance == pytest.approx(0.3)
-    # The skill's own per-target roll failed for this victim ...
-    resolved = tuple(x for x in geometry.victim_status_effects
-                     if x.chance >= 1.0 and x.effect_hosts != "Causer")
-    resolution = hit(owner, "lightningstrike", resolved, source=owner.gameplay_remote_actor_id)
-    # ... so no second, independent roll may add it to the transaction.
-    with patch("dso_server.gameplay.item_set_procs.random.random", return_value=0.0):
-        transactions = CharacterService._victim_effect_command_transactions(owner, (resolution,))
-    assert chain.effect_id not in sent(transactions)
-    assert sent(transactions) == sorted({x.effect_id for x in resolved})
 
 
-def test_viewer_equipment_adds_nothing_to_another_players_hit(owner, sets):
-    """Only the caster's own sets shape a hit, for every viewer's copy."""
-    combat = owner.gameplay_combat_state
-    caster_effects = combat._load_player_skill_geometry(
-        skill_index("lightningstrike")).victim_status_effects
-    resolved = tuple(x for x in caster_effects if x.chance >= 1.0)
-    caster_id = 0x10000 + 999
-    viewer = _session(52363, 363, "Viewer with set")
-    viewer.gameplay_combat_state = combat
-    viewer.gameplay_character.class_id = owner.gameplay_character.class_id
-    equip(viewer, sets, 4, "set_blackdwarf2026_mage", "mage")
-    resolution = hit(owner, "lightningstrike", resolved, source=caster_id)
-    with patch("dso_server.gameplay.item_set_procs.random.random", return_value=0.0):
-        seen_by_viewer = sent(CharacterService._victim_effect_command_transactions(
-            viewer, (resolution,)))
-        seen_by_owner = sent(CharacterService._victim_effect_command_transactions(
-            owner, (resolution,)))
-    assert seen_by_viewer == seen_by_owner == sorted({x.effect_id for x in resolved})
 
 
 @pytest.mark.parametrize("set_id,class_name,skill", [
@@ -342,10 +281,7 @@ def test_dragon_weapon_critical_burn_resolves_every_authored_skill_scope(
 
 
 @pytest.mark.parametrize("set_id,class_name", [
-    ("set_blackdwarf2026_dwarf", "dwarf"), ("set_blackdwarf2026_mage", "mage"),
-    ("set_blackdwarf2026_ranger", "ranger"), ("set_blackdwarf2026_warrior", "warrior"),
-    ("set_cny2026_warrior", "warrior"), ("set_cny2026_mage", "mage"),
-    ("set_cny2026_dwarf", "dwarf"), ("chillingly_cold_mage", "mage"),
+    ("chillingly_cold_mage", "mage"),
     ("set_dwarf_bgh_heredur", "dwarf"), ("PRset_dwarf", "dwarf"),
 ])
 def test_the_modified_skill_carries_every_rule_the_procs_used_to_add(owner, sets, set_id, class_name):

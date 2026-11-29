@@ -77,8 +77,6 @@ for name,record in out.items():
   serializers[name][label]={'address':hex(address),'instructions':[f'{x.address:#x}: {x.mnemonic} {x.op_str}' for x in fn(address)]}
 Path('docs/client_rel225_13_serializers.json').write_text(json.dumps(serializers,indent=2)+'\n')
 Path('docs/command_ids_rel225_13.json').write_text(json.dumps(dict(sorted(out.items())),indent=2)+'\n')
-modern=json.loads(Path('docs/command_ids_rel261_1024.json').read_text())
-changes={name:{'rel225_13':record['id'],'rel261_1024':modern[name]['id'] if isinstance(modern[name],dict) else modern[name]} for name,record in out.items() if name in modern and record['id'] != (modern[name]['id'] if isinstance(modern[name],dict) else modern[name])}
 short={name.split('::')[-1]:record['id'] for name,record in out.items()}
 references=[]
 for source in Path('protocol').glob('*.py'):
@@ -86,5 +84,5 @@ for source in Path('protocol').glob('*.py'):
   if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='command_id' and node.args and isinstance(node.args[0],ast.Constant):
    name=node.args[0].value
    references.append({'source':str(source),'line':node.lineno,'class':name,'id':out[name]['id'] if name in out else short.get(name.split('::')[-1]),'layout_verified':False})
-Path('docs/client_rel225_13_audit.json').write_text(json.dumps({'sha256':hashlib.sha256(args.executable.read_bytes()).hexdigest(),'revision':'release225_13','recovered':len(out),'unresolved_creators':missing,'layout_compatibility_verified':False,'id_changes':changes,'server_command_references':references},indent=2)+'\n')
+Path('docs/client_rel225_13_audit.json').write_text(json.dumps({'sha256':hashlib.sha256(args.executable.read_bytes()).hexdigest(),'revision':'release225_13','recovered':len(out),'unresolved_creators':missing,'layout_compatibility_verified':False,'server_command_references':references},indent=2)+'\n')
 print('Recovered',len(out),'unresolved',len(missing)); print(list(missing))

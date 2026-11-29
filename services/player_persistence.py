@@ -44,7 +44,7 @@ TUTORIAL_FINAL_QUESTS = (
 PRE_RECONCILED_INVENTORY_SAVE_REASONS = frozenset({
     "player trade", "workbench recipe crafted", "recipe book unlocked",
     "rune trinket slot unlocked",
-    "currency item consumed", "Season Pass rewards claimed",
+    "currency item consumed",
     "payment-package opened", "mapped-chest opened",
     "food recycled",
     "quest status rewards",
@@ -296,8 +296,6 @@ class PlayerPersistenceService:
             live_event_progress = s.gameplay_event_progress
             event_participation = dict(s.gameplay_event_participation)
             quest_log = CharacterService._quest_log_document(s)
-            wanted_thief = CharacterService._wanted_thief_document(s)
-            season_pass = CharacterService._season_pass_document(s)
             daily_challenges = CharacterService._daily_challenge_document(s)
             unlocked_maps = tuple(sorted(s.gameplay_unlocked_maps))
             admin_all_maps = s.gameplay_admin_all_maps
@@ -351,9 +349,6 @@ class PlayerPersistenceService:
             # the arena's PvP ruleset into the hub.
             transient_effect_instance_ids = (
                 set(s.gameplay_event_status_effect_instance_ids)
-                | set(
-                    s.gameplay_fractured_planes_status_effect_instance_ids
-                )
                 | set(s.gameplay_map_status_effect_instance_ids)
                 | {
                     int(entry.field_04)
@@ -492,7 +487,6 @@ class PlayerPersistenceService:
                 else None
             ),
             inventory=inventory,
-            starter_equipment_version=STARTER_EQUIPMENT_VERSION,
             vendor_buyback=copy.deepcopy(vendor_buyback),
             currency=currency,
             currency_ic=int(currency_ic),
@@ -510,8 +504,6 @@ class PlayerPersistenceService:
             event_progress=event_progress,
             event_participation=event_participation,
             quest_log=quest_log,
-            wanted_thief=wanted_thief,
-            season_pass=season_pass,
             daily_challenges=daily_challenges,
             achievements=achievements,
             chapters_unlocked=chapters_unlocked,
@@ -825,7 +817,7 @@ class PlayerPersistenceService:
 
         # Ensure common bottombar slots are mirrored across all bars.
         # In R225, skill slots are 0..9 (LMB, RMB, Tab, 1..7); common slots start at 10.
-        common_slot_start = 10 if is_release225() else 8
+        common_slot_start = 10
         for slot_idx in range(common_slot_start, slot_count):
             populated = next(
                 (bar[slot_idx] for bar in merged_bars if bar[slot_idx].kind != 0xFFFFFFFF),
@@ -841,19 +833,18 @@ class PlayerPersistenceService:
         # ActionSlot code 0x0a (entry 10) selects the dedicated R225
         # MountSlot. Preserve its value across the merge and remove mount
         # resources accidentally stored in every other slot.
-        if is_release225():
-            for b_idx in range(len(merged_bars)):
-                bar_list = list(merged_bars[b_idx])
-                for slot_index, slot in enumerate(bar_list):
-                    if (
-                        slot_index != 10
-                        and "mount" in str(
-                            slot.resource_id or ""
-                        ).casefold()
-                    ):
-                        bar_list[slot_index] = QuickSlotInfo(
-                            0xFFFFFFFF, None
-                        )
-                merged_bars[b_idx] = tuple(bar_list)
+        for b_idx in range(len(merged_bars)):
+            bar_list = list(merged_bars[b_idx])
+            for slot_index, slot in enumerate(bar_list):
+                if (
+                    slot_index != 10
+                    and "mount" in str(
+                        slot.resource_id or ""
+                    ).casefold()
+                ):
+                    bar_list[slot_index] = QuickSlotInfo(
+                        0xFFFFFFFF, None
+                    )
+            merged_bars[b_idx] = tuple(bar_list)
 
         return QuickSlotsInfo(tuple(merged_bars))

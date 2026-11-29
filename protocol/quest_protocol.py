@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dso_server.protocol.player_init_protocol import (
     _BODY_READERS,
     _BODY_WRITERS,
@@ -71,7 +71,7 @@ PARAM_TASK_TARGET = 4       # int
 # Its timestamp string therefore uses key 5. R261 added/shifted the timestamp
 # slot to key 6; sending that value to R225 rejects the whole QuestUpdate batch
 # during DecodeCommand, which hides quest accept/progress/turn-in UI updates.
-PARAM_TIMESTAMP = 5 if is_release225() else 6  # string
+PARAM_TIMESTAMP = 5  # string
 
 # NPCInfo.interactions[].field_08 (docs §1).  0 is the NPC's quest dialog:
 # an offer, or the goal dialog once the quest's encounter task is open or

@@ -52,7 +52,6 @@ from dso_server.protocol.player_init_protocol import (
 )
 
 
-STARTER_EQUIPMENT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -163,10 +162,6 @@ class AccountState:
     event_participation: dict[str, bool] = field(default_factory=dict)
     # Quest log: quest id -> QuestProgress document (gameplay/quest_content.py)
     quest_log: dict[str, dict[str, object]] = field(default_factory=dict)
-    # Wanted board offers, remaining attempts, and reset/VIP timestamps.
-    wanted_thief: dict[str, object] = field(default_factory=dict)
-    # Season Pass level, experience, mission progress, and claimed reward IDs.
-    season_pass: dict[str, object] = field(default_factory=dict)
     daily_challenges: dict[str, object] = field(default_factory=dict)
     # Achievements: achievement id -> {progress, completed_at}
     # (gameplay/achievement_content.py); completion stamps are written
@@ -245,7 +240,6 @@ class AccountState:
     # Version of the one-time starter-equipment repair. Once the initial
     # loadout has been reconciled, missing starter items are player changes
     # and must not be re-created on later logins.
-    starter_equipment_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -602,7 +596,6 @@ def _state_to_document(state: AccountState) -> dict:
             list(state.position) if state.position is not None else None
         ),
         "inventory": _inventory_to_document(state.inventory),
-        "starter_equipment_version": int(state.starter_equipment_version),
         "vendor_buyback": [
             {"item": _item_to_document(item), "price": price}
             for item, price in state.vendor_buyback
@@ -652,8 +645,6 @@ def _state_to_document(state: AccountState) -> dict:
             str(key): dict(value)
             for key, value in state.quest_log.items()
         },
-        "wanted_thief": copy.deepcopy(state.wanted_thief),
-        "season_pass": copy.deepcopy(state.season_pass),
         "daily_challenges": copy.deepcopy(state.daily_challenges),
         "achievements": {
             str(key): dict(value)
@@ -829,9 +820,6 @@ def _state_from_document(document: dict) -> AccountState:
         admin_invulnerable=document.get("admin_invulnerable") is True,
         position=position,
         inventory=_inventory_from_document(document["inventory"]),
-        starter_equipment_version=max(
-            0, int(document.get("starter_equipment_version", 0))
-        ),
         vendor_buyback=tuple(
             (_item_from_document(entry["item"]), max(0, int(entry["price"])))
             for entry in document.get("vendor_buyback", ())
@@ -881,8 +869,6 @@ def _state_from_document(document: dict) -> AccountState:
             for key, value in document.get("quest_log", {}).items()
             if isinstance(value, dict)
         },
-        wanted_thief=copy.deepcopy(document.get("wanted_thief", {})),
-        season_pass=copy.deepcopy(document.get("season_pass", {})),
         daily_challenges=copy.deepcopy(document.get("daily_challenges", {})),
         achievements={
             str(key): dict(value)

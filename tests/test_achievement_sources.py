@@ -123,30 +123,6 @@ def test_kill_hook_adds_the_session_difficulty_token(player):
 
 
 # ---------------------------------------------------------------------------
-# HighScoreRanking
-# ---------------------------------------------------------------------------
-
-def test_high_score_place_counts_once_per_settlement_within_the_threshold(catalog):
-    state = {}
-    for place in ("0", "4", "-1", "first", ""):
-        assert apply_achievement_event(catalog, state, "highscoreranking", (place,)) == ()
-    apply_achievement_event(catalog, state, "highscoreranking", ("3", "3"))
-    assert state["fracturedplanes_rank3"].progress == 1
-    for place in ("1", "2", "3", "2"):
-        apply_achievement_event(catalog, state, "highscoreranking", (place,))
-    assert state["fracturedplanes_rank3"].completed
-    assert apply_achievement_event(catalog, state, "highscoreranking", ("1",)) == ()
-
-
-def test_high_score_feed_through_the_service(player):
-    server, session, saves = player
-    for _ in range(5):
-        server._achievement_feed(session, "highscoreranking", (str(2),))
-    assert session.gameplay_achievements["fracturedplanes_rank3"].completed
-    assert "achievement-highscoreranking" in saves
-
-
-# ---------------------------------------------------------------------------
 # PvP_Match
 # ---------------------------------------------------------------------------
 

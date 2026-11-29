@@ -8,7 +8,7 @@ an opaque binary payload.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
@@ -130,82 +130,43 @@ def read_new_player_body(reader: BitReader) -> NewPlayerWire:
     template_row = reader.read_uint32_le()
     field_e8 = reader.read_string()
     field_f0 = reader.read_uint64_le()
-    if is_release225():
-        # The recovered R225 decoder reads an 8-bit enum at +0xf8, then
-        # ActorPlacement at +0xfc. R261 inserted a uint32 player level here,
-        # which shifts that build's wire layout by four bytes.
-        field_f8 = 0
-        field_fc = reader.read_uint8()
-    else:
-        field_f8 = reader.read_uint32_le()
-        field_fc = reader.read_uint8()
+    field_f8 = 0
+    field_fc = reader.read_uint8()
     field_100 = _read_actor_placement(reader)
-    if is_release225():
-        # R225 reads one leading field at +0x10c and seven fields from
-        # +0x110 through +0x128. The +0x11c word is serialized; +0x12c is
-        # left at its constructor default.
-        release225_field_10c = reader.read_uint32_le()
-        r225_fields_110 = _read_u32s(reader, 7)
-        fields_110 = (*r225_fields_110, 0)
-    else:
-        release225_field_10c = 0
-        fields_110 = _read_u32s(reader, 8)
+    release225_field_10c = reader.read_uint32_le()
+    r225_fields_110 = _read_u32s(reader, 7)
+    fields_110 = (*r225_fields_110, 0)
     release225_map_state_values = ()
     release225_string_values = ()
     release225_values_190 = (0, 0, 0, 0, 0, 0)
-    if is_release225():
-        # R225 reads uint32 vectors at +0x130 and +0x150, then string[] at
-        # +0x170. Six scalar words follow at +0x190..+0x1a4.
-        field_130 = _read_u32s(reader, reader.read_uint32_le())
-        release225_map_state_values = _read_u32s(
-            reader, reader.read_uint32_le(),
+    field_130 = _read_u32s(reader, reader.read_uint32_le())
+    release225_map_state_values = _read_u32s(
+        reader, reader.read_uint32_le(),
+    )
+    release225_string_values = tuple(
+        reader.read_string() for _ in range(reader.read_uint32_le())
+    )
+    release225_values_190 = _read_u32s(reader, 6)
+    fields_198 = release225_values_190[2:5]
+    # R225 reads +0x1a8 as uint32; later builds widened this field.
+    field_1a8 = reader.read_uint32_le()
+    release225_value_1b0 = reader.read_uint64_le()
+    release225_values_1b8 = _read_u32s(reader, 3)
+    release225_value_1c8 = reader.read_uint64_le()
+    release225_vector_1d0_count = reader.read_uint32_le()
+    if release225_vector_1d0_count:
+        raise ValueError(
+            "R225 NewPlayer contains unsupported +0x1d0 records"
         )
-        release225_string_values = tuple(
-            reader.read_string() for _ in range(reader.read_uint32_le())
-        )
-        release225_values_190 = _read_u32s(reader, 6)
-        fields_198 = release225_values_190[2:5]
-        # R225 reads +0x1a8 as uint32; later builds widened this field.
-        field_1a8 = reader.read_uint32_le()
-        release225_value_1b0 = reader.read_uint64_le()
-        release225_values_1b8 = _read_u32s(reader, 3)
-        release225_value_1c8 = reader.read_uint64_le()
-        release225_vector_1d0_count = reader.read_uint32_le()
-        if release225_vector_1d0_count:
-            raise ValueError(
-                "R225 NewPlayer contains unsupported +0x1d0 records"
-            )
-        field_150 = ()
-        fields_170 = (0,) * 7
-        field_190 = 0
-        field_1b0 = ()
-        fields_1d0 = (0, 0)
-        fields_1d8 = (0,) * 8
-        field_1f8 = 0
-        field_200 = ""
-        fields_208 = (0, 0)
-    else:
-        field_130 = _read_u32s(reader, reader.read_uint32_le())
-        field_150 = tuple(
-            reader.read_string() for _ in range(reader.read_uint32_le())
-        )
-        fields_170 = _read_u32s(reader, 7)
-        field_190 = reader.read_uint64_le()
-        fields_198 = _read_u32s(reader, 3)
-        field_1a8 = reader.read_uint64_le()
-        field_1b0 = tuple(
-            (reader.read_string(), reader.read_uint64_le())
-            for _ in range(reader.read_uint32_le())
-        )
-        fields_1d0 = _read_u32s(reader, 2)
-        fields_1d8 = _read_u32s(reader, 8)
-        field_1f8 = reader.read_uint32_le()
-        field_200 = reader.read_string()
-        fields_208 = _read_u32s(reader, 2)
-        release225_value_1b0 = 0
-        release225_values_1b8 = (0, 0, 0)
-        release225_value_1c8 = 0
-        release225_vector_1d0_count = 0
+    field_150 = ()
+    fields_170 = (0,) * 7
+    field_190 = 0
+    field_1b0 = ()
+    fields_1d0 = (0, 0)
+    fields_1d8 = (0,) * 8
+    field_1f8 = 0
+    field_200 = ""
+    fields_208 = (0, 0)
     player_state_scalars = _read_u32s(reader, 22)
     player_state_records = tuple(
         PlayerStateRecord(
@@ -306,66 +267,38 @@ def write_new_player_body(writer: BitWriter, value: NewPlayerWire) -> None:
     writer.write_uint32_le(value.template_row)
     writer.write_string(value.field_e8)
     writer.write_uint64_le(value.field_f0)
-    if not is_release225():
-        writer.write_uint32_le(value.field_f8)
     writer.write_uint8(value.field_fc)
     _write_actor_placement(writer, value.field_100)
-    if is_release225():
-        if len(value.fields_110) != 8:
-            raise ValueError("R225 fields_110 requires eight modeled values")
-        if value.fields_110[7]:
-            raise ValueError("R225 +0x12c is a constructor-default field")
-        writer.write_uint32_le(value.release225_field_10c)
-        _write_u32s(writer, value.fields_110[:7], 7, "R225 fields_110")
-    else:
-        _write_u32s(writer, value.fields_110, 8, "fields_110")
-    if is_release225():
-        # R225 has a uint32 vector at +0x130, a second uint32 vector at
-        # +0x150, then a string vector at +0x170.
-        writer.write_uint32_le(len(value.field_130))
-        _write_u32s(writer, value.field_130, len(value.field_130), "field_130")
-        writer.write_uint32_le(len(value.release225_map_state_values))
-        _write_u32s(
-            writer, value.release225_map_state_values,
-            len(value.release225_map_state_values), "release225_map_state_values",
-        )
-        writer.write_uint32_le(len(value.release225_string_values))
-        for entry in value.release225_string_values:
-            writer.write_string(entry)
-        _write_u32s(writer, value.release225_values_190, 6, "R225 values at +0x190")
-        writer.write_uint32_le(value.field_1a8)
-        # Native R225 Decode reads a uint64, three uint32s, a uint64, then a
-        # counted record vector before player-state data. Only the empty vector
-        # is modeled; non-empty record layout has not been recovered.
-        writer.write_uint64_le(value.release225_value_1b0)
-        _write_u32s(
-            writer, value.release225_values_1b8, 3,
-            "R225 values at +0x1b8",
-        )
-        writer.write_uint64_le(value.release225_value_1c8)
-        if value.release225_vector_1d0_count:
-            raise ValueError("R225 NewPlayer +0x1d0 records are unsupported")
-        writer.write_uint32_le(0)
-    else:
-        writer.write_uint32_le(len(value.field_130))
-        for entry in value.field_130:
-            writer.write_uint32_le(entry)
-        writer.write_uint32_le(len(value.field_150))
-        for entry in value.field_150:
-            writer.write_string(entry)
-        _write_u32s(writer, value.fields_170, 7, "fields_170")
-        writer.write_uint64_le(value.field_190)
-        _write_u32s(writer, value.fields_198, 3, "fields_198")
-        writer.write_uint64_le(value.field_1a8)
-        writer.write_uint32_le(len(value.field_1b0))
-        for name, number in value.field_1b0:
-            writer.write_string(name)
-            writer.write_uint64_le(number)
-        _write_u32s(writer, value.fields_1d0, 2, "fields_1d0")
-        _write_u32s(writer, value.fields_1d8, 8, "fields_1d8")
-        writer.write_uint32_le(value.field_1f8)
-        writer.write_string(value.field_200)
-        _write_u32s(writer, value.fields_208, 2, "fields_208")
+    if len(value.fields_110) != 8:
+        raise ValueError("R225 fields_110 requires eight modeled values")
+    if value.fields_110[7]:
+        raise ValueError("R225 +0x12c is a constructor-default field")
+    writer.write_uint32_le(value.release225_field_10c)
+    _write_u32s(writer, value.fields_110[:7], 7, "R225 fields_110")
+    writer.write_uint32_le(len(value.field_130))
+    _write_u32s(writer, value.field_130, len(value.field_130), "field_130")
+    writer.write_uint32_le(len(value.release225_map_state_values))
+    _write_u32s(
+        writer, value.release225_map_state_values,
+        len(value.release225_map_state_values), "release225_map_state_values",
+    )
+    writer.write_uint32_le(len(value.release225_string_values))
+    for entry in value.release225_string_values:
+        writer.write_string(entry)
+    _write_u32s(writer, value.release225_values_190, 6, "R225 values at +0x190")
+    writer.write_uint32_le(value.field_1a8)
+    # Native R225 Decode reads a uint64, three uint32s, a uint64, then a
+    # counted record vector before player-state data. Only the empty vector
+    # is modeled; non-empty record layout has not been recovered.
+    writer.write_uint64_le(value.release225_value_1b0)
+    _write_u32s(
+        writer, value.release225_values_1b8, 3,
+        "R225 values at +0x1b8",
+    )
+    writer.write_uint64_le(value.release225_value_1c8)
+    if value.release225_vector_1d0_count:
+        raise ValueError("R225 NewPlayer +0x1d0 records are unsupported")
+    writer.write_uint32_le(0)
     _write_u32s(writer, value.player_state_scalars, 22, "player_state_scalars")
     writer.write_uint32_le(len(value.player_state_records))
     for record in value.player_state_records:

@@ -1,6 +1,5 @@
 """Independent wire boundaries for the native 139/44/122 client warnings."""
 from dataclasses import replace
-from pathlib import Path
 import struct
 
 import pytest
@@ -10,11 +9,6 @@ from dso_server.protocol.player_init_protocol import (
     QuestLogEntry, QuestLogInfo, ServerCommand, QUEST_LOG_INFO_COMMAND,
     encode_server_command_batch, decode_server_command_batch,
 )
-
-
-@pytest.fixture(autouse=True)
-def legacy_profile(monkeypatch):
-    monkeypatch.setenv('DSO_COMMAND_IDS', str(Path(__file__).resolve().parents[1] / 'docs/command_ids_rel225_13.json'))
 
 
 def text(value):
@@ -61,14 +55,12 @@ def test_monster_update_is_three_u32_then_actor():
     assert wire.decode_monster_vicinity_batch(*wire.encode_monster_vicinity_batch(vicinity)) == vicinity
 
 
-@pytest.mark.parametrize('profile,body_format', [('command_ids_rel225_13.json', '<ffI'), ('command_ids_rel261_1024.json', '<QfI')])
-def test_vicinity_stats_has_exactly_one_actor_context(monkeypatch, profile, body_format):
-    monkeypatch.setenv('DSO_COMMAND_IDS', str(Path(__file__).resolve().parents[1] / 'docs' / profile))
+def test_vicinity_stats_has_exactly_one_actor_context():
     value = wire.ActorsEnterVicinityBatch(wire.ActorsEnterVicinity((0x203c2,)), 0, (
         wire.ActorStatsServerCommand(wire.ActorStatsUpdate(12345, 72.5), 0x203c2),
         wire.ActorStatsServerCommand(wire.ActorStatsUpdate(54321, 37.5), 0x203c2),
     ))
     packet, bits = wire.encode_actors_enter_vicinity_batch(value)
-    expected_tail = wire.ACTOR_STATS_UPDATE_COMMAND.to_bytes(2, 'little') + struct.pack(body_format, 54321, 37.5, 0x203c2) + b'\xff'
+    expected_tail = wire.ACTOR_STATS_UPDATE_COMMAND.to_bytes(2, 'little') + struct.pack('<ffI', 54321, 37.5, 0x203c2) + b'\xff'
     assert packet.endswith(expected_tail)
     assert wire.decode_actors_enter_vicinity_batch(packet, bits) == value

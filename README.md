@@ -5,7 +5,7 @@
 
 Game client assets are not included in this repository. On Windows, run `py -3 setup_client_assets.py` after cloning. The script reads the official client's local cache at `%LOCALAPPDATA%\Temp\DSOClient`, and extracts the compatible server data files into `data/`. It shows the source and destinations before continuing. It does not download the game or copy the client executable, DLLs, logs, or local session files.
 
-The client asset extraction and startup setup have been tested with client revision `rel261_192`. Use matching client and server content revisions.
+This server is pinned to the `release225_13` client and content revision. Other client revisions are not supported.
 
 If `%LOCALAPPDATA%\Temp\DSOClient` contains downloaded `.nb` bundle files but is missing local assets, the setup script first runs `tools/unpack_dso_bundles.py` into `data/client_unpacked/` (about 7 GB, git-ignored; the client folder is only read), then extracts the server data into `data/`. To let the official client read the files locally without an HTTP CDN service, add `--client-cache`: setup then unpacks into the client folder and its `dlcache` hierarchy instead (about 7 GB more there; `dlcache\__root.txt` is replaced and a copy kept as `__root.txt.before-unpack`). If the required bundles have not finished downloading, setup stops and asks you to finish the official client download. The script never downloads client files.
 
@@ -29,14 +29,12 @@ The server and client must use matching content revisions. In particular, `stati
 Install the server from a clean clone in this order:
 
 1. Install 64-bit Python 3.12 or newer.
-2. Install the official Drakensang Online client and let it finish downloading and updating. Launch it once, wait until it finishes loading, then close it. Skip this step if `%LOCALAPPDATA%\Temp\DSOClient` already contains a complete client cache.
+2. Prepare a local `release225_13` client cache. A current client cache from another release is not compatible. Skip this step if you already have the matching cache.
 3. Clone this repository. On Windows, open the repository folder and run `py -3 setup_client_assets.py`. If the cache contains raw bundles but not extracted assets, setup unpacks them into `data/client_unpacked/` (or, with `--client-cache`, into `%LOCALAPPDATA%\Temp\DSOClient`) before preparing the server data.
 4. Review the source folder and destination paths printed by the setup script, then confirm. It extracts the server data, saves `data/quests.pbxml`, and converts its quests to `data/quests.xml`. If an XML file already exists, it is kept; pass `--overwrite-quests-xml` to replace it. On other platforms, copy the assets listed above manually, or run `python3 setup_client_assets.py --source <client-cache-folder>` when the cache is available.
 5. Start the server with `start.bat` on Windows or `bash start.sh` on Linux. On first start, the launcher creates `.env` from `.env.example` with `DSO_HOST=127.0.0.1` and `DSO_PUBLIC_HOST=127.0.0.1` if `.env` is absent. Local use needs no additional configuration. To accept remote players, edit `.env`, set `DSO_HOST=0.0.0.0`, and set `DSO_PUBLIC_HOST` to an address reachable by clients.
 
-For the older `release225_13` executable, see [the compatibility audit](docs/CLIENT_REL225_13.md) and `.env.rel225_13.example`. This profile is experimental; complete packet compatibility has not been verified.
-
-The server targets release225_13 by default (`docs/command_ids_rel225_13.json`), with legacy combat marker bits and `data/events_rel225_13.json`. Explicit environment settings override these defaults. Full native-client compatibility is still under investigation; see `docs/CLIENT_REL225_13.md`. To use release261_1024 or release261_203, select the corresponding `DSO_COMMAND_IDS` table. For `dro_client64-patch5` or an older DSOR client, set `DSO_COMMAND_IDS=builtin` and `DSO_SKILL_HIT_MARKER_BITS=0` in `.env`.
+The server uses `docs/command_ids_rel225_13.json`, the R225 combat layout, and `data/events_rel225_13.json`. Keep the client cache, static database, map files, and navigation files on the same `release225_13` revision. Other command tables and protocol builds are not supported.
 
 The server provides the account registration/login API over HTTP on port `8080`. The admin panel uses HTTP port `8081` and listens on loopback by default. Game services use UDP ports `80`, `2190`, `2191`, and `2192`. `DSO_PUBLIC_HOST` must be reachable by game clients.
 
@@ -58,7 +56,7 @@ The Windows launcher provides account registration, sign-in, and game startup:
 
 Keep the server running while playing. If sign-in cannot connect, check that the server is running and that the launcher has the correct server IP and API port.
 
-`data/events.json` starts with an empty event schedule. Events can be configured through the server's admin panel.
+The R225 event schedule is `data/events_rel225_13.json`. Events can be configured through the server's admin panel.
 
 ## Copyright, trademarks, and third-party material
 

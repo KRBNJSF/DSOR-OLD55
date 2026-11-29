@@ -178,17 +178,13 @@ class PlayerInitializationService(
         # presence-readiness signal.
         with s.flow_lock:
             s.gameplay_presence_ready = True
-        if is_release225():
-            # Keep the R225 skin-flag refresh ordered immediately after the
-            # complete initialization stream. The former 1.5-second timer
-            # left the local avatar visibly unequipped during map handoffs.
-            CharacterService._refresh_local_equipment_skins_after_model_load(
-                self,
-                s,
-                int(state.local_actor_id),
-                str(state.gameplay_map),
-                state.inventory,
-            )
+        CharacterService._refresh_local_equipment_skins_after_model_load(
+            self,
+            s,
+            int(state.local_actor_id),
+            str(state.gameplay_map),
+            state.inventory,
+        )
         # A trigger may have started a map-local event during the world-load
         # phase, before this session could receive its scripted actor. Replay
         # the active gated spawns now that its complete PlayerReady stream is

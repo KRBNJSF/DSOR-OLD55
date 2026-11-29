@@ -25,10 +25,6 @@ DEFAULT_PROP_LOOT_PATH = Path(
 DESCRIPTION_CHEST_CONTENTS_MAP = DATA_ROOT / "catalogs" / "chest_contents_descriptions.json"
 # Quest definitions decoded from the client's quests.pbxml (see docs/QUESTS.md).
 DEFAULT_QUESTS_PATH = Path(os.getenv("DSO_QUESTS_FILE") or DATA_ROOT / "quests.xml")
-# CMS edits to the Season Pass reward table (see docs/SEASON_PASS.md).
-DEFAULT_SEASON_PASS_CONFIG_PATH = Path(
-    os.getenv("DSO_SEASON_PASS_CONFIG") or DATA_ROOT / "season_pass.json"
-)
 # CMS-edited Possible Rewards drop rates, consumed by world loot generation.
 DEFAULT_LOOT_RATES_CONFIG_PATH = Path(
     os.getenv("DSO_LOOT_RATES_CONFIG") or DATA_ROOT / "loot_rates.json"

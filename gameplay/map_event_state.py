@@ -644,11 +644,6 @@ class MapPropDefinition:
 
         if self.workbench or self.signal_referenced or self.quest_switch_id:
             return True
-        # Fractured Planes uses an otherwise plain scene rift as a clickable
-        # map transition. Its EventSet controls when it appears; it still
-        # needs a server prop id so PropInteraction can fire the map signal.
-        if self.instance_id.casefold() == "fracturedplanes_rift":
-            return True
         if _dungeon_resource_category(self):
             return True
         if self.always_present:
@@ -1750,10 +1745,6 @@ class MapEventRuntime:
     running: dict[str, float] = field(default_factory=dict)
     pending: dict[str, object] = field(default_factory=dict)
     pending_start_deadlines: dict[str, float] = field(default_factory=dict)
-    fractured_planes_limit_deadline: float | None = None
-    fractured_planes_limit_timer: object | None = None
-    fractured_planes_tower_timer: object | None = None
-    fractured_planes_floor_completed: bool = False
     # A Mighty Threat's sentinel points are authored as a stack of possible
     # locations. Keep the one selected actor for this map run so a replay of
     # the event publication cannot choose a second point (or reroll goblin).
@@ -1776,9 +1767,7 @@ class MapEventRuntime:
     monster_respawn_timers: dict[int, object] = field(default_factory=dict)
     completed_quests: set[tuple[int, str]] = field(default_factory=set)
     enabled_event_sets: set[int] = field(default_factory=set)
-    # Rows the server turned off itself because the content they gate is spent
-    # (Fractured Planes trap and debuff auras). ``_transition`` must not bring
-    # them back: their authored release signal never fires on these maps.
+    # Rows the server turned off remain suppressed for this instance.
     suppressed_event_sets: set[int] = field(default_factory=set)
     props: dict[int, PropRuntimeState] = field(default_factory=dict)
     # StateObject IndividualUsage is scoped to a player and this map instance.
@@ -1787,9 +1776,6 @@ class MapEventRuntime:
     # quest filter and boss-kill flag jointly gate each character's use.
     boss_reward_chests_unlocked: set[str] = field(default_factory=set)
     event_set_actor_ids: dict[int, set[int]] = field(default_factory=dict)
-    # Monotonic animation anchors for rotating tower beams, shared by every
-    # player in this map instance so server hit checks agree with one another.
-    tower_beam_started_at: dict[int, float] = field(default_factory=dict)
     fired_once: set[str] = field(default_factory=set)
     published_exit_events: set[tuple[int, str]] = field(default_factory=set)
     f4203_ram_actor_id: int | None = None
@@ -1800,7 +1786,6 @@ class MapEventRuntime:
     f4203_ram_impact_started: bool = False
     f4203_ram_gate_opened: bool = False
     kill_score: int = 0
-    fractured_planes_kill_seen: bool = False
     signal_log: deque = field(default_factory=lambda: deque(maxlen=64))
     generation: int = 0
     _selected_dungeon_resource_prop_ids: frozenset[int] = field(
@@ -1944,9 +1929,8 @@ class MapEventRuntime:
         """Force these EventSet rows off for the rest of the instance.
 
         Returns the rows that were actually enabled and are now off, so the
-        caller can tell whether anything changed. Suppression is permanent by
-        design: it is how the server retires Fractured Planes trap auras whose
-        authored release signal only ever fires from retail's static selector.
+        caller can tell whether anything changed. Suppression lasts for this
+        map instance.
         """
 
         removed = []

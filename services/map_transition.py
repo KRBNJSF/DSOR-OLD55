@@ -20,7 +20,6 @@ from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.gameplay_protocol import (
     PLAYER_LOGOUT_INFO_COMMAND,
     encode_player_logout_info,
@@ -245,35 +244,6 @@ class MapTransitionService:
                 abs(int(row[1] or 0) - difficulty), int(row[1] or 0),
             ),
         )[0]
-
-    @staticmethod
-    def _is_fractured_planes_floor_id(map_id: str) -> bool:
-        if is_release225():
-            return False
-        map_id = str(map_id).strip().casefold()
-        prefix = "h0009_endlesstower_floor_"
-        floor_id = map_id.removeprefix(prefix)
-        return (
-            map_id.startswith(prefix)
-            and floor_id.isdecimal()
-            and 1 <= int(floor_id) <= 100
-        )
-
-    @staticmethod
-    def _event_route_satisfies_map_gate(catalog, map_id: str) -> bool:
-        """Allow Fractured Planes to use the Endless Tower floor routes.
-
-        The Endless Tower access rows are authored for ``event_endlesstower``.
-        Fractured Planes reuses those floor access IDs, including the zero-padded
-        IDs sent by the client when entering a selected floor. Permit valid
-        floor IDs only while the Fractured Planes event is active.
-        """
-        if is_release225():
-            return False
-        map_id = str(map_id).strip().casefold()
-        if not MapTransitionService._is_fractured_planes_floor_id(map_id):
-            return False
-        return "event_fracturedplanes" in catalog.active_template_ids()
 
     def _handle_logout(self, s: Session, payload: bytes) -> None:
         try:
@@ -705,18 +675,15 @@ class MapTransitionService:
         active_event_ids = set(
             CharacterService._event_catalog(self).active_template_ids()
         )
-        if is_release225():
-            # R225 difficulty gates are installed into the client's
-            # EventUpdate, not the schedule, so the catalog cannot see them.
-            from dso_server.services.events import (
-                _release225_difficulty_key_state,
-            )
-            updates, _progress = _release225_difficulty_key_state(
-                self.static_database_path
-            )
-            active_event_ids.update(
-                entry.event_name for entry in updates
-            )
+        from dso_server.services.events import (
+            _release225_difficulty_key_state,
+        )
+        updates, _progress = _release225_difficulty_key_state(
+            self.static_database_path
+        )
+        active_event_ids.update(
+            entry.event_name for entry in updates
+        )
         return map_entry_requirements(
             self.static_database_path,
             access,
@@ -769,31 +736,12 @@ class MapTransitionService:
             self, s: Session, destination_map_id: str, *,
             spawn_position=None, reason: str,
             gameplay_switch: bool = False,
-            scaling_difficulty: int = 0,
-            fractured_planes_run: bool = False) -> bool:
-        if (is_release225()
-                and str(destination_map_id).strip().casefold().startswith(
-                    "h0009_endlesstower"
-                )):
-            raise ValueError(
-                "Endless Tower/Fractured Planes is unavailable in release225_13"
-            )
+            scaling_difficulty: int = 0) -> bool:
         character = s.gameplay_character
         event_catalog = CharacterService._event_catalog(self)
-        in_fractured_planes_run = bool(
-            getattr(s, "gameplay_fractured_planes_run", False)
-            or fractured_planes_run
-        ) and CharacterService._is_fractured_planes_floor_id(destination_map_id)
         if (
             reason not in {"admin-chat", "admin-cms"}
             and not event_catalog.map_available(destination_map_id)
-            and not (
-                (reason == "event-travel"
-                 and CharacterService._event_route_satisfies_map_gate(
-                     event_catalog, destination_map_id,
-                 ))
-                or in_fractured_planes_run
-            )
         ):
             raise ValueError(
                 f"map {destination_map_id!r} requires an active event"
@@ -905,17 +853,6 @@ class MapTransitionService:
             # SQLite writer finishes publishing the source-map snapshot; this
             # keeps ammo/essence allocations intact across the handoff.
             route_character.route_inventory = route_inventory
-            # This route-only marker distinguishes Fractured Planes from the
-            # Endless Tower floors whose physical maps it reuses.
-            route_character.fractured_planes_run = bool(fractured_planes_run)
-            fractured_deadline = None
-            runtime = getattr(s, "gameplay_map_event_runtime", None)
-            if fractured_planes_run:
-                if reason == "event-travel":
-                    fractured_deadline = time.perf_counter() + 8 * 60
-                elif runtime is not None:
-                    fractured_deadline = runtime.fractured_planes_limit_deadline
-            route_character.fractured_planes_deadline = fractured_deadline
             # CharacterRecord intentionally remains a compact wire model.
             # Route-only difficulty metadata is attached to its private copy
             # and consumed by PlayerInitializationService on reconnect.
@@ -990,17 +927,8 @@ class MapTransitionService:
             destination_physical_map_id = (
                 destination_access.physical_map_id
             )
-            continuing_fractured_planes = bool(
-                getattr(s, "gameplay_fractured_planes_run", False)
-                and CharacterService._is_fractured_planes_floor_id(
-                    destination_access.request_map_id
-                )
-            )
-            if (
-                not continuing_fractured_planes
-                and not CharacterService._map_quest_accessible(
-                    self, s, destination_access.request_map_id
-                )
+            if not CharacterService._map_quest_accessible(
+                self, s, destination_access.request_map_id
             ):
                 raise ValueError("the destination requires its unlocking quest")
             try:
@@ -1053,9 +981,6 @@ class MapTransitionService:
                 spawn_position=destination_position,
                 reason='map-exit',
                 gameplay_switch=True,
-                fractured_planes_run=(
-                    continuing_fractured_planes
-                ),
             )
         except (OSError, ValueError) as exc:
             if consumed_entry_keys:
@@ -1082,15 +1007,6 @@ class MapTransitionService:
             f"{getattr(getattr(self, 'gameplay_router', None), 'port', 2190)}"
         )
         return True
-
-    @staticmethod
-    def _is_fractured_planes_rift(definition) -> bool:
-        return (
-            str(getattr(definition, "exit_id", "")).casefold().startswith(
-                "fracturedplanes_rift_entrance"
-            )
-            and int(getattr(definition, "event_set_row", -1)) == 1841
-        )
 
     def _handle_map_exit(self, s: Session, payload: bytes) -> None:
         try:
@@ -1389,24 +1305,6 @@ class MapTransitionService:
             )
             if redirected_destination is not None:
                 destination_access_id = redirected_destination
-            elif (
-                self._is_fractured_planes_rift(definition)
-                and CharacterService._is_fractured_planes_run(self, s)
-            ):
-                runtime = getattr(s, "gameplay_map_event_runtime", None)
-                if runtime is None or not runtime.fractured_planes_floor_completed:
-                    raise ValueError("the Rift Lord has not been defeated")
-                # The native portal menu chooses a concrete floor. Its
-                # authored ExitURL remains floor one for every floor choice.
-                if not CharacterService._is_fractured_planes_floor_id(selected_map_id):
-                    raise ValueError("the rift requires a selected Tower floor")
-                selected_floor = int(selected_map_id.rsplit("_", 1)[1])
-                cleared, _claimed = CharacterService._fractured_planes_progress(s)
-                if not 1 <= selected_floor <= min(100, cleared + 1):
-                    raise ValueError("the selected Tower floor is still locked")
-                with s.flow_lock:
-                    s.gameplay_fractured_planes_run = True
-                destination_access_id = selected_map_id
             elif current_map_representation:
                 destination_access_id = authored_exit_url
             else:
@@ -1641,25 +1539,11 @@ class MapTransitionService:
         player_level = max(1, int(getattr(s.gameplay_character, "level", 1)))
         requested = (str(request.map_id).casefold(), str(request.entry_name or "").casefold())
         destination = None
-        fractured_planes_run = False
         for event in catalog.active_events():
             template = event.template
             if (template.client_only or template.category.casefold() == "silent"
                     or not template.minimum_level <= player_level <= template.maximum_level):
                 continue
-            # Fractured Planes reuses the Endless Tower floor access IDs. The
-            # client asks for a selected floor even though the event template
-            # has no TeleportTarget of its own.
-            if (
-                template.resource_id.casefold() == "event_fracturedplanes"
-                and requested[1] == "entrypoint"
-                and CharacterService._event_route_satisfies_map_gate(
-                    catalog, requested[0],
-                )
-            ):
-                destination = (request.map_id, "Entrypoint")
-                fractured_planes_run = True
-                break
             target_map, _, target_entry = template.teleport_target.strip().partition(":")
             target_map, target_entry = target_map.strip(), target_entry.strip()
             if not target_map:
@@ -1672,46 +1556,15 @@ class MapTransitionService:
             elif requested == (target_map.casefold(), target_entry.casefold()):
                 destination = (target_map, target_entry)
                 break
-        selected_floor = None
-        if requested[0].startswith("h0009_endlesstower_floor_"):
-            suffix = requested[0].removeprefix("h0009_endlesstower_floor_")
-            if suffix.isdecimal():
-                selected_floor = int(suffix)
-        if (
-            destination is None
-            and requested[1] == "entrypoint"
-            and selected_floor is not None
-        ):
-            cleared, _claimed = CharacterService._fractured_planes_progress(s)
-            if 1 <= selected_floor <= cleared:
-                # Completed floors remain replayable from Kingshill after the
-                # run marker and the temporary event route have expired.
-                destination = (request.map_id, "Entrypoint")
-                fractured_planes_run = True
         if destination is None:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected event travel: no eligible active event "
                   f"targets {request.map_id!r}:{request.entry_name or ''}")
             return
         map_id, entry_name = destination
         try:
-            cleared_floor, _claimed_floor = CharacterService._fractured_planes_progress(s)
-            replaying_cleared_floor = (
-                fractured_planes_run
-                and selected_floor is not None
-                and selected_floor <= cleared_floor
-            )
-            if (
-                not catalog.map_available(map_id)
-                and not CharacterService._event_route_satisfies_map_gate(
-                    catalog, map_id,
-                )
-                and not replaying_cleared_floor
-            ):
+            if not catalog.map_available(map_id):
                 raise ValueError("the destination requires an active event")
-            if (
-                not replaying_cleared_floor
-                and not CharacterService._map_quest_accessible(self, s, map_id)
-            ):
+            if not CharacterService._map_quest_accessible(self, s, map_id):
                 raise ValueError("the destination requires its unlocking quest")
             access = resolve_map_access(self.static_database_path, map_id, player_level=player_level)
             try:
@@ -1727,8 +1580,7 @@ class MapTransitionService:
             CharacterService._accept_gameplay_state_command(s, command_id)
             CharacterService._begin_map_transfer(
                 self, s, map_id, spawn_position=spawn_position,
-                reason="event-travel", scaling_difficulty=0,
-                fractured_planes_run=fractured_planes_run)
+                reason="event-travel", scaling_difficulty=0)
         except (OSError, ValueError) as exc:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected event travel: {exc}")
 
@@ -1983,10 +1835,6 @@ class MapTransitionService:
                 track=True, label='travel-stone-costs')
             CharacterService._request_account_save(s, 'travel stone costs')
             print(f"[{GAMEPLAY_SERVICE_NAME}] travel to {map_id!r} cost {stone_price} copper")
-        if consumed_travel_item:
-            self._season_pass_feed(
-                s, "UseDungeonKeys", value=str(pending["template_id"]),
-            )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] accepted typed travel request for "
             f"{map_id} (scaling difficulty {difficulty}); "

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitWriter
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 
 # Written into the two SwitchMapCommand batches below. The legacy client
 # registers 121 for this class where the current one registers 112, and an id it
@@ -23,7 +23,7 @@ def client_area_ruleset(ruleset: int) -> int:
     Explicit battle ruleset overrides are applied separately and bypass this
     area-category translation.
     """
-    return 3 if is_release225() and ruleset == 5 else ruleset
+    return 3 if ruleset == 5 else ruleset
 
 
 @dataclass(frozen=True)

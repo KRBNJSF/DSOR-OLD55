@@ -81,15 +81,11 @@ class SetProcRule:
 def with_socket_overrides(evaluation, socket_rules=()):
     """The set's ``SkillStatusEffect`` rules as the wearer's jewels leave them.
 
-    A socketed jewel can enable a set rule that is authored with zero chance:
-    Jewel of Glory's ``SkillStatusEffect:modUE,frostwind,
-    jewel_bgh2026_mage_trigger,C:1.0`` turns on Forgotten Glory's
-    ``addUE,frostwind,jewel_bgh2026_mage_trigger,C:0.0``. The skill column
-    already merges the two (``_modified_player_skill_geometry``), so the
-    effect is delivered; the set bookkeeping (program marking, Creator
-    payloads) must see the same enabled rule, or the delivered effect runs as
-    an inert shell. Only a ``mod`` of the same target, all skill scopes and
-    resource changes a rule, exactly as it changes the skill column.
+    A socketed jewel can enable a set rule authored with zero chance. The
+    skill column already merges both rules (``_modified_player_skill_geometry``),
+    so the set bookkeeping must see the same enabled rule or the delivered
+    effect runs as an inert shell. Only a ``mod`` of the same target, all skill
+    scopes and resource changes a rule, exactly as it changes the skill column.
     """
 
     modifiers = tuple(getattr(evaluation, "skill_effect_rules", ()) or ())
@@ -277,11 +273,9 @@ def build_definitions(
     are in every caster's skill modifier sources, so
     ``_modified_player_skill_geometry`` already carries the rule in that column
     (every one of the 2,017 rule/skill pairs of the current data, with the
-    rule's chance and the column's own trigger: ``angrystrike`` authors
-    ``set_cny2026_warrior_earthquake_dmg`` ``ON:Hit``).  Returning it here
-    applied it a second time with an independent roll -- two Earthquake stacks
-    per Angry Strike, a 64% "30%" chain chance.  The skill is the one
-    application and the one roll; delivery marks set-named resources as set
+    rule's chance and the column's own trigger). Returning it here would apply
+    it a second time with an independent roll. The skill is the one application
+    and the one roll; delivery marks set-named resources as set
     programs (``CombatResolutionService._send_player_skill_status_effects``)
     and hosts ``EffectHosts:Causer`` ones on the caster.  Only the Creator
     payload, which no column carries, is resolved here.

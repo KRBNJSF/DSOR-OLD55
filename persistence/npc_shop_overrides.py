@@ -481,7 +481,7 @@ class NpcShopOverrideStore:
                 item = static.execute(
                     "SELECT ItemCategory FROM _Template_Item WHERE Id=?", (template_id,)
                 ).fetchone()
-                expected = {"EquipmentJewel", "EquipmentRune"} if offer_id.startswith("jewelry_max_tier_") else {"RuneTrinket", "JewelTrinket"}
+                expected = {"EquipmentGem"} if offer_id.startswith("jewelry_max_tier_") else {"RuneTrinket", "JewelTrinket"}
                 dynamic = item is not None and str(item[0]) in expected
             if not is_base and not custom and not dynamic:
                 raise ValueError("offer was not found in this NPC shop")

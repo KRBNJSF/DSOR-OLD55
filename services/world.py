@@ -13,7 +13,6 @@ from dso_server.protocol.world_loot_protocol import (
 )
 from dso_server.protocol.currency_protocol import GAME_CURRENCY_BY_WIRE_ID
 from dso_server.protocol.gameplay_protocol import MOVE_COMMAND
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP, PREMIUM_MEMBERSHIP, membership_is_active,
 )
@@ -21,7 +20,6 @@ from dso_server.protocol.membership_protocol import (
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
-from dso_server.gameplay.fractured_planes_layout import is_tower_hardware
 from dso_server.gameplay.boss_encounter_policy import (
     APPROACH_BOSS_MAPS, boss_entrance_presentation, is_boss_rank,
     load_map_encounter_policy,
@@ -36,12 +34,8 @@ _PERSISTENT_SCRIPTED_ACTORS = frozenset({
     "a0001_champion_undead_mage_01",
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03",
 })
-# Fixed tower hardware is part of the arena, not a discovery target. Power
-# nodes and trap shooters have to stand where they were authored from the
-# moment the player arrives, because their beams and auras are what the room
-# geometry was designed around. Ordinary monsters keep the normal vicinity
-# radius; these are announced map-wide and never culled.
-_TOWER_MECHANISM_VISIBILITY_RADIUS = 100000.0
+# Boss entrances may be farther from the map entry than ordinary vicinity.
+_MAP_WIDE_VISIBILITY_RADIUS = 100000.0
 _FORTRESS_GRIMMAG_MAP = "a0005_start_fortress_dun"
 _FORTRESS_GRIMMAG_TEMPLATE = "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
 _FORTRESS_GRIMMAG_VISIBILITY_ENTER_RADIUS = MONSTER_VISIBILITY_ENTER_RADIUS
@@ -176,20 +170,6 @@ class WorldService:
             )
 
     @staticmethod
-    def _is_tower_hardware_actor(encounter, combat, actor_id) -> bool:
-        """Whether ``actor_id`` is fixed tower hardware on this map."""
-
-        if encounter is None or combat is None:
-            return False
-        monster = combat.monsters.get(int(actor_id))
-        if monster is None:
-            return False
-        return is_tower_hardware(
-            encounter.static_database_path, encounter.map_id,
-            monster.template_id,
-        )
-
-    @staticmethod
     def _monster_visibility_radius(encounter, combat, actor_id, *, exiting=False):
         """Return the visibility boundary for an actor on this map."""
 
@@ -208,16 +188,7 @@ class WorldService:
         ):
             # Arena entrances can be farther than the ordinary vicinity
             # radius. Do not discard a freshly published boss mid-entrance.
-            return _TOWER_MECHANISM_VISIBILITY_RADIUS
-        if (
-            monster is not None
-            and encounter is not None
-            and is_tower_hardware(
-                encounter.static_database_path, encounter.map_id,
-                monster.template_id,
-            )
-        ):
-            return _TOWER_MECHANISM_VISIBILITY_RADIUS
+            return _MAP_WIDE_VISIBILITY_RADIUS
         if (
             encounter is not None
             and encounter.map_id.casefold() == _FORTRESS_GRIMMAG_MAP
@@ -285,7 +256,7 @@ class WorldService:
         ):
             # Quest spawns are spread across disconnected map islands. Keep
             # them announced and alive while the player travels between them.
-            return _TOWER_MECHANISM_VISIBILITY_RADIUS
+            return _MAP_WIDE_VISIBILITY_RADIUS
         return (
             MONSTER_VISIBILITY_EXIT_RADIUS
             if exiting
@@ -436,23 +407,6 @@ class WorldService:
                 f"{getattr(getattr(combat, 'encounter', None), 'map_id', '?')} "
                 f"({label}); the client already created them"
             )
-        tower_ids = tuple(
-            int(command.value.actor_id)
-            for command in kept
-            if isinstance(command, NewMonsterServerCommand)
-            and int(command.value.actor_id)
-            in getattr(combat, "tower_beam_started_at", {})
-        )
-        if tower_ids:
-            # Permanent monster status effects are serialized with StartTick=0.
-            # The client therefore phases the rotating aura from the shared
-            # server clock, even when this viewer receives the actor later.
-            started_at = getattr(s, "gameplay_tower_beam_started_at", None)
-            if started_at is None:
-                started_at = {}
-                s.gameplay_tower_beam_started_at = started_at
-            for actor_id in tower_ids:
-                started_at[actor_id] = 0.0
         if not duplicates and not presentation_changed:
             return batch
         if new_monsters and not any(
@@ -574,8 +528,6 @@ class WorldService:
                         # and remains zero on these server-built actors.
                         field_30=int(
                             monsters_by_actor[actor_id].field_9c
-                            if is_release225()
-                            else monsters_by_actor[actor_id].field_98
                         ),
                         field_34=0,
                         field_38=100,
@@ -631,9 +583,6 @@ class WorldService:
             sent = set(s.gameplay_new_monster_sent_actor_ids)
             announced = set(s.gameplay_announced_monster_actor_ids)
             standalone = s.gameplay_presence_callback is None
-            fractured_run = bool(
-                getattr(s, "gameplay_fractured_planes_run", False)
-            )
 
         # Session visibility and map-world transforms are separate ownership
         # domains. Never wait for the shared map lock while monopolising the
@@ -649,14 +598,6 @@ class WorldService:
                     and (
                         combat.monsters[actor_id].template_id.casefold()
                         in _PERSISTENT_SCRIPTED_ACTORS
-                        or CharacterService._is_tower_hardware_actor(
-                            encounter, combat, actor_id,
-                        )
-                        or (
-                            fractured_run
-                            and combat.monsters[actor_id].template_id.casefold()
-                            == "fp_boss_01_lythira"
-                        )
                     )
                 )
             }
@@ -925,9 +866,6 @@ class WorldService:
                 previous_move.relative_position
                 if previous_move is not None
                 else None
-            ),
-            previous_wire_position_at=(
-                previous_move_received_at or accepted_move_at
             ),
         )
         if (getattr(s, "gameplay_match", None) is not None
@@ -2072,8 +2010,6 @@ class WorldService:
                     ActorStatsUpdate(int(current), current_resource),
                     actor_id=(
                         CharacterService._inventory_actor_id(s)
-                        if is_release225()
-                        else LOCAL_PLAYER_ACTOR_ID
                     ),
                 ),
                 track=True,

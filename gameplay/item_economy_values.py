@@ -14,8 +14,7 @@ from typing import Any
 from dso_server.protocol.inventory_codec import ItemInfo
 
 
-GEM_MELT_CATEGORIES = frozenset(("EquipmentGem", "EquipmentJewel"))
-RUNE_MELT_CATEGORIES = frozenset(("EquipmentRune",))
+GEM_MELT_CATEGORIES = frozenset(("EquipmentGem",))
 _MAX_ITEM_VC_VALUE = 0xFFFF_FFFF
 
 
@@ -32,7 +31,7 @@ def is_meltable_equipment(item_row: Mapping[str, Any]) -> bool:
     """Whether a template is ordinary equipment rather than a socket stone."""
 
     category = str(item_row.get("ItemCategory") or "")
-    if category in GEM_MELT_CATEGORIES or category in RUNE_MELT_CATEGORIES:
+    if category in GEM_MELT_CATEGORIES:
         return False
     slots = tuple(
         token.strip()

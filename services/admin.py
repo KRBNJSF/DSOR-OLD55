@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from dso_server.paths import DEFAULT_ACCOUNT_DATABASE_PATH, DEFAULT_QUESTS_PATH
-from dso_server.protocol.command_ids import is_release225, active_table_path
+from dso_server.protocol.command_ids import active_table_path
 from dso_server.persistence.account_registry import (
     AccountRegistry,
     AccountRegistryError,
@@ -92,7 +92,6 @@ from dso_server.services.admin_starter_grants import (
     StarterGrantsAdministration, StarterConfigConflict,
 )
 from dso_server.services.admin_events import EventAdministration, EventScheduleConflict
-from dso_server.services.admin_season_pass import SeasonPassAdministration, SeasonPassConflict
 from dso_server.services.player_persistence import PlayerPersistenceService
 from dso_server.services.player_progression import player_level_range, player_level_xp
 from dso_server.services.base import CharacterService
@@ -112,18 +111,7 @@ CHARACTER_NAME_MAX_BYTES = 32
 
 def _is_campaign_act_id(value):
     prefix, separator, number = str(value or "").casefold().partition("_")
-    return prefix == "act" and bool(separator) and number.isdecimal() and int(number) < 90
-
-
-def _is_land_of_immortals_quest(quest):
-    return any(str(map_id).casefold().startswith("k0005_") for map_id in quest.maps)
-
-
-def _is_later_release_quest(quest):
-    quest_id = str(quest.quest_id or "").casefold()
-    return (quest_id.startswith(("ce2026-", "ce2026_"))
-            or str(quest.chapter_id or "").casefold().startswith("act_90_")
-            or any(str(map_id).casefold().startswith("ce2026_") for map_id in quest.maps))
+    return prefix == "act" and bool(separator) and number.isdecimal()
 
 
 def _linked_story_branches(catalog, quests, class_name, *, include_event=True):
@@ -131,8 +119,7 @@ def _linked_story_branches(catalog, quests, class_name, *, include_event=True):
 
     Authored world quests name side quests in their followup links, and later
     side quests list a story quest in ``required``. Traverse both edges so the
-    CMS closes those branches too; repeatable quests and later-release content
-    stay untouched.
+    CMS closes those branches too; repeatable quests stay untouched.
     """
 
     branch_types = ({"local", "heroic", "event"} if include_event
@@ -154,7 +141,7 @@ def _linked_story_branches(catalog, quests, class_name, *, include_event=True):
                 candidate = by_key.get(str(name).casefold())
                 if (candidate is None or candidate.key in branches
                         or candidate.quest_type.casefold() not in branch_types
-                        or candidate.repeatable or _is_later_release_quest(candidate)
+                        or candidate.repeatable
                         or not candidate.accepts_class(class_name)):
                     continue
                 branches[candidate.key] = candidate
@@ -174,11 +161,8 @@ def _main_story_quests(catalog, class_name, *, chapter_acts=None):
         quest for quest in catalog.quests.values()
         if quest.quest_type.casefold() == "world"
         and quest.accepts_class(class_name)
-        and not _is_later_release_quest(quest)
         and (not act_only or (
-            ( _is_campaign_act_id(
-                  chapter_acts.get(quest.chapter_id.casefold())
-              ) or _is_land_of_immortals_quest(quest) )
+            _is_campaign_act_id(chapter_acts.get(quest.chapter_id.casefold()))
             and not quest.event_id.strip()
         ))
     ]
@@ -393,7 +377,6 @@ class AdminService:
         self.application = application
         self.live = LiveAdministration(self)
         self.events = EventAdministration(self)
-        self.season_pass = SeasonPassAdministration(self)
         self.loot_rates = LootRateAdministration(self)
         self.dungeon_elites = DungeonEliteAdministration(self)
         self.mystic_cube = MysticCubeAdministration(self)
@@ -513,12 +496,6 @@ class AdminService:
     def account_document(self, account):
         return {**account.to_document(), "admin": self.is_admin(account)}
 
-    @staticmethod
-    def client_features():
-        """CMS features supported by the selected client protocol build."""
-
-        return {"season_pass": not is_release225()}
-
     def login(self, username, password, address, *, remember=False):
         # Serialize credential checks so concurrent guesses cannot bypass the limit.
         with self._lock:
@@ -555,7 +532,6 @@ class AdminService:
             return token, {
                 "account": self.account_document(account),
                 "csrf": session["csrf"],
-                "features": self.client_features(),
             }
 
     def authenticate(self, token):
@@ -1578,19 +1554,16 @@ class AdminService:
             copied_ids.add(new_id)
             inventory.items.append(duplicate)
 
-            if old_id in source_ingredients and not is_release225():
-                inventory.field_180.append(new_id)
-            else:
-                old_bank = source_banks.get(old_id)
-                placed = (
-                    bank_slot(old_bank[0], new_id) if old_bank else False
+            old_bank = source_banks.get(old_id)
+            placed = (
+                bank_slot(old_bank[0], new_id) if old_bank else False
+            )
+            if not placed:
+                placed = bag_slot(new_id) or place_in_bank(new_id)
+            if not placed:
+                raise ValueError(
+                    "target has no free inventory or bank slots for all copied items"
                 )
-                if not placed:
-                    placed = bag_slot(new_id) or place_in_bank(new_id)
-                if not placed:
-                    raise ValueError(
-                        "target has no free inventory or bank slots for all copied items"
-                    )
             copied += 1
 
         if not copied:
@@ -1670,11 +1643,6 @@ class AdminService:
         quests = (*main_quests, *branches)
         if not quests:
             raise ValueError("no main story quests are available for this character")
-        ce2026_left_open = sum(
-            1 for quest in catalog.quests.values()
-            if not quest.repeatable and quest.accepts_class(class_name)
-            and _is_later_release_quest(quest)
-        )
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         online = cid in self.online_characters()
         target = self.live.find(cid) if online else None
@@ -1738,14 +1706,12 @@ class AdminService:
         self.repository.audit(actor.username, action, cid, {
             "quest_count": len(quests), "main_quest_count": len(main_quests),
             "branch_count": len(branches), "newly_completed": completed,
-            "ce2026_left_open": ce2026_left_open,
             "online": online, "reason": reason,
-            "scope": "act_main" if act_only else "all_main_except_later_release",
+            "scope": "act_main" if act_only else "all_main",
         })
         return {"ok": True, "quest_count": len(quests),
                 "newly_completed": completed, "online": online,
-                "branch_count": len(branches),
-                "ce2026_left_open": ce2026_left_open}
+                "branch_count": len(branches)}
 
     def undo_character_main_quests(self, cid, actor, reason):
         """Remove closed main-story records so the story can be replayed."""
@@ -2386,7 +2352,6 @@ class AdminService:
             return {
                 "account": self.account_document(account),
                 "csrf": session["csrf"],
-                "features": self.client_features(),
             }
         if path == "/api/status":
             return self.status()
@@ -2575,18 +2540,6 @@ class AdminService:
             return {**page(rows, query), "revision": listing["revision"], "counts": listing["counts"]}
         if path.startswith("/api/events/"):
             return self.events.detail(int(path.rsplit("/", 1)[1]))
-        if path == "/api/season-pass":
-            if is_release225():
-                raise AdminError(404, "Season Pass is not supported by the selected client build")
-            return self.season_pass.overview()
-        if path == "/api/season-pass/rewards":
-            if is_release225():
-                raise AdminError(404, "Season Pass is not supported by the selected client build")
-            return self.season_pass.rewards()
-        if path == "/api/season-pass/missions":
-            if is_release225():
-                raise AdminError(404, "Season Pass is not supported by the selected client build")
-            return self.season_pass.missions()
         if path == "/api/currencies":
             return {"currencies": list(self.delivery.available_currencies())}
         if path == "/api/item-slots":
@@ -2832,18 +2785,6 @@ class AdminService:
                     event_id=int(parts[2]), enabled=parts[3] != "deactivate", reschedule=parts[3] == "schedule")
             except EventScheduleConflict as exc:
                 raise AdminError(409, str(exc)) from exc
-        if path.startswith("/api/season-pass/"):
-            if is_release225():
-                raise AdminError(404, "Season Pass is not supported by the selected client build")
-            parts = path.strip("/").split("/")
-            try:
-                if parts == ["api", "season-pass", "sync"]:
-                    return self.season_pass.sync_clients(account.username, reason)
-                if len(parts) == 4 and parts[2] == "rewards":
-                    return self.season_pass.update_reward(account.username, reason, int(parts[3]), payload)
-            except SeasonPassConflict as exc:
-                raise AdminError(409, str(exc)) from exc
-            raise AdminError(404, "Season Pass action not found")
         if path.startswith("/api/accounts/"):
             parts = path.strip("/").split("/")
             if len(parts) not in {3, 4}:

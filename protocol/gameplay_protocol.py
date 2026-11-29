@@ -5,7 +5,6 @@ from __future__ import annotations
 from dso_server.protocol.command_ids import (
     UNAVAILABLE_COMMAND_ID,
     command_id,
-    is_release225,
 )
 from dso_server.runtime.player_level import (
     PLAYER_LEVEL_CAP,
@@ -523,7 +522,7 @@ def decode_quick_slots(payload: bytes) -> QuickSlots:
     slots = []
     for _ in range(count):
         kind = reader.read_uint32_le()
-        if is_release225() and kind not in (0xFFFFFFFF, 0, 1, 2):
+        if kind not in (4294967295, 0, 1, 2):
             raise ValueError(
                 f"release225 QuickSlots has unsupported slot type {kind}"
             )
@@ -549,7 +548,7 @@ def encode_quick_slots(value: QuickSlots) -> tuple[bytes, int]:
     writer.write_bytes(QUICK_SLOTS_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(len(value.slots))
     for slot in value.slots:
-        if is_release225() and slot.kind not in (0xFFFFFFFF, 0, 1, 2):
+        if slot.kind not in (4294967295, 0, 1, 2):
             raise ValueError(
                 f"release225 QuickSlots has unsupported slot type {slot.kind}"
             )
@@ -693,8 +692,6 @@ class InventoryItemAction:
 
         valid = (
             self.operation == 0x15 and self.argument_count >= 1
-            if is_release225()
-            else self.operation == 0x14 and self.argument_count == 1
         )
         if not valid:
             raise ValueError(
@@ -707,7 +704,7 @@ class InventoryItemAction:
     def removal_is_rune(self) -> bool:
         """Return the R225 removal selector (0=gem, 1=rune)."""
 
-        if not is_release225() or self.argument_count < 2:
+        if self.argument_count < 2:
             return False
         selector = int(self.arguments[1])
         if selector not in (0, 1):
@@ -735,60 +732,35 @@ class InventoryItemAction:
 def decode_inventory_item_action(payload: bytes) -> InventoryItemAction:
     reader = _reader(payload, INVENTORY_ITEM_ACTION_COMMAND)
     item_id = reader.read_uint32_le()
-    if is_release225():
-        # Exact R225 InventoryCommand decoder order recovered from
-        # release225_13_64b: item id, signed operation byte, FixedArray<uint32>,
-        # then two scalar uint32 fields. Later builds use a different schema.
-        operation = reader.read_uint8()
-        argument_count = reader.read_uint32_le()
-        if (
-            reader.remaining < 64
-            or argument_count > (reader.remaining - 64) // 32
-        ):
-            raise ValueError(
-                "R225 InventoryCommand argument array exceeds payload"
-            )
-        arguments = tuple(
-            reader.read_uint32_le() for _ in range(argument_count)
+    operation = reader.read_uint8()
+    argument_count = reader.read_uint32_le()
+    if (
+        reader.remaining < 64
+        or argument_count > (reader.remaining - 64) // 32
+    ):
+        raise ValueError(
+            "R225 InventoryCommand argument array exceeds payload"
         )
-        trailing_1 = reader.read_uint32_le()
-        trailing_2 = reader.read_uint32_le()
-        if reader.remaining:
-            raise ValueError("R225 InventoryCommand has unread bits")
-        return InventoryItemAction(
-            item_id=item_id,
-            action=operation | (argument_count << 8),
-            field_08=0,
-            field_0c=arguments[0] if len(arguments) > 0 else 0,
-            field_10=arguments[1] if len(arguments) > 1 else 0,
-            field_14=arguments[2] if len(arguments) > 2 else None,
-            field_18=arguments[3] if len(arguments) > 3 else None,
-            wire_arguments=arguments,
-            trailing_1=trailing_1,
-            trailing_2=trailing_2,
-        )
-
-    action = reader.read_uint32_le()
-    field_08 = reader.read_uint8()
-    field_0c = reader.read_uint32_le()
-    field_10 = reader.read_uint32_le()
-    optional = []
-    while reader.remaining >= 32:
-        optional.append(reader.read_uint32_le())
-    result = InventoryItemAction(
-        item_id,
-        action,
-        field_08,
-        field_0c,
-        field_10,
-        optional[0] if optional else None,
-        optional[1] if len(optional) > 1 else None,
+    arguments = tuple(
+        reader.read_uint32_le() for _ in range(argument_count)
     )
-    if len(optional) > 2:
-        raise ValueError("InventoryItemAction has too many optional words")
+    trailing_1 = reader.read_uint32_le()
+    trailing_2 = reader.read_uint32_le()
     if reader.remaining:
-        raise ValueError("InventoryItemAction has unread bits")
-    return result
+        raise ValueError("R225 InventoryCommand has unread bits")
+    return InventoryItemAction(
+        item_id=item_id,
+        action=operation | (argument_count << 8),
+        field_08=0,
+        field_0c=arguments[0] if len(arguments) > 0 else 0,
+        field_10=arguments[1] if len(arguments) > 1 else 0,
+        field_14=arguments[2] if len(arguments) > 2 else None,
+        field_18=arguments[3] if len(arguments) > 3 else None,
+        wire_arguments=arguments,
+        trailing_1=trailing_1,
+        trailing_2=trailing_2,
+    )
+
 
 
 def encode_inventory_item_action(
@@ -798,29 +770,15 @@ def encode_inventory_item_action(
     writer.write_uint8(0x8B)
     writer.write_bytes(INVENTORY_ITEM_ACTION_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(value.item_id)
-    if is_release225():
-        arguments = tuple(value.arguments)
-        writer.write_uint8(value.operation)
-        writer.write_uint32_le(len(arguments))
-        for argument in arguments:
-            writer.write_uint32_le(int(argument))
-        writer.write_uint32_le(int(value.trailing_1))
-        writer.write_uint32_le(int(value.trailing_2))
-        return writer.finish()
-
-    writer.write_uint32_le(value.action)
-    writer.write_uint8(value.field_08)
-    writer.write_uint32_le(value.field_0c)
-    writer.write_uint32_le(value.field_10)
-    if value.field_14 is not None:
-        writer.write_uint32_le(value.field_14)
-    if value.field_18 is not None:
-        if value.field_14 is None:
-            raise ValueError(
-                "InventoryItemAction field_18 requires field_14"
-            )
-        writer.write_uint32_le(value.field_18)
+    arguments = tuple(value.arguments)
+    writer.write_uint8(value.operation)
+    writer.write_uint32_le(len(arguments))
+    for argument in arguments:
+        writer.write_uint32_le(int(argument))
+    writer.write_uint32_le(int(value.trailing_1))
+    writer.write_uint32_le(int(value.trailing_2))
     return writer.finish()
+
 
 
 @dataclass(frozen=True)
@@ -1721,8 +1679,8 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
         # status update. Keep the on-wire causer level valid at this shared
         # serialization boundary.
         causer_level = int(entry.field_1c)
-        values = entry.values[:3] if is_release225() else entry.values
-        if is_release225() and causer_level > 0xFFFF:
+        values = entry.values[:3]
+        if causer_level > 65535:
             # An actor ID in this field cannot be reconstructed into its
             # level here; use the safe base level rather than treating the
             # actor ID as a source at the level cap.
@@ -1736,11 +1694,7 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
             .strip()
             .casefold() in {"1", "true", "yes", "on"}
         )
-        if is_release225() and (
-            trace_all_causer_levels
-            or causer_level != int(entry.field_1c)
-            or len(entry.values) > len(values)
-        ):
+        if trace_all_causer_levels or causer_level != int(entry.field_1c) or len(entry.values) > len(values):
             trace_line = (
                 "[StatusEffectWireGuard] "
                 f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
@@ -1783,8 +1737,6 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
             writer.write_uint32_le(number)
         writer.write_bool(entry.field_25)
         writer.write_bool(entry.field_26)
-        if not is_release225():
-            writer.write_bool(entry.field_39)
         writer.write_bool(entry.has_details)
         if entry.has_details:
             # The R225 client's StatusEffectModifiers::Setup asserts that a
@@ -1818,7 +1770,7 @@ def _read_status_effect_body(reader: BitReader) -> StatusEffect:
         numbers = tuple(reader.read_uint32_le() for _ in range(8))
         field_25 = reader.read_bool()
         field_26 = reader.read_bool()
-        field_39 = False if is_release225() else reader.read_bool()
+        field_39 = False
         has_details = reader.read_bool()
         values: tuple[float, ...] = ()
         field_38 = False
@@ -1967,13 +1919,8 @@ def _write_location_effect_info(
     # LocationEffectInfo carries modifier values for ground skills and set
     # auras. R225's StatusEffectModifiers::Setup accepts at most three values,
     # just like StatusEffectCommand, while newer producers can supply more.
-    values = value.values[:3] if is_release225() else value.values
-    if is_release225() and (
-        len(value.values) > len(values)
-        or os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
-        .strip()
-        .casefold() in {"1", "true", "yes", "on"}
-    ):
+    values = value.values[:3]
+    if len(value.values) > len(values) or os.getenv('DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL', '').strip().casefold() in {'1', 'true', 'yes', 'on'}:
         trace_line = (
             "[LocationEffectWireGuard] "
             f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
@@ -2009,16 +1956,10 @@ def _write_location_effect_info(
     # The newer protocol uses it as a percentage, so preserve that meaning
     # there while keeping the legacy client's hard level ceiling valid.
     strength_percent = int(value.strength_percent)
-    if is_release225():
-        strength_percent = min(
-            STATUS_EFFECT_CAUSER_LEVEL_CAP, max(1, strength_percent)
-        )
-    if is_release225() and (
-        strength_percent != int(value.strength_percent)
-        or os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
-        .strip()
-        .casefold() in {"1", "true", "yes", "on"}
-    ):
+    strength_percent = min(
+        STATUS_EFFECT_CAUSER_LEVEL_CAP, max(1, strength_percent)
+    )
+    if strength_percent != int(value.strength_percent) or os.getenv('DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL', '').strip().casefold() in {'1', 'true', 'yes', 'on'}:
         trace_line = (
             "[LocationEffectWireGuard] "
             f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
@@ -2692,28 +2633,9 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
         writer.write_uint8(stat.kind)
         writer.write_float(stat.value)
     wire_rank = value.rank_id or _canonical_monster_rank(value.rank)
-    if is_release225():
-        writer.write_uint32_le(int(value.field_88))
-        writer.write_uint32_le(int(value.field_9c))
-        writer.write_float(float(value.field_a0))
-        for component in value.position:
-            writer.write_float(component)
-        writer.write_uint8(value.category)
-        writer.write_uint32_le(value.field_c4)
-        _write_actor_placement(writer, value.placement)
-        writer.write_uint32_le(value.field_d8)
-        writer.write_bool(value.field_dc)
-        writer.write_uint32_le(value.field_e0)
-        writer.write_bool(value.field_e4)
-        writer.write_string(wire_rank)
-        writer.write_string(value.field_f0)
-        writer.write_uint32_le(value.actor_id)
-        return
-    writer.write_uint64_le(value.field_88)
-    writer.write_uint64_le(value.field_90)
-    writer.write_uint32_le(value.field_98)
-    writer.write_uint32_le(value.field_9c)
-    writer.write_float(value.field_a0)
+    writer.write_uint32_le(int(value.field_88))
+    writer.write_uint32_le(int(value.field_9c))
+    writer.write_float(float(value.field_a0))
     for component in value.position:
         writer.write_float(component)
     writer.write_uint8(value.category)
@@ -2726,6 +2648,7 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
     writer.write_string(wire_rank)
     writer.write_string(value.field_f0)
     writer.write_uint32_le(value.actor_id)
+    return
 
 
 def _read_new_monster_body(reader: BitReader) -> NewMonster:
@@ -2734,45 +2657,7 @@ def _read_new_monster_body(reader: BitReader) -> NewMonster:
         MonsterStat(reader.read_uint8(), reader.read_float())
         for _ in range(reader.read_uint32_le())
     )
-    if is_release225():
-        field_88 = reader.read_uint32_le()
-        field_9c = reader.read_uint32_le()
-        field_a0 = reader.read_float()
-        position = tuple(reader.read_float() for _ in range(3))
-        category = reader.read_uint8()
-        field_c4 = reader.read_uint32_le()
-        placement = _read_actor_placement(reader)
-        field_d8 = reader.read_uint32_le()
-        field_dc = reader.read_bool()
-        field_e0 = reader.read_uint32_le()
-        field_e4 = reader.read_bool()
-        rank = reader.read_string()
-        field_f0 = reader.read_string()
-        actor_id = reader.read_uint32_le()
-        return NewMonster(
-            template_id,
-            stats,
-            field_88,
-            field_88,
-            0,
-            field_9c,
-            field_a0,
-            position,
-            category,
-            field_c4,
-            placement,
-            field_d8,
-            field_dc,
-            field_e0,
-            field_e4,
-            rank,
-            field_f0,
-            actor_id,
-            rank_id=rank if field_e4 else "",
-        )
-    field_88 = reader.read_uint64_le()
-    field_90 = reader.read_uint64_le()
-    field_98 = reader.read_uint32_le()
+    field_88 = reader.read_uint32_le()
     field_9c = reader.read_uint32_le()
     field_a0 = reader.read_float()
     position = tuple(reader.read_float() for _ in range(3))
@@ -2790,8 +2675,8 @@ def _read_new_monster_body(reader: BitReader) -> NewMonster:
         template_id,
         stats,
         field_88,
-        field_90,
-        field_98,
+        field_88,
+        0,
         field_9c,
         field_a0,
         position,
@@ -3283,28 +3168,13 @@ class MonsterVicinityBatch:
 
 
 def _write_monster_update_body(writer: BitWriter, value: MonsterUpdate) -> None:
-    if is_release225():
-        # Native 0x140857084 reads exactly three uint32 values.
-        for number in (value.field_20, value.field_28, value.field_30):
-            writer.write_uint32_le(number)
-        return
-    writer.write_uint64_le(value.field_20)
-    writer.write_uint64_le(value.field_28)
-    writer.write_uint32_le(value.field_30)
-    writer.write_uint32_le(value.field_34)
-    writer.write_uint32_le(value.field_38)
+    for number in (value.field_20, value.field_28, value.field_30):
+        writer.write_uint32_le(number)
+    return
 
 
 def _read_monster_update_body(reader: BitReader) -> MonsterUpdate:
-    if is_release225():
-        return MonsterUpdate(reader.read_uint32_le(), reader.read_uint32_le(), reader.read_uint32_le(), 0, 0)
-    return MonsterUpdate(
-        reader.read_uint64_le(),
-        reader.read_uint64_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-    )
+    return MonsterUpdate(reader.read_uint32_le(), reader.read_uint32_le(), reader.read_uint32_le(), 0, 0)
 
 
 def encode_monster_vicinity_batch(
@@ -3364,18 +3234,12 @@ def decode_monster_vicinity_batch(
 
 
 def _write_actor_stats_body(writer: BitWriter, value: ActorStatsUpdate) -> None:
-    if is_release225():
-        writer.write_float(float(value.stat_id))
-        writer.write_float(float(value.value))
-    else:
-        writer.write_uint64_le(value.stat_id)
-        writer.write_float(value.value)
+    writer.write_float(float(value.stat_id))
+    writer.write_float(float(value.value))
 
 
 def _read_actor_stats_body(reader: BitReader) -> ActorStatsUpdate:
-    if is_release225():
-        return ActorStatsUpdate(int(reader.read_float()), reader.read_float())
-    return ActorStatsUpdate(reader.read_uint64_le(), reader.read_float())
+    return ActorStatsUpdate(int(reader.read_float()), reader.read_float())
 
 
 def encode_actors_enter_vicinity_batch(

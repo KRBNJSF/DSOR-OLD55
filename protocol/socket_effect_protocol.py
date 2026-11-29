@@ -23,22 +23,8 @@ from dso_server.protocol.gameplay_protocol import StatusEffect, StatusEffectEntr
 
 SERVER_TICKS_PER_SECOND = 25
 PERMANENT_SOCKET_EFFECT_SECONDS = 36_000.0
-SOCKET_ITEM_CATEGORIES = frozenset({
-    # R225 stores both socketable stat gems and runes under EquipmentGem; the
-    # RuneGem boolean distinguishes the latter. R261 split these into
-    # EquipmentJewel and EquipmentRune categories.
-    "equipmentgem",
-    "equipmentjewel",
-    "equipmentrune",
-})
-
-
 def socket_item_category(category: str, rune_gem: bool) -> str:
-    """Normalize R225's combined gem category to the split jewel/rune names.
-
-    Jewel-only runtime rules (proc cooldown, fresh occurrence refresh) key on
-    ``EquipmentJewel``, which R225 never stores directly.
-    """
+    """Classify R225's combined gem category using its ``RuneGem`` marker."""
 
     if str(category).casefold() == "equipmentgem":
         return "EquipmentRune" if rune_gem else "EquipmentJewel"
@@ -811,10 +797,7 @@ class SocketEffectDatabase:
                 """
                 SELECT Id, ItemCategory, RuneGem, BaseModifier, UniqueModifier
                 FROM _Template_Item
-                WHERE lower(ItemCategory) IN (
-                    'equipmentgem', 'equipmentjewel', 'equipmentrune',
-                    'equipmentancient'
-                )
+                WHERE lower(ItemCategory) IN ('equipmentgem')
                 ORDER BY rowid
                 """
             ).fetchall()

@@ -54,7 +54,6 @@ def summon_startup_seconds(duration, graphics, animation_state, sequence) -> flo
     frames = {
         "woodwrath_spawn": 25,
         "dwarf_taunt_spawn": 14,
-        "minion_nian_cny2026_spawn": 10,
     }.get(str(sequence), 0)
     return max(startup, frames / SERVER_TICKS_PER_SECOND)
 

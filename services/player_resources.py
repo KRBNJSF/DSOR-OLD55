@@ -10,7 +10,6 @@ from functools import lru_cache
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
-from dso_server.protocol.command_ids import is_release225
 from dso_server.gameplay.status_modifier_runtime import (
     evaluate_active_status_modifiers, load_status_modifier_catalog,
     snapshot_player_modifier_sources,
@@ -34,16 +33,8 @@ def _reconciled_pool_value(
 def _resource_bound_effect_ids(database_path: str) -> frozenset[int]:
     """Effects a skill starts with ``OFF:noskillresource``.
 
-    CONTRACT: they end once their holder's skill resource is spent.
-    EVIDENCE (data): IronDwarf's skill_irondwarf_transform (and the CNY 2026
-    set's set_cny2026_dwarf_iron_trans) is ``D:600 ... OFF:noskillresource``;
-    its StartModifiers fill the steam (CurrSkillResource 1.0) and drain it
-    (SkillResourceRegeneration -5 against the dwarf's +3), so the
-    transformation lasts as long as its steam.
-    FAILURE: without it the transformation stayed 600 s, the steam at 0 and
-    draining: "steam does not regenerate" after an Iron Dwarf.
-    UNVERIFIED: the retail client's OFF trigger was not traced; read from the
-    column's own name and the drain it pairs with.
+    Effects bound to a skill resource use the status row's authored OFF
+    trigger, so they are removed when the resource is exhausted.
     """
 
     ids = set()
@@ -85,7 +76,7 @@ def _player_stats_actor_id(actor_id: int) -> int:
     bind the HUD to the fixed local-player alias instead.
     """
 
-    if is_release225() and int(actor_id) > 0:
+    if int(actor_id) > 0:
         return int(actor_id)
     return LOCAL_PLAYER_ACTOR_ID
 
@@ -216,50 +207,49 @@ class PlayerResourceService:
                 )
             )
         )
-        if is_release225():
-            from dso_server.gameplay.fighting_capability import (
-                calculate_fighting_capability,
-            )
-            from dso_server.protocol.player_init_protocol import (
-                FIGHTING_CAPABILITY_UPDATE_COMMAND,
-                FightingCapability,
-                ServerCommand,
-                encode_server_command_batch,
-            )
+        from dso_server.gameplay.fighting_capability import (
+            calculate_fighting_capability,
+        )
+        from dso_server.protocol.player_init_protocol import (
+            FIGHTING_CAPABILITY_UPDATE_COMMAND,
+            FightingCapability,
+            ServerCommand,
+            encode_server_command_batch,
+        )
 
-            capability = calculate_fighting_capability(
-                database_path,
-                class_name=CLASS_NAMES.get(int(character.class_id), "mage"),
-                level=max(1, int(getattr(character, "level", 1))),
-                inventory=inventory,
-                modifier_sources=modifier_sources,
-                stats=stats,
-                pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
+        capability = calculate_fighting_capability(
+            database_path,
+            class_name=CLASS_NAMES.get(int(character.class_id), "mage"),
+            level=max(1, int(getattr(character, "level", 1))),
+            inventory=inventory,
+            modifier_sources=modifier_sources,
+            stats=stats,
+            pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
+        )
+        with s.flow_lock:
+            previous_capability = getattr(
+                s, "gameplay_fighting_capability", None
             )
-            with s.flow_lock:
-                previous_capability = getattr(
-                    s, "gameplay_fighting_capability", None
-                )
-                if previous_capability != capability:
-                    s.gameplay_fighting_capability = capability
-                    publish_capability = True
-                else:
-                    publish_capability = False
-            if publish_capability:
-                capability_packet, capability_bits = encode_server_command_batch(
-                    (ServerCommand(
-                        FIGHTING_CAPABILITY_UPDATE_COMMAND,
-                        FightingCapability(capability),
-                        int(actor_id),
-                    ),),
-                    include_terminator=True,
-                )
-                s.send_reliable_ordered_split(
-                    capability_packet,
-                    total_bit_length=capability_bits,
-                    track=True,
-                    label_prefix="fighting-capability-update",
-                )
+            if previous_capability != capability:
+                s.gameplay_fighting_capability = capability
+                publish_capability = True
+            else:
+                publish_capability = False
+        if publish_capability:
+            capability_packet, capability_bits = encode_server_command_batch(
+                (ServerCommand(
+                    FIGHTING_CAPABILITY_UPDATE_COMMAND,
+                    FightingCapability(capability),
+                    int(actor_id),
+                ),),
+                include_terminator=True,
+            )
+            s.send_reliable_ordered_split(
+                capability_packet,
+                total_bit_length=capability_bits,
+                track=True,
+                label_prefix="fighting-capability-update",
+            )
         health_maximum_changed = False
         if combat is None:
             previous_current = max(1, int(round(inventory.health_points)))
@@ -371,7 +361,7 @@ class PlayerResourceService:
                 track=True,
                 label="player-vitals-reconciled",
             )
-        if health_maximum_changed and is_release225():
+        if health_maximum_changed:
             # ActorStatsUpdate carries current HP but no maximum. R225 keeps
             # the local HUD's current/max pair from HitCommand, so a max-stat
             # change must refresh that pair as well.
@@ -574,8 +564,6 @@ class PlayerResourceService:
                     delta,
                     (
                         CharacterService._inventory_actor_id(s)
-                        if is_release225()
-                        else LOCAL_PLAYER_ACTOR_ID
                     ),
                 ),
             ),

@@ -115,26 +115,7 @@ class LootRateAdministration:
                 uri=True,
             )) as db:
                 db.row_factory = sqlite3.Row
-                if static_compat.table_exists(db, "_Template_MapAccessGroup"):
-                    return [dict(row) for row in db.execute(
-                        """
-                        SELECT CAST(access.Id AS TEXT) AS access_id,
-                               access.AccessGroup AS access_group,
-                               access.Difficulty AS difficulty,
-                               COALESCE(map.MapTemplate, access.AccessGroup) AS map_id,
-                               map.MapName AS map_name,
-                               map.Region AS region
-                        FROM _Template_MapAccessGroup AS access
-                        LEFT JOIN _Template_MapTemplate AS map
-                          ON map.AccessGroup=access.AccessGroup
-                        GROUP BY access.Id
-                        ORDER BY map.MapName, access.AccessGroup,
-                                 access.Difficulty, access.Id
-                        """)]
-
-                # OLD55 keeps every map/difficulty route in MapConfig. The
-                # CMS must expose those rows directly instead of treating the
-                # missing R261 access-group table as an empty map catalog.
+                # MapConfig keeps every R225 map and difficulty route.
                 columns = static_compat.columns(db, "_Template_MapConfig")
                 if not {"Id", "MapTemplate", "Difficulty"}.issubset(columns):
                     return []

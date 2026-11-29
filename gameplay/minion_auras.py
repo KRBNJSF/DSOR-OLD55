@@ -1,58 +1,21 @@
-"""Owner-hosted ``AuraTargets:Minion`` auras and minion-hosted effect programs.
+"""Release-225 owner-hosted auras and minion-hosted effect programs.
 
-Evidence: ``static.db4`` of release261_1024 (the client's ``db\\static.db4`` is
-byte-identical) and ``language\\en\\gui.statuseffects.xml``
-(``set_bd2026_dwarf_2`` .. ``_4``).
+An ``AuraTargets:Minion`` effect can be hosted by a player and apply its
+``AuraEffectId`` children to that player's matching summons inside
+``AuraRadius``. Effects can also be hosted by the minion itself, start nested
+status effects or location effects, and alter summon lifetime through authored
+status-group duration modifiers. The rules come from the active static
+database; examples include the R225 dwarf turret and Zahir whirlwind auras.
 
-``set_blackdwarf2026_dwarf`` ("Lightning Power") is built from status effects
-whose ``AuraTargets`` is ``Minion``.  Such an aura is hosted by the player and
-gives its ``AuraEffectId`` children to that player's own minions whose monster
-template is listed in ``AuraEffectAffectedTemplateId`` (an empty list admits
-every minion) and which stand inside ``AuraRadius`` of the owner.  A child
-whose ``EffectHosts`` is ``Causer`` is hosted by the aura's owner instead: it
-is feedback that exists while at least one admitted minion is inside
-(``SetLight2026_dwarf_buff_4_30_despawn_aura_trig_effect`` gates the 30-stack
-rules on a living Tesla Turret).
+Children stay active while their parent aura admits the minion. Natural aura
+expiry lets a child's own duration and Done program finish; early removal
+(unequip, death cleanup, or a replaced aura) runs Stop and cancels pending
+starts. ``ExclusivityType:Deny`` prevents a running child from being restarted.
+Despawn, delayed starts, location strikes, and runtime-updated group durations
+follow their authored status-effect programs.
 
-Lifecycle rules, all read from the authored rows:
-
-* A child is *held* while its aura admits the minion.  When the aura ends on
-  its own (or the minion leaves it) a child with its own
-  ``StatusEffectDuration`` runs that duration out and then completes
-  (``DoneModifiers``); a child without one ends at once (``StopModifiers``).
-  ``SetLight2026_dwarf_buff_4_20_aura_effect`` (no duration, 8 s aura) is the
-  tooltip's "Attack Speed is increased by 60% for 8 seconds";
-  ``skill_turret*_minion_despawn_effect`` (0.5 s, ``Done: Despawn``) is how a
-  turret ends half a second after its despawn aura.
-* An aura that disappears before its own end (unequip, death cleanup, a
-  replaced instance without successor) stops every child it held: their Stop
-  programs run and their pending delayed starts are dropped.
-* ``ExclusivityType:Deny`` children are never restarted while running
-  (``SetLight2026_dwarf_turret_aura_3_*_trig``: one 8 s overheat timer per
-  turret however often the permanent aura is re-evaluated).
-* ``ActorStatusEffect:addAE,<x>,...,ON:Immediate`` in a hosted effect's
-  ``StartModifiers`` starts ``<x>`` on the same minion, ``DE`` seconds later
-  when authored (``SetLight2026_*turret_overheat``, ``DE:8.0``).  A delayed
-  start authored exactly at its parent's end still fires: only an early Stop
-  cancels it.  When ``<x>`` is an aura (``SetLight2026_tesla2026_explo_add_dmg
-  _aura``: ``AuraTargets:Allies`` limited to ``minion_teslaturret``) its
-  children go to the owner's admitted minions around the host.
-* ``ActorStatusEffect:addLE,<aura>,...,$N:<ActorVariable>`` places a location
-  effect at the host after ``DE``.  ``$N`` names the *host's* actor variable
-  (``tesla2026_explo_dmg``: initial -20, ``-2.5`` per
-  ``SetLight2026_tesla2026_explo_add_dmg_count`` stack, limits -200..0).  The
-  location's receivers carry ``CurrHealthPointsDmg`` in Stop/Done only, so the
-  strike lands once, on the enemies inside when the location ends.
-* ``Despawn`` in a Done/Stop program unregisters the minion.
-* ``StatusEffectGroupDuration:<x>,relative|absolute,<group>,RunTimeUpdate`` on
-  the owner scales a minion's lifetime-defining effects (``TurretDespawn``
-  location aura, ``TurretVisual`` summon visualizer) and re-evaluates running
-  minions whenever the bonus changes
-  (``SetLight2026_dwarf_turretstime_double``: "All turrets' duration is
-  doubled").
-
-Everything here runs under ``LocalCombatState.lock``.  Publication, session
-timers and owner feedback belong to ``services.minion_auras``.
+Everything here runs under ``LocalCombatState.lock``. Publication, session
+timers, and owner feedback belong to ``services.minion_auras``.
 """
 
 from __future__ import annotations
@@ -88,7 +51,6 @@ MAXIMUM_PROGRAM_DEPTH = 8
 # The Ember Knight heat aura is already modelled by
 # ``LocalCombatState._apply_summon_causer_effects`` (its child only acts on
 # ``ON:maxstacksizeheat``).  Leave it to that implementation.
-LEGACY_MINION_AURAS = frozenset({"mercenary_ember_knight_heatmax_aura"})
 IMMEDIATE_TRIGGERS = frozenset({"", "immediate", "immediatemanaged"})
 HOSTED_AURA_TARGETS = frozenset({"minion", "allies"})
 
@@ -129,7 +91,6 @@ class MinionEffectProgram:
     starts: tuple
     locations: tuple[LocationStart, ...]
     variables: tuple[tuple[str, float, str], ...]
-    end_widths: tuple[tuple[float, str, tuple[str, ...]], ...]
     group_durations: tuple[tuple[str, float, str, bool], ...]
     stop_despawn: bool
     done_despawn: bool
@@ -412,7 +373,7 @@ def _minion_program(path, _modified, _size, resource_id):
     ).fetchone()
     if row is None:
         return None
-    starts, locations, variables, widths, groups = [], [], [], [], []
+    starts, locations, variables, groups = [], [], [], []
     for item in parse_modifier_program(row[1]):
         arguments = item.arguments
         if item.kind == "actorstatuseffect" and len(arguments) >= 2:
@@ -435,12 +396,6 @@ def _minion_program(path, _modified, _size, resource_id):
             except ValueError:
                 continue
             variables.append((_clean(arguments[2]).casefold(), amount, arguments[1].casefold()))
-        elif item.kind == "skillendwidth" and len(arguments) >= 3:
-            try:
-                amount = float(_clean(arguments[0]))
-            except ValueError:
-                continue
-            widths.append((amount, arguments[1].casefold(), tuple(arguments[2:])))
         elif item.kind == "statuseffectgroupduration" and len(arguments) >= 3:
             try:
                 amount = float(_clean(arguments[0]))
@@ -457,7 +412,6 @@ def _minion_program(path, _modified, _size, resource_id):
         starts=tuple(starts),
         locations=tuple(locations),
         variables=tuple(variables),
-        end_widths=tuple(widths),
         group_durations=tuple(groups),
         stop_despawn=_has_despawn(row[2]),
         done_despawn=_has_despawn(row[3]),
@@ -536,13 +490,7 @@ def _skill_variable_parameters(path, _modified, _size, skill_resource_id):
 
 
 def owner_actor_variable(combat, sources, name: str) -> float:
-    """The owner's ActorVariable from its set modifiers and status programs.
-
-    ``set_blackdwarf2026_*`` tier 2 authors ``ActorVariable:-0.02,absolute,
-    charge_resis2026``; ``debuff_cc_charge_resis2026,...,$0:charge_resis2026``
-    then carries ``Resistance:-0.02,relative,Lightning`` per Electrified stack
-    ("Each stack of Electrified reduces enemy Lightning resistance by 2%").
-    """
+    """Resolve an authored actor variable from the owner's live modifiers."""
 
     path = combat.encounter.static_database_path
     key = str(name).casefold()
@@ -578,16 +526,7 @@ def owner_actor_variable(combat, sources, name: str) -> float:
 
 
 def minion_geometry_overrides(combat, geometry, sources, owner_sources=()):
-    """Apply hosted geometry kinds the shared resolver does not know.
-
-    ``SkillEndWidth`` (``SetLight2026_machinegunturret_overheat``: +5 on the
-    2.25 m strip, "Attack area becomes a cone") widens the stationary strip's
-    far end that ``_stationary_directional_targets`` already honours.
-
-    A victim effect whose authored parameter names an ActorVariable
-    (``$0:charge_resis2026``) takes the owner's live value rather than the
-    template's initial value the static parser stored.
-    """
+    """Resolve owner actor-variable parameters on a summon skill's effects."""
 
     if not sources:
         return geometry
@@ -608,31 +547,11 @@ def minion_geometry_overrides(combat, geometry, sources, owner_sources=()):
                 effect = replace(effect, values=tuple(values))
             resolved.append(effect)
         geometry = replace(geometry, victim_status_effects=tuple(resolved))
-    end_width = float(geometry.end_width)
-    changed = False
-    for source in sources:
-        program = load_minion_program_by_id(path, int(source.effect_id))
-        if program is None or not program.end_widths:
-            continue
-        stack = min(program.max_stack_size, max(1, int(getattr(source, "field_18", 0)) + 1))
-        for amount, operation, scopes in program.end_widths:
-            if not combat._skill_scope_matches(geometry, scopes):
-                continue
-            end_width = combat._apply_numeric_modifier(end_width, amount, operation, stack)
-            changed = True
-    if not changed:
-        return geometry
-    return replace(geometry, end_width=max(0.0, end_width))
+    return geometry
 
 
 def minion_penetrating_targets(combat, summon, direction, geometry, target_actor_ids):
-    """Extra actors a straight bullet with ``impact_count > 1`` passes through.
-
-    ``SetLight2026_combatturret_overheat`` adds ``BulletImpactCount:2`` to the
-    Combat Turret's one-impact bullet ("Attacks penetrate through 3
-    enemies").  The bullet keeps its aimed line to its authored range
-    (``Velocity`` x ``LifeTime``); actors are struck in travel order.
-    """
+    """Extra actors an authored piercing summon projectile passes through."""
 
     count = int(getattr(geometry, "impact_count", 1))
     if count <= 1 or not target_actor_ids:
@@ -1019,8 +938,7 @@ class _OwnerPass:
         previous = state.owner_auras.get(self.owner, {})
         self.current = {
             aura.key: aura for aura in self.auras
-            if aura.definition.resource_id not in LEGACY_MINION_AURAS
-            and (aura.expires_at is None or aura.expires_at > self.now)
+            if aura.expires_at is None or aura.expires_at > self.now
         }
         # key -> (ended on its own, when it ended).  A child left behind by a
         # natural end lingers from that instant, even when the pass that
@@ -1381,7 +1299,6 @@ class _OwnerPass:
 
 
 __all__ = [
-    "LEGACY_MINION_AURAS",
     "MinionAuraDefinition",
     "MinionAuraState",
     "MinionAuraUpdate",

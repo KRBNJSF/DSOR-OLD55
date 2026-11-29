@@ -1,25 +1,13 @@
-"""Resolve network command ids against whichever client build is being served.
+"""Resolve network command IDs for the release225_13 client only.
 
-Command IDs can change between client builds. The server defaults to the
-release225_13 table. The R261 tables remain available for other
-clients through ``DSO_COMMAND_IDS``.
-Protocol modules declare IDs by class name rather than by number::
-
-    SWITCH_MAP_COMMAND = command_id("Commands::SwitchMapCommand", 0x70)
-
-The literal stays as the dro_client64-patch5 value and as the fallback.
-By default the server resolves against ``docs/command_ids_rel225_13.json``.
-``DSO_COMMAND_IDS`` selects a table dumped from another client -- see
-``dump_command_ids.py`` for x64 and ``dump_command_ids_x86.py`` for x86 -- and
-``DSO_COMMAND_IDS=builtin`` keeps the patch5 literals.
-
-Resolution happens once at import, so this costs nothing per packet.
+The server is pinned to the recovered R225 command table. Supporting another
+client build here would allow incompatible command layouts to reach protocol
+code that is implemented for release225_13.
 """
 
 from __future__ import annotations
 
 import json
-import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,83 +19,37 @@ __all__ = [
     "UNAVAILABLE_COMMAND_ID",
 ]
 
-ENVIRONMENT_VARIABLE = "DSO_COMMAND_IDS"
 DEFAULT_TABLE = (
     Path(__file__).resolve().parents[1] / "docs" / "command_ids_rel225_13.json"
 )
-BUILTIN_VALUES = frozenset({"builtin", "patch5", "none"})
 
-# Stands in for a command the selected build does not define. Keeping the
-# current-client number instead is actively dangerous: of the seven classes the
-# legacy client has no string for, three of their current ids belong to real
-# legacy commands, so id 308 would arrive as SendQuickbarsCommand rather than
-# UpgradeStickerbookItemCommand. The client would accept it and read a payload
-# that means something else entirely. An id no build registers is rejected
-# outright, which turns a silent wire-level corruption into the same visible
-# "could not create command" the client already logs.
+# A command not registered by R225 must never inherit a later build's ID. Three
+# later-only command IDs overlap real R225 commands, so forwarding them would
+# decode an unrelated payload instead of failing cleanly.
 UNAVAILABLE_COMMAND_ID = 0xFFFF
 
 _unresolved: dict[str, int] = {}
 
 
-def active_table_path() -> Path | None:
-    """The command-id table in use, or None when built-in values apply."""
+def active_table_path() -> Path:
+    """Return the sole supported command table, release225_13."""
 
-    configured = (os.getenv(ENVIRONMENT_VARIABLE) or "").strip()
-    if not configured:
-        return DEFAULT_TABLE if DEFAULT_TABLE.is_file() else None
-    if configured.casefold() in BUILTIN_VALUES:
-        return None
-    return Path(configured)
+    return DEFAULT_TABLE
 
 
-@lru_cache(maxsize=4)
-def _table(path: str) -> dict[str, int]:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+@lru_cache(maxsize=1)
+def _table() -> dict[str, int]:
+    raw = json.loads(DEFAULT_TABLE.read_text(encoding="utf-8"))
     table = {}
     for name, info in raw.items():
-        # Accept both the dumper's {"id": n, ...} records and a plain name -> id
-        # mapping, so a hand-written table is usable too.
         value = info["id"] if isinstance(info, dict) else info
         table[str(name)] = int(value)
     return table
 
 
-def command_id(class_name: str, default: int) -> int:
-    """The id this build uses for ``class_name``.
-
-    ``default`` is the current client's id and is returned unchanged when no
-    table is selected, so the current server keeps every number it had.
-
-    When a table *is* selected and does not name the class, the result is
-    :data:`UNAVAILABLE_COMMAND_ID` rather than ``default`` -- see the note there
-    for why carrying the current id over is unsafe. The class is recorded in
-    :func:`unresolved` so startup can name it.
-    """
-
-    path = active_table_path()
-    if path is None:
-        return default
-    table = _table(str(path))
-    resolved = table.get(class_name)
-    if resolved is None:
-        # Builds disagree about whether a class carries its namespace: the
-        # current client registers Commands::TransactionCommand while the legacy
-        # one registers a bare TransactionCommand. Matching the short name
-        # second keeps that from reading as a missing command.
-        resolved = _by_short_name(str(path)).get(class_name.split("::")[-1])
-    if resolved is None:
-        _unresolved[class_name] = default
-        return UNAVAILABLE_COMMAND_ID
-    return resolved
-
-
-@lru_cache(maxsize=4)
-def _by_short_name(path: str) -> dict[str, int]:
-    """Namespace-stripped lookup, skipping names that become ambiguous."""
-
+def _by_short_name() -> dict[str, int]:
     collected: dict[str, list[int]] = {}
-    for name, value in _table(path).items():
+    for name, value in _table().items():
         collected.setdefault(name.split("::")[-1], []).append(value)
     return {
         short: values[0]
@@ -116,39 +58,40 @@ def _by_short_name(path: str) -> dict[str, int]:
     }
 
 
-@lru_cache(maxsize=4)
-def _names_by_id(path: str) -> dict[int, tuple[str, ...]]:
+@lru_cache(maxsize=1)
+def _names_by_id() -> dict[int, tuple[str, ...]]:
     names: dict[int, list[str]] = {}
-    for name, value in _table(path).items():
+    for name, value in _table().items():
         names.setdefault(value, []).append(name)
     return {value: tuple(sorted(items)) for value, items in names.items()}
 
 
+def command_id(class_name: str, default: int) -> int:
+    """Return the R225 opcode for ``class_name`` or an unavailable sentinel."""
+
+    table = _table()
+    resolved = table.get(class_name)
+    if resolved is None:
+        resolved = _by_short_name().get(class_name.split("::")[-1])
+    if resolved is None:
+        _unresolved[class_name] = default
+        return UNAVAILABLE_COMMAND_ID
+    return resolved
+
+
 def command_names(value: int) -> tuple[str, ...]:
-    """Return the selected table's registered class names for an opcode.
+    """Return R225 command class names for an opcode, if registered."""
 
-    An unknown ID returns an empty tuple. Multiple names are retained instead
-    of guessing when one client build aliases an opcode.
-    """
-
-    path = active_table_path()
-    if path is None:
-        return ()
-    return _names_by_id(str(path)).get(int(value), ())
+    return _names_by_id().get(int(value), ())
 
 
 def unresolved() -> dict[str, int]:
-    """Classes the selected build does not define, with their current-client id.
-
-    Each is a command this server can no longer send. Worth naming at startup:
-    if one is reachable, the feature behind it needs gating for this build
-    rather than a different number.
-    """
+    """Commands referenced by server code but absent from the R225 table."""
 
     return dict(_unresolved)
 
 
 def is_release225() -> bool:
-    """Whether command resolution uses the recovered release225_13 table."""
-    path = active_table_path()
-    return path is not None and path.name == "command_ids_rel225_13.json"
+    """The server has one supported client profile: release225_13."""
+
+    return True

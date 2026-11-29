@@ -25,8 +25,6 @@ from dso_server.services.pvp_combat import PVPCombatService
 from dso_server.services.matchmaking import MatchmakingService
 from dso_server.services.battleground import BattlegroundService
 from dso_server.services.ranking import RankingService
-from dso_server.services.wanted_thief import WantedThiefService
-from dso_server.services.season_pass import SeasonPassService
 from dso_server.services.daily_challenges import DailyChallengeService
 from dso_server.services.summon_pvp import SummonPVPService
 from dso_server.services.player_combat import PlayerCombatService
@@ -38,8 +36,6 @@ from dso_server.services.consumables import ConsumableService
 from dso_server.services.premium_bags import PremiumBagService
 from dso_server.services.inventory_map import InventoryMapService
 from dso_server.services.inventory_interactions import InventoryInteractionService
-from dso_server.services.food_recycling import FoodRecyclingService
-from dso_server.services.seasonal_activities import SeasonalActivityService
 from dso_server.services.map_transition import MapTransitionService
 from dso_server.services.map_unlocks import MapUnlockService
 from dso_server.services.player_respawn import PlayerRespawnService
@@ -76,8 +72,6 @@ class CharacterServer(
         MatchmakingService,
         BattlegroundService,
         RankingService,
-        WantedThiefService,
-        SeasonPassService,
         DailyChallengeService,
         SummonPVPService,
         PlayerSummonService,
@@ -87,8 +81,6 @@ class CharacterServer(
         PlayerCombatService,
         ConsumableService,
         InventoryInteractionService,
-        FoodRecyclingService,
-        SeasonalActivityService,
         InventoryMapService,
         PremiumBagService,
         MapTransitionService,

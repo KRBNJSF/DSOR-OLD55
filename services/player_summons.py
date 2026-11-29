@@ -248,8 +248,8 @@ class PlayerSummonService:
                 )
         for timer in expiry_timers:
             timer.start()
-        # The owner's Minion auras (Black Dwarf) reach the new construction
-        # and a live turret-duration bonus applies to its lifetime.
+        # Refresh owner-hosted Minion auras and duration bonuses for the new
+        # construction.
         from dso_server.services.minion_auras import request_minion_aura_sync
         request_minion_aura_sync(s)
         CharacterService._start_monster_chase(s)

@@ -20,13 +20,10 @@ Everything here is read from ``static.db4`` and the client UI:
   (speed-driven, partial runs keep their completed maps, finishing dominates).
 * ``_Template_LeaderBoardOverallranking`` gives the ranking points per place
   that the PvE "Overall Rank" board sums across the nine boards.
-* ``_Template_HighScoreRankRewards`` (Fractured Planes group ranking),
-  ``_Template_OverallPVPRankingRewards`` (PvP "Overall Rank") and
+* ``_Template_OverallPVPRankingRewards`` (PvP "Overall Rank") and
   ``_Template_OverallRankingRewards`` (PvE "Overall Rank"; ``BoardType`` 0 is
   the solo table, 1 the group table) are the place-range rewards a season
   settlement grants.
-* ``_Globals.HighScoreRankingEventId`` / ``HighScoreRankAwardEventId`` name
-  the scheduled events that bound a Fractured Planes ranking period.
 """
 
 from __future__ import annotations
@@ -51,10 +48,6 @@ DIFFICULTY_RANGE = range(11)     # Diff0Time .. Diff10Time, enum -1..10.
 # advertise exactly the reward boxes of the tables settled for them.
 PVP_SEASON_EVENT = "pvp_seasons_event"
 PVE_SEASON_EVENT = "pve_season_event"
-DEFAULT_HIGH_SCORE_EVENT = "event_fracturedplanes_rank_start"
-DEFAULT_HIGH_SCORE_AWARD_EVENT = "event_fracturedplanes_rank_reward"
-
-
 def _tokens(value: object, separator: str = ";") -> tuple[str, ...]:
     return tuple(
         token.strip() for token in str(value or "").split(separator)
@@ -89,12 +82,6 @@ class RankReward:
     place_from: int
     place_to: int
     items: tuple[tuple[str, int], ...]
-    # ``_Template_HighScoreRankRewards.IntValue`` (+20 .. -20). The client
-    # does not read it (ClientRankingManager 0x140319818 loads only the
-    # place range and items) and nothing identifies what it adjusts, so the
-    # server parses it but does not apply it.
-    value: int = 0
-
     def covers(self, place: int) -> bool:
         return self.place_from <= int(place) <= self.place_to
 
@@ -168,11 +155,8 @@ class LeaderboardCatalog:
     boss_points: int
     completion_bonus: float
     overall_points: tuple[tuple[int, int, int], ...]
-    high_score_rewards: tuple[RankReward, ...]
     overall_pvp_rewards: tuple[RankReward, ...]
     overall_rewards: Mapping[int, tuple[RankReward, ...]]
-    high_score_event_id: str = DEFAULT_HIGH_SCORE_EVENT
-    high_score_award_event_id: str = DEFAULT_HIGH_SCORE_AWARD_EVENT
 
     def parallel_world(self, board_id: int) -> ParallelWorldBoard | None:
         for board in self.parallel_worlds:
@@ -197,7 +181,7 @@ class LeaderboardCatalog:
         return 0
 
 
-def _rank_rewards(rows, *, value_column: bool = False) -> tuple[RankReward, ...]:
+def _rank_rewards(rows) -> tuple[RankReward, ...]:
     rewards = []
     for row in rows:
         try:
@@ -207,10 +191,7 @@ def _rank_rewards(rows, *, value_column: bool = False) -> tuple[RankReward, ...]
             continue
         if place_from < 1 or place_to < place_from:
             continue
-        rewards.append(RankReward(
-            place_from, place_to, parse_reward_items(row["Items"]),
-            int(row["IntValue"] or 0) if value_column else 0,
-        ))
+        rewards.append(RankReward(place_from, place_to, parse_reward_items(row["Items"])))
     return tuple(sorted(rewards, key=lambda reward: reward.place_from))
 
 
@@ -291,12 +272,6 @@ def _load_catalog(path: str, _mtime: int, _size: int) -> LeaderboardCatalog:
                     "FROM _Template_LeaderBoardOverallranking"
                 )
             ))
-        high_score = ()
-        if _table_exists(database, "_Template_HighScoreRankRewards"):
-            high_score = _rank_rewards(database.execute(
-                "SELECT PlaceFrom, PlaceTo, Items, IntValue "
-                "FROM _Template_HighScoreRankRewards"
-            ), value_column=True)
         pvp = ()
         if _table_exists(database, "_Template_OverallPVPRankingRewards"):
             pvp = _rank_rewards(database.execute(
@@ -317,16 +292,11 @@ def _load_catalog(path: str, _mtime: int, _size: int) -> LeaderboardCatalog:
         boss_points=int(global_value("GauntletBossKillPoints", 0)),
         completion_bonus=float(global_value("GauntletCompletionBonus", 0.0)),
         overall_points=overall_points,
-        high_score_rewards=high_score,
         overall_pvp_rewards=pvp,
         overall_rewards=MappingProxyType({
             board_type: _rank_rewards(rows)
             for board_type, rows in overall.items()
         }),
-        high_score_event_id=str(global_value(
-            "HighScoreRankingEventId", DEFAULT_HIGH_SCORE_EVENT)),
-        high_score_award_event_id=str(global_value(
-            "HighScoreRankAwardEventId", DEFAULT_HIGH_SCORE_AWARD_EVENT)),
     )
 
 
@@ -492,8 +462,8 @@ def period_bound(text: str | None) -> datetime | None:
 
 
 __all__ = [
-    "ALL_TIME_PERIOD", "DEFAULT_HIGH_SCORE_AWARD_EVENT", "DEFAULT_HIGH_SCORE_EVENT",
-    "LeaderboardCatalog", "PARALLEL_WORLD_BOARD_COUNT", "POINTS_PER_PERCENT",
+    "ALL_TIME_PERIOD", "LeaderboardCatalog", "PARALLEL_WORLD_BOARD_COUNT",
+    "POINTS_PER_PERCENT",
     "PVE_BOARD_TYPES", "PVE_SEASON_EVENT", "PVP_SEASON_EVENT",
     "ParallelWorldBoard", "ParallelWorldRunScore", "RankReward", "RankingPeriod",
     "day_period", "event_period", "load_leaderboard_catalog", "parse_reward_items",

@@ -120,8 +120,6 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                          "admin_mystic_cube.js", "admin_bonus_codes.js", "admin_control.js",
                          "admin_starter_grants.js"):
                 assets["/" + name] = (name, "text/javascript")
-            if self.service.client_features().get("season_pass"):
-                assets["/admin_season_pass.js"] = ("admin_season_pass.js", "text/javascript")
             assets["/admin_legacy.css"] = ("admin_legacy.css", "text/css")
             if not write and path in assets:
                 name, kind = assets[path]

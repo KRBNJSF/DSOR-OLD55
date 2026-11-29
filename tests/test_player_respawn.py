@@ -13,10 +13,20 @@ from dso_server.paths import (
     DEFAULT_STATIC_DB_PATH,
 )
 from dso_server.persistence.static_game_database import StaticGameDatabase
-from dso_server.protocol.gameplay_protocol import Move, decode_force_transform_batch
-from dso_server.protocol.respawn_protocol import RespawnRequest
-from dso_server.protocol.player_init_protocol import decode_server_command_batch
-from dso_server.protocol.combat_protocol import decode_combat_batch, KillServerCommand
+from dso_server.protocol.gameplay_protocol import (
+    ACTOR_STATS_UPDATE_COMMAND, FORCE_TRANSFORM_COMMAND, Move,
+    decode_actor_stats_update_batch, decode_force_transform_batch,
+)
+from dso_server.protocol.respawn_protocol import (
+    RESPAWN_COMMAND, REVIVE_COMMAND, SHOW_DEATH_DIALOG_COMMAND, RespawnRequest,
+)
+from dso_server.protocol.player_init_protocol import (
+    CURRENCY_CHANGED_COMMAND, UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
+    decode_server_command_batch,
+)
+from dso_server.protocol.combat_protocol import (
+    HIT_COMMAND, decode_combat_batch, KillServerCommand,
+)
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.gameplay.local_monster_state import load_local_monster_encounter
 from dso_server.gameplay.local_map_state import load_map_coordinate_frame, load_local_map_exits
@@ -47,49 +57,6 @@ class RespawnProtocolTests(unittest.TestCase):
                               ("8b620080", 26), ("8b610080", 25)]:
             with self.subTest(payload=payload, bits=bits), self.assertRaises(ValueError):
                 decode_respawn(bytes.fromhex(payload), bits)
-
-    def test_retail_death_and_paid_revival_batches(self):
-        from dso_server.protocol import player_init_protocol as init
-        from dso_server.protocol import gameplay_protocol as gameplay
-        from dso_server.protocol.character_selection import BitReader
-        capture = json.loads((Path(__file__).parent / "fixtures/player_respawn_retail.json").read_text(encoding="utf-8"))
-        incoming = [m for m in capture["messages"] if m["direction"] == "IN"]
-        death = decode_combat_batch(
-            bytes.fromhex(incoming[0]["payload"]), incoming[0]["bits"],
-            legacy_hit_tag_boundary_bit=True,
-        )
-        kill = next(c for c in death.commands if isinstance(c, KillServerCommand))
-        self.assertEqual(kill.value.animation_time, 2160000)
-        self.assertEqual(death.commands[0].value.current_health, 0)
-        for message, cost, animation_ticks, protection_ticks in zip(
-            incoming[1:], (120, 40), (107, 50), (250, 375)
-        ):
-            reader = BitReader(bytes.fromhex(message["payload"]), message["bits"])
-            self.assertEqual(reader.read_uint8(), 0x85)
-            commands = []
-            while reader.remaining:
-                command = int.from_bytes(reader.read_bytes(2), "little")
-                if command == 0x71:
-                    value = gameplay.ForceTransform(
-                        tuple(reader.read_float() for _ in range(3)), reader.read_float()
-                    )
-                elif command == 0x7B:
-                    value = gameplay._read_actor_stats_body(reader)
-                elif command == 0x6D:
-                    value = reader.read_uint32_le()
-                else:
-                    value = init._BODY_READERS[command](reader)
-                actor = reader.read_uint32_le()
-                commands.append((command, value, actor))
-                self.assertEqual(reader.read_uint8(), 0xFF)
-            self.assertEqual([c[0] for c in commands],
-                             [0x13A, 0x80, 0x71, 0x4F, 0x4F, 0x7B, 0x6D, 0x4F, 0x4F, 0x7B])
-            self.assertEqual(commands[0][1].amount, cost)
-            self.assertEqual(commands[6][1], 0)
-            self.assertEqual(commands[7][1].entries[0].field_10, animation_ticks)
-            self.assertEqual(commands[8][1].entries[0].field_10, protection_ticks)
-            self.assertEqual(commands[5][1].health_points, 113663)
-            self.assertEqual(commands[5][1].resource_points, 100)
 
     def test_captured_revive_and_dialog_bytes(self):
         self.assertEqual(encode_revive(actor_id=65930),
@@ -145,7 +112,8 @@ class RespawnServiceTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def request(self, flag=0x80):
-        self.server._on_char_op(self.session, b"\x8b\x62\x00" + bytes((flag,)))
+        header = b"\x8b" + int(RESPAWN_COMMAND).to_bytes(2, "little")
+        self.server._on_char_op(self.session, header + bytes((flag,)))
 
     def test_nearest_exit_charges_once_restores_health_and_moves_authority(self):
         s = self.session
@@ -156,17 +124,28 @@ class RespawnServiceTests(unittest.TestCase):
         self.assertEqual(s.gameplay_inventory.health_points, 4200)
         self.assertFalse(s.gameplay_death_pending)
         self.assertNotEqual(s.gameplay_last_move.relative_position, old_position)
-        self.assertEqual(s.recorder.ids(), [0x13A, 0x71, 0x7B, 0x6D])
-        payment = decode_server_command_batch(*s.recorder.find(0x13A))
-        self.assertEqual([c.command_id for c in payment], [0x13A, 0x80])
+        self.assertEqual(s.recorder.ids(), [
+            UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
+            FORCE_TRANSFORM_COMMAND, ACTOR_STATS_UPDATE_COMMAND, REVIVE_COMMAND,
+        ])
+        payment = decode_server_command_batch(*s.recorder.find(
+            UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND
+        ))
+        self.assertEqual(
+            [c.command_id for c in payment],
+            [UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
+             CURRENCY_CHANGED_COMMAND],
+        )
         self.assertEqual(payment[0].value.amount, 40)
         self.assertEqual(payment[1].value.currency_type, 960)
-        transform, actor = decode_force_transform_batch(*s.recorder.find(0x71))
+        transform, actor = decode_force_transform_batch(
+            *s.recorder.find(FORCE_TRANSFORM_COMMAND)
+        )
         self.assertEqual(actor, 1)
         self.assertEqual(transform.position, s.gameplay_spawn_position)
         self.request()
         self.assertEqual(s.gameplay_currency_state.currency_type, 960)
-        self.assertEqual(s.recorder.ids().count(0x6D), 1)
+        self.assertEqual(s.recorder.ids().count(REVIVE_COMMAND), 1)
         self.mocks["_persist_gameplay_session"].assert_called_once()
 
     def test_same_spot_costs_120_and_keeps_position(self):
@@ -273,21 +252,21 @@ class RespawnServiceTests(unittest.TestCase):
             self.server._send_monster_activity_to(s, combat, (), (), (), results)
             self.assertTrue(s.gameplay_death_pending)
             self.assertEqual(s.gameplay_inventory.health_points, 0)
-            self.assertNotIn(0x81, s.recorder.ids())
+            self.assertNotIn(SHOW_DEATH_DIALOG_COMMAND, s.recorder.ids())
             self.timers[-1].fire()
-            self.assertEqual(s.recorder.ids()[-1], 0x81)
-            batch = decode_combat_batch(*s.recorder.find(0x6B))
+            self.assertEqual(s.recorder.ids()[-1], SHOW_DEATH_DIALOG_COMMAND)
+            batch = decode_combat_batch(*s.recorder.messages[0][:2])
             kill = next(c for c in batch.commands if isinstance(c, KillServerCommand))
-            self.assertEqual(kill.actor_id, 1)
+            self.assertEqual(kill.actor_id, actor)
             self.assertEqual(kill.value.animation_time, 2160000)
             peer = _session(50002, 2, "Observer")
             peer.gameplay_combat_state = combat
             self.server._send_monster_activity_to(peer, combat, (), (), (), results)
-            remote_batch = decode_combat_batch(*peer.recorder.find(0x6B))
+            remote_batch = decode_combat_batch(*peer.recorder.messages[0][:2])
             remote_kill = next(c for c in remote_batch.commands if isinstance(c, KillServerCommand))
             self.assertEqual(remote_kill.actor_id, actor)
             self.assertEqual(remote_kill.value.animation_time, 2160000)
-            self.assertNotIn(0x81, peer.recorder.ids())
+            self.assertNotIn(SHOW_DEATH_DIALOG_COMMAND, peer.recorder.ids())
             self.assertTrue(self.server._player_victim_feature_locked(s, "movement", "skills"))
             # Actual users wait on the death screen. Regeneration used to
             # heal the corpse here, silently rejecting every subsequent choice.
@@ -295,13 +274,18 @@ class RespawnServiceTests(unittest.TestCase):
             self.assertEqual(combat.regenerate_players(now=now), ())
             self.assertEqual(combat.player_health[actor][0], 0)
             before = s.gameplay_last_move.relative_position
+            request_payload = bytes.fromhex(request["payload"])
+            request_payload = (
+                b"\x8b" + int(RESPAWN_COMMAND).to_bytes(2, "little")
+                + request_payload[3:]
+            )
             s.current_message_bit_length = request["bits"]
-            self.server._on_char_op(s, bytes.fromhex(request["payload"]))
+            self.server._on_char_op(s, request_payload)
             self.assertEqual(s.gameplay_currency_state.currency_type, (880, 840, 840)[index])
             if index < 2:
                 self.assertEqual(combat.player_health[actor][0], 4200)
                 self.assertFalse(s.gameplay_death_pending)
-                self.assertEqual(s.recorder.ids().count(0x6D), 1)
+                self.assertEqual(s.recorder.ids().count(REVIVE_COMMAND), 1)
                 if index == 0:
                     self.assertEqual(s.gameplay_last_move.relative_position, before)
                 else:
@@ -325,7 +309,7 @@ class RespawnServiceTests(unittest.TestCase):
         self.assertEqual(s.gameplay_combat_state.player_health[1][0], 0)
         self.assertTrue(s.gameplay_death_pending)
         self.assertEqual(s.gameplay_currency_state.currency_type, 39)
-        self.assertEqual(s.recorder.ids(), [0x81])
+        self.assertEqual(s.recorder.ids(), [SHOW_DEATH_DIALOG_COMMAND])
         self.mocks["_persist_gameplay_session"].assert_not_called()
 
     def test_town_uses_last_visited_hub_and_is_free(self):
@@ -467,8 +451,12 @@ class RespawnServiceTests(unittest.TestCase):
             self.server._handle_presence_event(
                 self.session, ("player_revived", (1.0, 2.0, 3.0), 0.0, 4200, 17.0)
             )
-        self.assertEqual(peer.recorder.ids(), [0x71, 0x7B, 0x6D])
-        transform, actor = decode_force_transform_batch(*peer.recorder.find(0x71))
+        self.assertEqual(peer.recorder.ids(), [
+            FORCE_TRANSFORM_COMMAND, ACTOR_STATS_UPDATE_COMMAND, REVIVE_COMMAND,
+        ])
+        transform, actor = decode_force_transform_batch(
+            *peer.recorder.find(FORCE_TRANSFORM_COMMAND)
+        )
         self.assertEqual(actor, self.session.gameplay_remote_actor_id)
         self.assertEqual(transform.position, (1.0, 2.0, 3.0))
 
@@ -486,6 +474,7 @@ class RespawnServiceTests(unittest.TestCase):
         target = self.session
         combat = target.gameplay_combat_state
         combat.note_player_attacked = Mock()
+        combat.status_event_location_effects = Mock(return_value=())
         source.gameplay_combat_state = combat
         source.gameplay_pvp_enabled = target.gameplay_pvp_enabled = True
         observed = []
@@ -512,9 +501,11 @@ class RespawnServiceTests(unittest.TestCase):
                               if event[0] == "pvp_combat_resolution")
             self.assertEqual(resolution.killed, allowed)
         self.server._send_combat_resolution(target, resolution, label="test-player-death")
-        self.assertEqual(target.recorder.ids(), [0x6B])
+        self.assertEqual(target.recorder.ids(), [HIT_COMMAND])
         self.timers[-1].fire()
-        self.assertEqual(target.recorder.ids(), [0x6B, 0x81])
+        self.assertEqual(
+            target.recorder.ids(), [HIT_COMMAND, SHOW_DEATH_DIALOG_COMMAND]
+        )
         self.assertTrue(target.gameplay_death_pending)
 
     def test_death_dialog_waits_for_animation_and_locks_player_immediately(self):
@@ -529,7 +520,7 @@ class RespawnServiceTests(unittest.TestCase):
         self.assertTrue(self.server._player_victim_feature_locked(s, "movement", "skills"))
         self.timers[0].fire()
         self.timers[0].fire()
-        self.assertEqual(s.recorder.ids(), [0x81])
+        self.assertEqual(s.recorder.ids(), [SHOW_DEATH_DIALOG_COMMAND])
         self.assertTrue(self.server._player_victim_feature_locked(s, "movement", "skills"))
 
     def test_death_dialog_deadline_reaches_real_transport_without_state_lock(self):
@@ -591,15 +582,16 @@ class RespawnServiceTests(unittest.TestCase):
         old.fire()
         self.assertEqual(s.recorder.ids(), [])
         current.fire()
-        self.assertEqual(s.recorder.ids(), [0x81])
+        self.assertEqual(s.recorder.ids(), [SHOW_DEATH_DIALOG_COMMAND])
 
     def test_dead_resource_regeneration_preserves_zero_health_on_wire(self):
-        from dso_server.protocol.gameplay_protocol import decode_actor_stats_update_batch
         s = self.session
         # Inventory may still hold the pre-hit snapshot when Kill arrives.
         s.gameplay_inventory.health_points = 4200
         self.server._apply_base_resource_regeneration({1: s}, ((1, 25, 100, 8),))
-        update, actor = decode_actor_stats_update_batch(*s.recorder.find(0x7B))
+        update, actor = decode_actor_stats_update_batch(
+            *s.recorder.find(ACTOR_STATS_UPDATE_COMMAND)
+        )
         self.assertEqual(actor, 1)
         self.assertEqual(update.health_points, 0)
         self.assertEqual(update.resource_points, 25)

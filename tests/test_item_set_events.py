@@ -69,7 +69,6 @@ def wearer():
     ("set_warrior_dragan_01_T3", "hitblocked", "item_e_dragan_block_proc", 125),
     ("set_warrior_ingredient_cave", "pickupingredientitem", "itemset_ingredient_cave_buff", 3000),
     ("set_ce_2025_warrior", "costskillresource", "ce2025_instinct_awakening", 125),
-    ("set_cny2026_warrior", "maxstacksizeearthquake", "set_cny2026_warrior_earthquake_rp", 0),
 ])
 def test_current_authored_event_rules_preserve_duration_and_program_marker(
         sets, set_id, event, effect, duration):
@@ -94,7 +93,7 @@ def test_location_globe_proc_has_actual_receiver_damage_and_is_not_a_wearer_effe
     wearer.gameplay_item_set_evaluation = evaluate(sets, "set_warrior_alliance_set")
     with patch.object(CharacterService, "_send_player_skill_status_effects") as users, \
          patch.object(CharacterService, "_schedule_player_location_visuals") as locations, \
-         patch("dso_server.services.endless_tower_buffs.tower_damage_range", return_value=(100, 120)):
+         patch("dso_server.services.player_damage.player_damage_range", return_value=(100, 120)):
         item_set_events.dispatch_item_set_event(wearer, "pickuphealthglobe", server_tick=200)
     assert len(users.call_args.args[1]) == 2
     assert all(x.item_set_target == "user" for x in users.call_args.args[1])
@@ -105,17 +104,6 @@ def test_location_globe_proc_has_actual_receiver_damage_and_is_not_a_wearer_effe
     assert locations.call_args.kwargs["player_damage_range"] == (100, 120)
 
 
-def test_live_status_modifiers_enable_authored_zero_chance_rules(sets, wearer):
-    evaluation = evaluate(sets, "set_blackdwarf2026_dwarf")
-    off = resolved(evaluation, "maxstacksizesimpleshot30")
-    assert [x.resource_id for x in off] == ["SetLight2026_dwarf_buff_4_clean"]
-    enabling = load_effect("SetLight2026_dwarf_buff_4_30_despawn_aura_trig_effect")
-    with patch.object(CharacterService, "_active_skill_modifier_sources", return_value=(enabling,)):
-        active = item_set_events.active_item_set_evaluation(wearer, evaluation, DEFAULT_STATIC_DB_PATH)
-    on = resolved(active, "maxstacksizesimpleshot30")
-    assert len(on) == 3
-    assert next(x for x in on if x.resource_id.endswith("explo_aura")).delay_ticks == 12
-    assert len(resolved(evaluation, "maxstacksizesimpleshot30")) == 1
 
 
 def test_block_bridge_works_without_any_socket_rules_and_does_not_duplicate_hit(sets, wearer):
@@ -269,41 +257,6 @@ def test_low_health_parent_enables_only_the_equipped_temple_torso_guardian(sets,
     assert resolved(inactive, "hit") == ()
 
 
-def test_real_twentieth_cny_stack_starts_hidden_skill_effect_once(sets, wearer):
-    wearer.gameplay_item_set_evaluation = evaluate(sets, "set_cny2026_warrior")
-    skill_index = readonly_db.connect(DEFAULT_STATIC_DB_PATH).execute(
-        "SELECT rowid-1 FROM _Template_Skill WHERE Id='warrior_angrystrike_default'",
-    ).fetchone()[0]
-    # The set's modUE enables angrystrike's own ``ON:Hit`` entry; the skill
-    # column is its single delivery and delivery runs it as a set program.
-    stack = next(x for x in wearer.gameplay_combat_state.player_skill_user_effects(
-        skill_index, cast_id=1, trigger="hit",
-        modifier_effect_ids=tuple(CharacterService._active_skill_modifier_sources(wearer)),
-    ) if x.resource_id == "set_cny2026_warrior_earthquake_dmg")
-    assert not CharacterService._item_set_procs_for_skill(wearer, skill_index).get("user")
-    followup = load_effect("set_cny2026_warrior_earthquake_rp")
-    for index in range(21):
-        CharacterService._send_player_skill_status_effects(
-            wearer, (stack,), server_tick=200 + index, label="test-cny-stack",
-        )
-        matches = [entry for entry, _ in wearer.gameplay_runtime_status_effects.values()
-                   if entry.effect_id == followup.effect_id]
-        assert len(matches) == (1 if index >= 19 else 0)
-        if index == 19:
-            occurrence = matches[0].field_04
-        if index == 20:
-            assert matches[0].field_04 == occurrence
-    assert any(definition.resource_id == stack.resource_id
-               for definition in wearer.gameplay_item_set_programs.values())
-    # An unrelated equipment refresh must preserve still-equipped skill procs.
-    from dso_server.services.item_set_programs import reconcile_item_set_programs
-    before = dict(wearer.gameplay_runtime_status_effects)
-    reconcile_item_set_programs(wearer)
-    assert wearer.gameplay_runtime_status_effects == before
-    from dso_server.services.item_set_programs import stop_item_set_effects
-    stop_item_set_effects(wearer, (stack.effect_id,), server_tick=230, reason="done")
-    assert not any(entry.effect_id in {stack.effect_id, followup.effect_id}
-                   for entry, _ in wearer.gameplay_runtime_status_effects.values())
 
 
 def test_temple_alternative_torsos_count_as_one_part(sets):
@@ -321,43 +274,8 @@ def test_temple_alternative_torsos_count_as_one_part(sets):
                if x.set_id == definition.set_id) == 5
 
 
-@pytest.mark.parametrize("change", ["none", "unequip", "transfer"])
-def test_delayed_max_stack_event_obeys_authored_delay_and_session_lifetime(sets, wearer, change):
-    wearer.gameplay_item_set_evaluation = evaluate(sets, "set_blackdwarf2026_dwarf")
-    with patch.object(CharacterService, "_send_player_skill_status_effects") as apply:
-        item_set_events.dispatch_item_set_event(wearer, "maxstacksizesimpleshot30", server_tick=200)
-        apply.assert_not_called()
-        timers = list(wearer.gameplay_projectile_timers.values())
-        assert len(timers) == 1
-        timer = timers[0]
-        assert timer.delay == 12 / 25
-        if change == "unequip":
-            wearer.gameplay_item_set_evaluation = sets.evaluate(())
-        elif change == "transfer":
-            wearer.gameplay_chase_generation += 1
-        timer.callback(*timer.args, **timer.kwargs)
-        timer.callback(*timer.args, **timer.kwargs)
-    assert apply.call_count == (1 if change == "none" else 0)
-    if change == "none":
-        assert apply.call_args.kwargs["server_tick"] == 212
 
 
-@pytest.mark.parametrize("resource,event,cap", [
-    ("set_cny2026_warrior_earthquake_dmg", "maxstacksizeearthquake", 20),
-    ("SetLight2026_dwarf_SimpleShot_10", "maxstacksizesimpleshot10", 10),
-    ("SetLight2026_dwarf_SimpleShot_20", "maxstacksizesimpleshot20", 20),
-    ("SetLight2026_dwarf_SimpleShot_30", "maxstacksizesimpleshot30", 30),
-])
-def test_authored_stack_alias_fires_once_at_crossing(wearer, resource, event, cap):
-    definition = load_effect(resource)
-    assert definition.max_stack_size == cap
-    with patch.object(item_set_events, "dispatch_item_set_event") as dispatch:
-        for previous, current in ((0, 1), (cap - 2, cap - 1), (cap - 1, cap), (cap, cap)):
-            item_set_events.dispatch_item_set_max_stack(
-                wearer, definition, previous, current, server_tick=200,
-            )
-    assert dispatch.call_count == 1
-    assert dispatch.call_args.args[1] == event
 
 
 @pytest.mark.parametrize("resource,available,expected", [

@@ -31,7 +31,6 @@ from dso_server.protocol.gameplay_protocol import (
     SEND_QUICKBARS_COMMAND,
     decode_send_quickbars,
 )
-from dso_server.protocol.command_ids import is_release225
 
 
 def _transaction_touches_npc_gates(template_ids) -> bool:
@@ -424,9 +423,8 @@ class CommerceService:
         final.changed_item_ids = []
         final.field_158 = {}
         final.field_1e0 = False
-        if is_release225():
-            delta.equipment_slots = {}
-            final.equipment_slots = {}
+        delta.equipment_slots = {}
+        final.equipment_slots = {}
         receipts, next_item_id = build_item_receipts(
             inventory_before,
             inventory,
@@ -1442,13 +1440,8 @@ class CommerceService:
                         next_item_id=next_item_id,
                         item_level=max(1, int(character.level)),
                     )
-                    if is_release225():
-                        # R225: a delta carrying the full equipment map makes
-                        # the client rebuild equipment and skip the newly
-                        # added bag item until the next map sync. Storage-only
-                        # deltas register the purchase immediately.
-                        mutation.delta.equipment_slots = {}
-                        mutation.final.equipment_slots = {}
+                    mutation.delta.equipment_slots = {}
+                    mutation.final.equipment_slots = {}
                     commands = [
                         ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
                         ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
@@ -1475,7 +1468,6 @@ class CommerceService:
                         track=True, label_prefix="direct-lockpick-purchase",
                     )
                     self._credit_tier_spender_progress(s, price.rc)
-                    self._season_pass_feed(s, "SpendRealCurrency", count=price.rc)
                     CharacterService._persist_gameplay_session(
                         self, s, reason="direct lockpick transaction",
                     )
@@ -1522,10 +1514,8 @@ class CommerceService:
                             next_item_id=next_item_id,
                             item_level=max(1, int(character.level)),
                         )
-                        if is_release225():
-                            # Storage-only delta: see the lockpick path.
-                            mutation.delta.equipment_slots = {}
-                            mutation.final.equipment_slots = {}
+                        mutation.delta.equipment_slots = {}
+                        mutation.final.equipment_slots = {}
                         commands = [
                             ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, LOCAL_PLAYER_ACTOR_ID),
                             ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
@@ -1552,7 +1542,6 @@ class CommerceService:
                             track=True, label_prefix="direct-offer-purchase",
                         )
                         self._credit_tier_spender_progress(s, price.rc)
-                        self._season_pass_feed(s, "SpendRealCurrency", count=price.rc)
                         CharacterService._persist_gameplay_session(
                             self, s, reason="direct offer transaction",
                         )
@@ -1802,13 +1791,8 @@ class CommerceService:
             final_inventory.changed_item_ids = []
             final_inventory.field_158 = {}
             final_inventory.field_1e0 = False
-            if is_release225():
-                # Storage-only delta: replaying the equipment map makes the
-                # legacy client rebuild equipment and ignore the new bag items
-                # until the next map sync (pet/etc. appeared only after a map
-                # change).
-                delta_inventory.equipment_slots = {}
-                final_inventory.equipment_slots = {}
+            delta_inventory.equipment_slots = {}
+            final_inventory.equipment_slots = {}
 
             commands = []
             if total_price.rc:
@@ -1864,10 +1848,7 @@ class CommerceService:
                     actor_id,
                 ),
             ))
-            if is_release225() and any(
-                definition.item_category.strip().casefold() == "pet"
-                for _entry, _offer, definition in purchases
-            ):
+            if any((definition.item_category.strip().casefold() == 'pet' for _entry, _offer, definition in purchases)):
                 # Pet offers are persisted correctly by the delta above, but
                 # the live R225 inventory widget can keep the old item list
                 # cached until the next map initialization. Mirror the full
@@ -1905,20 +1886,6 @@ class CommerceService:
         )
         if total_price.rc:
             self._credit_tier_spender_progress(s, total_price.rc)
-            self._season_pass_feed(
-                s, "SpendRealCurrency", count=total_price.rc,
-            )
-        if total_price.ic:
-            if shop_currency_resource == "e_chr_2012_event_currency":
-                self._season_pass_feed(
-                    s, "SpendEventCurrency", count=total_price.ic,
-                )
-            else:
-                self._season_pass_feed(
-                    s, "SpendGameCurrency",
-                    value=str(shop_currency_resource or ""),
-                    count=total_price.ic,
-                )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] handled Transaction for "
             f"{transaction.shop_id!r}: delivered "

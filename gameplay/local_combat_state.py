@@ -84,12 +84,6 @@ from dso_server.gameplay.map_static_collision import (
     StaticLineOfSight,
     load_static_line_of_sight,
 )
-from dso_server.gameplay.fractured_planes_layout import (
-    TOWER_FIRE_BURST_COOLDOWN,
-    TOWER_FIRE_BURST_SHOTS,
-    TOWER_FIRE_ACQUISITION_RANGE,
-    is_tower_mechanism,
-)
 from dso_server.gameplay.map_hazards import (
     fires_fixed_direction, is_map_hazard, spawned_as_hazard,
 )
@@ -1018,9 +1012,8 @@ class MonsterCombatant:
     attack: MonsterAttackDefinition
     attacks: tuple[MonsterAttackDefinition, ...] = ()
     target_radius: float | None = None
-    # Fixed tower hardware (power nodes, trap shooters) is scenery that shoots.
-    # Retail marks it with ``e_mark_no_damage``/invulnerability, so no player
-    # skill, damage-over-time, or summon may take its health down.
+    # Invulnerable scene hazards may shoot while remaining non-combatants.
+    # No player skill, damage-over-time, or summon may reduce their health.
     invulnerable: bool = False
     # NoTurnStaticStrategy statue traps (gameplay/map_hazards.py) shoot along
     # their authored facing whenever a player is near, never at the player.
@@ -1287,16 +1280,6 @@ class PlayerSummonDefinition:
     # RunSpeed. Unlike ``stationary`` it keeps the ordinary summon spawn.
     movement_locked: bool = False
     startup_duration_seconds: float = 0.0
-    overheat_attack_skill_database_index: int | None = None
-    overheat_attack_skill_type: str = ""
-    overheat_attack_interval_seconds: float = 0.0
-    overheat_attack_unblock_frame: int = 0
-    overheat_attack_motion_unblock_frame: int = 0
-    overheat_attack_loop_start_frame: int = 0
-    overheat_attack_skill_effect_id: int | None = None
-    # Extra monsters the same cast creates (SummonAnotherMonsterId/Amount),
-    # each with its own template, category and cap.
-    additional_summons: tuple["PlayerSummonDefinition", ...] = ()
     # Template DeathDuration: how long the client's death clip runs before the
     # actor may be discarded. A slain summon uses it directly; a summon whose
     # authored lifetime ended falls back to it when DespawnDuration is zero.
@@ -1309,11 +1292,7 @@ class PlayerSummonShape:
 
     ``SummonMonsterId:<skill>,<template>`` replaces the summoned template;
     ``SummonMonsterAmount|Limit:<value>,<absolute|relative>,<skill>`` change
-    its count and cap; ``SummonAnotherMonsterId:<skill>,<template>`` names a
-    second template whose count is ``SummonAnotherMonsterAmount:<skill>,<n>``.
-    EVIDENCE (data): ranger_talent_packofwolves_big (Bond of Friends) and
-    set_cny2026_ranger tier 3 (``set_cny2026_ranger_3``: "When Wild Pack is
-    used with the Bond of Friends talent, you additionally summon 1 Nian").
+    its count and cap.
     """
 
     template_id: str = ""
@@ -1321,8 +1300,6 @@ class PlayerSummonShape:
     amount_relative: float = 0.0
     limit_absolute: float = 0.0
     limit_relative: float = 0.0
-    another_template_id: str = ""
-    another_amount: int = 0
 
     @staticmethod
     def _apply(base: int, absolute: float, relative: float) -> int:
@@ -2076,17 +2053,6 @@ class LocalCombatState:
             if isinstance(command, NewMonsterServerCommand)
         }
         self.monster_yaws = dict(self._monster_spawn_yaws)
-        self.tower_beam_started_at: dict[int, float] = {
-            # Permanent aura effects are sent with StartTick=0, so the client
-            # rotates these beams from the shared server clock origin.
-            actor_id: 0.0
-            for actor_id, monster in self.monsters.items()
-            if is_tower_mechanism(
-                encounter.static_database_path, encounter.map_id,
-                monster.template_id,
-            )
-            and "powernode" in monster.template_id.casefold()
-        }
         self.monster_moving = {
             actor_id: False for actor_id in self.monsters
         }
@@ -2167,8 +2133,6 @@ class LocalCombatState:
         self.pending_monster_projectile_attacks: dict[
             int, list[MonsterAttack]
         ] = {}
-        self.tower_fire_burst_remaining: dict[int, int] = {}
-        self.tower_fire_burst_cooldown_until: dict[int, float] = {}
         # Animation locks outlive early impacts and can end before a projectile
         # lands. Keep them separate from the pending damage transaction.
         self.monster_motion_unblock_at: dict[int, float] = {}
@@ -2205,8 +2169,6 @@ class LocalCombatState:
         # Monster actor -> (construction actor, retaliation expiry). A
         # construction that damaged a monster is what the monster turns on.
         self.player_summon_threat: dict[int, tuple[int, float]] = {}
-        self.player_summon_heat_hits: dict[int, int] = {}
-        self.player_summon_overheated_until: dict[int, float] = {}
         # (summon actor, hidden skill index) -> when its CoolDown allows it.
         self.player_summon_hidden_skill_ready_at: dict[tuple[int, int], float] = {}
         self._hidden_skill_rows: dict[str, tuple[int, float] | None] = {}
@@ -2383,11 +2345,7 @@ class LocalCombatState:
                     ("darkmagic", max(0.0, float(stats.get(25, 0.0)))),
                 ),
                 invulnerable=(
-                    is_tower_mechanism(
-                        encounter.static_database_path, encounter.map_id,
-                        monster.template_id,
-                    )
-                    or spawned_as_hazard(
+                    spawned_as_hazard(
                         encounter.static_database_path, monster,
                     )
                     or (
@@ -2658,12 +2616,7 @@ class LocalCombatState:
                     ("darkmagic", max(0.0, float(stats.get(25, 0.0)))),
                 ),
                 invulnerable=(
-                    is_tower_mechanism(
-                        self.encounter.static_database_path,
-                        self.encounter.map_id,
-                        monster.template_id,
-                    )
-                    or spawned_as_hazard(
+                    spawned_as_hazard(
                         self.encounter.static_database_path, monster,
                     )
                     or (
@@ -2696,15 +2649,6 @@ class LocalCombatState:
                 self.monster_navigation_offsets[actor_id] = 0.0
             self._monster_spawn_yaws[actor_id] = float(monster.field_a0)
             self.monster_yaws[actor_id] = float(monster.field_a0)
-            if (
-                is_tower_mechanism(
-                    self.encounter.static_database_path,
-                    self.encounter.map_id,
-                    monster.template_id,
-                )
-                and "powernode" in monster.template_id.casefold()
-            ):
-                self.tower_beam_started_at[actor_id] = 0.0
             self.monster_moving[actor_id] = False
             self.monster_last_published_positions[actor_id] = combatant.position
             self.last_monster_attack_at[actor_id] = time.perf_counter()
@@ -2841,8 +2785,6 @@ class LocalCombatState:
             self.monster_moving[actor_id] = False
             self.pending_monster_attacks.pop(actor_id, None)
             self.pending_monster_projectile_attacks.pop(actor_id, None)
-            self.tower_fire_burst_remaining.pop(actor_id, None)
-            self.tower_fire_burst_cooldown_until.pop(actor_id, None)
             self.monster_motion_unblock_at.pop(actor_id, None)
             self.monster_skill_unblock_at.pop(actor_id, None)
             self.monster_routes.pop(actor_id, None)
@@ -3375,8 +3317,6 @@ class LocalCombatState:
             self.monster_target_actor_ids.pop(actor_id, None)
             self.pending_monster_attacks.pop(actor_id, None)
             self.pending_monster_projectile_attacks.pop(actor_id, None)
-            self.tower_fire_burst_remaining.pop(actor_id, None)
-            self.tower_fire_burst_cooldown_until.pop(actor_id, None)
             self.monster_motion_unblock_at.pop(actor_id, None)
             self.monster_skill_unblock_at.pop(actor_id, None)
             for cast_id, pending in tuple(self.pending_player_hits.items()):
@@ -3889,7 +3829,7 @@ class LocalCombatState:
         """Resolve the summon metadata owned by one SkillManager entry.
 
         ``template_id`` resolves the same skill for another monster template
-        (``SummonMonsterId`` / ``SummonAnotherMonsterId`` modifiers); the
+        (``SummonMonsterId`` modifiers); the
         skill keeps its category, amount, limit, offset and spawn delay.
         """
 
@@ -3954,13 +3894,6 @@ class LocalCombatState:
                     attack_loop_start_frame = 0
                     attack_motion_unblock_frame = 0
                     attack_skill_unblock_frame = 0
-                    overheat_attack_skill_database_index = None
-                    overheat_attack_skill_type = ""
-                    overheat_attack_interval_seconds = 0.0
-                    overheat_attack_unblock_frame = 0
-                    overheat_attack_motion_unblock_frame = 0
-                    overheat_attack_loop_start_frame = 0
-                    overheat_attack_skill_effect_id = None
                     for raw_skill in str(row[9] or "").replace(
                         ";", ","
                     ).split(","):
@@ -4028,47 +3961,6 @@ class LocalCombatState:
                             )
                             attack_playback_interval = attack_interval
                         break
-                    if monster_template_id.casefold() == (
-                        "mercenary_ember_knight_kain"
-                    ):
-                        overheat_row = database.execute(
-                            "SELECT rowid - 1, COALESCE(SkillType, ''), "
-                            "COALESCE(SkillUnblockFrame, 0), "
-                            "COALESCE(LoopStartFrame, 0), "
-                            "COALESCE(MotionUnblockFrame, 0) "
-                            "FROM _Template_Skill "
-                            "WHERE Id='mercenaryskill_lava_01_attack_02' "
-                            "AND COALESCE(Hidden, 0)<>0 LIMIT 1"
-                        ).fetchone()
-                        effect_row = database.execute(
-                            "SELECT rowid - 1 FROM _Template_StatusEffect "
-                            "WHERE Id='mercenary_ember_knight_overheated' "
-                            "LIMIT 1"
-                        ).fetchone()
-                        if overheat_row is not None and effect_row is not None:
-                            overheat_attack_skill_database_index = int(
-                                overheat_row[0]
-                            )
-                            overheat_attack_skill_type = str(
-                                overheat_row[1]
-                            )
-                            overheat_attack_unblock_frame = max(
-                                0, int(overheat_row[2])
-                            )
-                            overheat_attack_loop_start_frame = max(
-                                0, int(overheat_row[3])
-                            )
-                            overheat_attack_motion_unblock_frame = max(
-                                0, int(overheat_row[4])
-                            )
-                            overheat_attack_interval_seconds = max(
-                                0.2,
-                                overheat_attack_unblock_frame
-                                / SERVER_TICKS_PER_SECOND,
-                            )
-                            overheat_attack_skill_effect_id = int(
-                                effect_row[0]
-                            )
                     spawn_offset = (0.0, 0.0, 0.0, 0.0)
                     if isinstance(row[7], bytes) and len(row[7]) == 16:
                         try:
@@ -4208,27 +4100,6 @@ class LocalCombatState:
                             attack_playback_enabled
                         ),
                         startup_duration_seconds=startup_duration,
-                        overheat_attack_skill_database_index=(
-                            overheat_attack_skill_database_index
-                        ),
-                        overheat_attack_skill_type=(
-                            overheat_attack_skill_type
-                        ),
-                        overheat_attack_interval_seconds=(
-                            overheat_attack_interval_seconds
-                        ),
-                        overheat_attack_unblock_frame=(
-                            overheat_attack_unblock_frame
-                        ),
-                        overheat_attack_motion_unblock_frame=(
-                            overheat_attack_motion_unblock_frame
-                        ),
-                        overheat_attack_loop_start_frame=(
-                            overheat_attack_loop_start_frame
-                        ),
-                        overheat_attack_skill_effect_id=(
-                            overheat_attack_skill_effect_id
-                        ),
                         attack_initial_delay_seconds=(
                             attack_initial_delay
                         ),
@@ -4283,29 +4154,6 @@ class LocalCombatState:
             amount=shape.apply_amount(definition.amount),
             limit=shape.apply_limit(definition.limit),
         )
-        if shape.another_template_id and shape.another_amount > 0:
-            # SummonAnotherMonsterId (the talent) names the extra template;
-            # SummonAnotherMonsterAmount (CNY 2026 ranger set) supplies the
-            # count. Either alone summons nothing.
-            another = self.player_summon_definition(
-                skill_index, template_id=shape.another_template_id
-            )
-            if another is not None:
-                count = int(shape.another_amount)
-                definition = replace(definition, additional_summons=(replace(
-                    another,
-                    amount=count,
-                    # LOCAL CHOICE: no authored limit exists for the extra
-                    # monster; a recast replaces it like the primary pack
-                    # instead of stacking companions without bound.
-                    limit=count,
-                    category=(
-                        f"{definition.category}:another:"
-                        f"{another.monster_template_id}"
-                    ),
-                    # The cast's ground visuals belong to the primary only.
-                    location_visual_effects=(),
-                ),))
         geometry = self._modified_player_skill_geometry(
             geometry, modifier_sources
         )
@@ -4392,28 +4240,14 @@ class LocalCombatState:
         shape = PlayerSummonShape()
         for kind, arguments, stack_count, details in instructions:
             kind = kind.casefold()
-            if kind in {"summonmonsterid", "summonanothermonsterid"}:
+            if kind == "summonmonsterid":
                 if len(arguments) < 2 or not self._skill_scope_matches(
                     geometry, (arguments[0],)
                 ):
                     continue
                 template = self._clean_modifier_token(arguments[1])
                 if template:
-                    shape = replace(shape, **{
-                        "template_id" if kind == "summonmonsterid"
-                        else "another_template_id": template
-                    })
-            elif kind == "summonanothermonsteramount":
-                if len(arguments) < 2 or not self._skill_scope_matches(
-                    geometry, (arguments[0],)
-                ):
-                    continue
-                amount = self._modifier_amount(None, arguments[1], details)
-                if amount is not None and math.isfinite(amount):
-                    shape = replace(shape, another_amount=max(
-                        0, shape.another_amount
-                        + int(math.floor(amount * stack_count + 0.5)),
-                    ))
+                    shape = replace(shape, template_id=template)
             elif kind in {"summonmonsteramount", "summonmonsterlimit"}:
                 if len(arguments) < 3 or not self._skill_scope_matches(
                     geometry, arguments[2:]
@@ -6607,8 +6441,6 @@ class LocalCombatState:
             pass
         offset = definition.spawn_offset
         spawn_yaw = float(yaw)
-        if getattr(definition, 'fixed_direction', False):
-            spawn_yaw += math.radians(offset[3])
         grounded = (
             grounded[0] + offset[0],
             grounded[1] + offset[1],
@@ -6732,30 +6564,6 @@ class LocalCombatState:
                 - 1e-6
             )
             created.append(summon)
-        for extra in getattr(definition, "additional_summons", ()):
-            # The skill authors SummonAvoidsOverlapping; the exact retail
-            # placement is not recoverable. LOCAL CHOICE: the extra monster
-            # stands 1 m behind the cast point (the primary's ring radius).
-            behind = float(yaw) + math.pi
-            extra_spawn = self.spawn_player_summon(
-                extra,
-                owner_actor_id=owner_actor_id,
-                position=(
-                    float(position[0]) + math.cos(behind),
-                    float(position[1]),
-                    float(position[2]) + math.sin(behind),
-                ),
-                yaw=yaw,
-                level=level,
-                server_tick=server_tick,
-                cast_id=cast_id,
-                player_damage_range=player_damage_range,
-                pvp_damage_range=pvp_damage_range,
-                modifier_sources=modifier_sources,
-                now=current_time,
-            )
-            created.extend(extra_spawn.actors)
-            discarded += extra_spawn.discarded_actor_ids
         return PlayerSummonSpawn(tuple(created), discarded)
 
     def expire_player_summon(
@@ -6777,8 +6585,6 @@ class LocalCombatState:
             for monster_id, value in self.player_summon_threat.items()
             if int(value[0]) != actor_id
         }
-        self.player_summon_heat_hits.pop(actor_id, None)
-        self.player_summon_overheated_until.pop(actor_id, None)
         self.monster_status_effects.pop(actor_id, None)
         self.monster_status_immunities.pop(actor_id, None)
         self._monster_action_lock_cache.pop(actor_id, None)
@@ -8761,35 +8567,6 @@ class LocalCombatState:
                         stack_count,
                     )
                     continue
-                if normalized_kind == "targetadddamage":
-                    # Fractured Planes elemental damage blessings are
-                    # authored as TargetAddDamage on the persistent status.
-                    # Treat the element as a scope and apply its absolute or
-                    # relative amount to matching outgoing skill damage.
-                    if len(arguments) < 3:
-                        continue
-                    target_elements = {
-                        self._clean_modifier_token(value).casefold()
-                        for value in arguments[2:]
-                        if self._clean_modifier_token(value)
-                    }
-                    skill_elements = {
-                        self._clean_modifier_token(value.partition(":")[0]).casefold()
-                        for value in str(geometry.damage_type or "Physical").split(";")
-                        if self._clean_modifier_token(value.partition(":")[0])
-                    }
-                    if not target_elements.intersection(skill_elements):
-                        continue
-                    amount = self._modifier_amount(
-                        database, arguments[0], details,
-                        actor_variables=cooldown_variables,
-                    )
-                    if amount is None:
-                        continue
-                    damage_modifier = self._apply_numeric_modifier(
-                        damage_modifier, amount, arguments[1], stack_count
-                    )
-                    continue
                 numeric_kinds = {
                     "bulletcount",
                     "bulletlifetime",
@@ -9194,10 +8971,9 @@ class LocalCombatState:
                             # A zero-duration receiver aura can itself be an
                             # authored on-hit payload, even when the skill's
                             # normal area shell lives in LocationStatusEffects.
-                            # Jewel of Glory's Ranger bonus is this shape:
-                            # ``modVE`` adds its 4.5 m Allies;Creator aura to
-                            # the victim so the follow-up explosion can be
-                            # hosted there. Keep ordinary missing modVE targets
+                            # A ``modVE`` can add a zero-duration
+                            # Allies;Creator aura to the victim for a follow-up.
+                            # Keep ordinary missing modVE targets
                             # as no-ops.
                             aura_targets = {
                                 token.strip().casefold()
@@ -11875,9 +11651,8 @@ class LocalCombatState:
             start = self.monster_positions[actor_id]
             previous_yaw = self.monster_yaws[actor_id]
             was_moving = self.monster_moving[actor_id]
-            # Mounted trap actors keep their authored transform. Separation
-            # and route grounding must not drag a stationary tower off its
-            # pedestal, even when a player or another monster overlaps it.
+            # Stationary actors keep their authored transform. Separation
+            # and route grounding must not move them when actors overlap.
             if monster.run_speed <= 0.0:
                 self.monster_moving[actor_id] = False
                 occupied.append(start)
@@ -13560,13 +13335,10 @@ class LocalCombatState:
     ) -> tuple[DamageResolution, ...]:
         """Apply a victim-hosted aura with no duration once, around its host.
 
-        Jewel of Glory's ``skill_explosiveshot_explosion_aura_bgh_jewel2026``
-        is an Explosive Arrow ``addVE`` with ``D:0`` and ``DE:0.11``: hosted on
-        the victim (``AuraTargets:Allies;Creator`` -- the victim and the
-        monsters beside it) it explodes once for 100% Physical damage and three
-        Burning stacks in 4.5 m. Like the client's radius query, an actor is
-        inside when its centre is within the radius plus its ActorShape
-        radius. Status-only children still land (zero-damage resolutions are
+        A zero-duration ``addVE`` can carry an ``AuraTargets:Allies;Creator``
+        aura that resolves once around the victim. Like the client's radius
+        query, an actor is inside when its centre is within the radius plus its
+        ActorShape radius. Status-only children still land (zero-damage resolutions are
         effect-only transactions).
         """
 
@@ -14263,41 +14035,9 @@ class LocalCombatState:
                 definition.attack_motion_unblock_frame
             )
             attack_loop_start_frame = definition.attack_loop_start_frame
-            overheat_until = self.player_summon_overheated_until.get(
-                actor_id, 0.0
-            )
-            if overheat_until <= current_time:
-                self.player_summon_overheated_until.pop(actor_id, None)
-                overheat_until = 0.0
-            is_overheated = overheat_until > current_time
-            if (
-                is_overheated
-                and definition.overheat_attack_skill_database_index
-                is not None
-            ):
-                database_skill_index = (
-                    definition.overheat_attack_skill_database_index
-                )
-                skill_index = database_skill_index
-                attack_skill_type = definition.overheat_attack_skill_type
-                attack_interval_seconds = (
-                    definition.overheat_attack_interval_seconds
-                )
-                attack_skill_unblock_frame = (
-                    definition.overheat_attack_unblock_frame
-                )
-                attack_motion_unblock_frame = (
-                    definition.overheat_attack_motion_unblock_frame
-                )
-                attack_loop_start_frame = (
-                    definition.overheat_attack_loop_start_frame
-                )
             # A ready unlocked hidden skill replaces this shot; the turret's
             # own interval still paces its attacks.
-            hidden_skill = (
-                None if is_overheated
-                else self.unlocked_summon_skill(actor_id, now=current_time)
-            )
+            hidden_skill = self.unlocked_summon_skill(actor_id, now=current_time)
             hidden_geometry = (
                 self._load_player_skill_geometry(hidden_skill)
                 if hidden_skill is not None else None
@@ -14335,8 +14075,7 @@ class LocalCombatState:
             )
             if geometry is None:
                 continue
-            # Effects the minion hosts (owner Minion auras, Black Dwarf
-            # overheat: gameplay/minion_auras.py) modify its own skill.
+            # Effects hosted by the minion can modify its own skill.
             from dso_server.gameplay.minion_auras import (
                 minion_geometry_overrides, minion_modifier_sources,
             )
@@ -14358,23 +14097,7 @@ class LocalCombatState:
                 and geometry.targeting_type.casefold()
                 in {"angle", "cone"}
             )
-            fixed_direction = bool(getattr(definition, 'fixed_direction', False))
-            if fixed_direction:
-                yaw = summon.yaw
-                direction = (-math.sin(yaw), 0.0, -math.cos(yaw), 0.0)
-                reach = max(1.0, geometry.projectile_range or geometry.attack_range)
-                ray = replace(geometry, attack_range=reach, hit_range=reach,
-                              player_width=2 * geometry.projectile_radius,
-                              end_width=2 * geometry.projectile_radius)
-                targets = self._stationary_directional_targets(
-                    summon.position, direction, ray,
-                )[:max(1, geometry.impact_count)]
-                target_actor_ids = tuple(target.actor_id for target in targets)
-                target_actor_id = target_actor_ids[0] if target_actor_ids else 0
-                target_position = tuple(
-                    summon.position[i] + direction[i] * reach for i in range(3)
-                )
-            elif is_covering_fire:
+            if is_covering_fire:
                 target_actor_id = summon.owner_actor_id
                 target_position = player_positions.get(target_actor_id)
                 if target_position is None:
@@ -14555,7 +14278,7 @@ class LocalCombatState:
                 )
                 target_actor_ids = (target_actor_id,)
 
-            if not is_stationary_sustained and not fixed_direction:
+            if not is_stationary_sustained:
                 dx = target_position[0] - summon.position[0]
                 dy = target_position[1] - summon.position[1]
                 dz = target_position[2] - summon.position[2]
@@ -14740,7 +14463,7 @@ class LocalCombatState:
                 )
             if target_actor_ids:
                 target_due_times = ()
-                if fixed_direction or (
+                if (
                     attack_skill_type == "Ranged"
                     and len(target_actor_ids) > 1
                     and all(
@@ -14774,26 +14497,6 @@ class LocalCombatState:
                 started.append(attack)
         return tuple(started)
 
-    def _summon_owner_aura_enabled(self, summon, resource_id: str) -> bool:
-        effect_id = self._status_effect_ids.get(resource_id)
-        for source in summon.modifier_sources:
-            if getattr(source, "effect_id", source) == effect_id:
-                return True
-            programs = (
-                ((source.kind, source.arguments),)
-                if hasattr(source, "kind") and hasattr(source, "arguments")
-                else self._status_modifier_program(int(source.effect_id))
-                if hasattr(source, "effect_id") else ()
-            )
-            if any(
-                kind.casefold() == "actorstatuseffect"
-                and len(arguments) >= 2
-                and self._clean_modifier_token(arguments[1]) == resource_id
-                for kind, arguments in programs
-            ):
-                return True
-        return False
-
     def _apply_summon_causer_effects(
             self, summon, geometry, *, now: float, server_tick: int,
             pvp: bool = False) -> tuple[PlayerSupportApplication, ...]:
@@ -14817,23 +14520,6 @@ class LocalCombatState:
             ))
         if not applied:
             return ()
-        heat = next((e for e in applied if e.resource_id == "mercenary_ember_knight_heat"), None)
-        if heat is not None:
-            self.player_summon_heat_hits[actor_id] = heat.stack_count
-            if (
-                heat.stack_count >= heat.max_stack_size
-                and self._summon_owner_aura_enabled(summon, "mercenary_ember_knight_heatmax_aura")
-            ):
-                until = now + heat.duration_ticks / SERVER_TICKS_PER_SECOND
-                if self.player_summon_overheated_until.get(actor_id, 0.0) <= now:
-                    effect_id = getattr(summon.definition, "overheat_attack_skill_effect_id", None)
-                    if effect_id is not None:
-                        applied.append(VictimStatusEffectDefinition(
-                            resource_id="mercenary_ember_knight_overheated", effect_id=effect_id,
-                            chance=1.0, duration_ticks=heat.duration_ticks,
-                            values=(0.0,) * 5, trigger="immediate",
-                        ))
-                self.player_summon_overheated_until[actor_id] = until
         self._record_monster_status_effects(
             actor_id, tuple(applied), now=now, source_actor_id=actor_id,
         )
@@ -15033,20 +14719,7 @@ class LocalCombatState:
                     or target.actor_id in self.returning_home_actor_ids
                 ):
                     continue
-                if getattr(summon.definition, 'fixed_direction', False):
-                    reach = max(1.0, pending.geometry.projectile_range)
-                    ray = replace(
-                        pending.geometry, attack_range=reach, hit_range=reach,
-                        player_width=2 * pending.geometry.projectile_radius,
-                        end_width=2 * pending.geometry.projectile_radius,
-                    )
-                    if not self._stationary_directional_position_is_target(
-                        summon.position, attack.direction, ray,
-                        self.monster_positions[target.actor_id],
-                        collision_radius=target.collision_radius,
-                    ):
-                        continue
-                elif (
+                if (
                     is_sustained_directional
                     and not self._stationary_directional_position_is_target(
                         summon.position,
@@ -15915,15 +15588,6 @@ class LocalCombatState:
                 # The Crypt of Kings ram is scripted to break the arena door;
                 # its retail target is a destroyable obstacle, never a player.
                 continue
-            tower_fire_burst = (
-                monster.invulnerable
-                and "fire_shooter" in monster.template_id.casefold()
-                and is_tower_mechanism(
-                    self.encounter.static_database_path,
-                    self.encounter.map_id,
-                    monster.template_id,
-                )
-            )
             # A statue trap's missiles fly on while it fires the next one.
             fixed_lane = monster.fixed_direction
             pending_attack = self.pending_monster_attacks.get(actor_id)
@@ -15939,14 +15603,8 @@ class LocalCombatState:
             if (
                 (
                     pending_attack is not None
-                    and not tower_fire_burst
                     and not boss_projectile_in_flight
                     and not fixed_lane
-                )
-                or (
-                    tower_fire_burst
-                    and current_time
-                    < self.tower_fire_burst_cooldown_until.get(actor_id, 0.0)
                 )
                 or current_time < self.monster_skill_unblock_at.get(actor_id, 0.0)
                 or actor_id in self.returning_home_actor_ids
@@ -15996,18 +15654,7 @@ class LocalCombatState:
             acquisition_range = min(
                 monster.aggro_range,
                 monster.travel_distance,
-                (
-                    boss_range
-                    if is_boss
-                    else (
-                        max(
-                            MONSTER_ACQUISITION_RADIUS,
-                            TOWER_FIRE_ACQUISITION_RANGE,
-                        )
-                        if tower_fire_burst
-                        else MONSTER_ACQUISITION_RADIUS
-                    )
-                ),
+                boss_range if is_boss else MONSTER_ACQUISITION_RADIUS,
             )
             if (
                 home_distance <= MONSTER_HOME_ARRIVAL_DISTANCE
@@ -16016,19 +15663,8 @@ class LocalCombatState:
             ):
                 continue
             simulation_radius = (
-                max(
-                    boss_range,
-                    MONSTER_SIMULATION_RADIUS,
-                )
-                if is_boss
-                else (
-                    max(
-                        MONSTER_SIMULATION_RADIUS,
-                        TOWER_FIRE_ACQUISITION_RANGE,
-                    )
-                    if tower_fire_burst
-                    else MONSTER_SIMULATION_RADIUS
-                )
+                max(boss_range, MONSTER_SIMULATION_RADIUS)
+                if is_boss else MONSTER_SIMULATION_RADIUS
             )
             if (
                 self._distance(player_world, monster.position)
@@ -16465,25 +16101,12 @@ class LocalCombatState:
             self._queue_monster_status_minions(
                 actor_id, attack, monster_position, yaw, current_time,
             )
-            if tower_fire_burst or boss_projectile_in_flight or fixed_lane:
+            if boss_projectile_in_flight or fixed_lane:
                 previous = self.pending_monster_attacks.get(actor_id)
                 if previous is not None:
                     self.pending_monster_projectile_attacks.setdefault(
                         actor_id, []
                     ).append(previous)
-            if tower_fire_burst:
-                remaining = self.tower_fire_burst_remaining.get(actor_id)
-                if remaining is None:
-                    self.tower_fire_burst_remaining[actor_id] = (
-                        TOWER_FIRE_BURST_SHOTS - 1
-                    )
-                elif remaining <= 1:
-                    self.tower_fire_burst_remaining.pop(actor_id, None)
-                    self.tower_fire_burst_cooldown_until[actor_id] = (
-                        current_time + TOWER_FIRE_BURST_COOLDOWN
-                    )
-                else:
-                    self.tower_fire_burst_remaining[actor_id] = remaining - 1
             self.pending_monster_attacks[actor_id] = attack
             if (
                 attack.command_id in {
@@ -17476,19 +17099,6 @@ class LocalCombatState:
                     else max(0.0, float(definition.damage_modifier))
                 )
             )
-            # Some authored fixed shooters omit MinDamage/MaxDamage. Their
-            # visual projectile still hits, so do not silently turn that hit
-            # into zero damage on the server.
-            if (
-                monster.invulnerable
-                and "fire_shooter" in monster.template_id.casefold()
-                and is_tower_mechanism(
-                    self.encounter.static_database_path,
-                    self.encounter.map_id,
-                    monster.template_id,
-                )
-            ):
-                raw_damage = max(1.0, raw_damage)
             damage = (
                 max(1, int(round(raw_damage)))
                 if raw_damage > 0.0

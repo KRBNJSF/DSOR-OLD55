@@ -307,33 +307,29 @@ class InventoryInteractionService:
         # ActionSlot 0x0a (QuickSlotsInfo entry 10) is the dedicated MountSlot.
         # Validate each resource together with its entry index so that the
         # selected mount is retained there and rejected from ordinary slots.
-        if is_release225():
-            with s.flow_lock:
-                owned_stickerbook_ids = tuple(
-                    s.gameplay_stickerbook_entries
-                )
-            owned_mount_ids = set(release225_mount_quickbar_resources(
-                self.static_database_path, owned_stickerbook_ids
-            ))
-
-            def slot_allowed(index, slot):
-                if not release225_quickbar_slot_allowed(
-                    self.static_database_path, slot, slot_index=index
-                ):
-                    return False
-                if index == 10 and slot.kind != 0xFFFFFFFF:
-                    return str(slot.resource_id or "") in owned_mount_ids
-                return True
-
-            discarded_unsupported = tuple(
-                (index, str(slot.resource_id or ""))
-                for index, slot in enumerate(slots)
-                if slot.kind != 0xFFFFFFFF
-                and not slot_allowed(index, slot)
+        with s.flow_lock:
+            owned_stickerbook_ids = tuple(
+                s.gameplay_stickerbook_entries
             )
-        else:
-            slot_allowed = lambda index, slot: True
-            discarded_unsupported = ()
+        owned_mount_ids = set(release225_mount_quickbar_resources(
+            self.static_database_path, owned_stickerbook_ids
+        ))
+
+        def slot_allowed(index, slot):
+            if not release225_quickbar_slot_allowed(
+                self.static_database_path, slot, slot_index=index
+            ):
+                return False
+            if index == 10 and slot.kind != 0xFFFFFFFF:
+                return str(slot.resource_id or "") in owned_mount_ids
+            return True
+
+        discarded_unsupported = tuple(
+            (index, str(slot.resource_id or ""))
+            for index, slot in enumerate(slots)
+            if slot.kind != 0xFFFFFFFF
+            and not slot_allowed(index, slot)
+        )
         new_slots = tuple(
             QuickSlotInfo(0xFFFFFFFF, None)
             if not slot_allowed(index, slot)
@@ -398,13 +394,7 @@ class InventoryInteractionService:
             # MountSlot entry during that short echo window; subsequent user
             # edits can clear it normally.
             if (
-                is_release225()
-                and time.monotonic()
-                < float(getattr(
-                    s, "gameplay_quick_slots_init_echo_until", 0.0
-                ))
-                and len(new_slots) > 10
-                and new_slots[10].kind == 0xFFFFFFFF
+                time.monotonic() < float(getattr(s, 'gameplay_quick_slots_init_echo_until', 0.0)) and len(new_slots) > 10 and (new_slots[10].kind == 4294967295)
             ):
                 saved_mount = next((
                     bar[10]
@@ -420,8 +410,7 @@ class InventoryInteractionService:
             slot_count = len(new_slots)
             # In R225, combat skill slots occupy indices 0..9 (LMB, RMB, Tab, 1..7).
             # Common/shared bottombar slots start at index 10 (mount) or 11 (consumables).
-            # In modern builds (R261+), skill slots were 0..7 and common slots started at 8.
-            common_slot_start = 10 if is_release225() else 8
+            common_slot_start = 10
             empty_bar = tuple(
                 new_slots[i] if i >= common_slot_start else QuickSlotInfo(0xFFFFFFFF, None)
                 for i in range(slot_count)
@@ -1336,11 +1325,6 @@ class InventoryInteractionService:
         # Reversing that packet order would overwrite newly granted rewards.
         CharacterService._request_account_save(
             s, "workbench recipe crafted", flush=True
-        )
-        # Server-wide anniversary cake total (services/seasonal_activities.py);
-        # the hook logs and swallows its own failures.
-        CharacterService._seasonal_record_crafting(
-            self, s, recipe.resource_id, output_amount,
         )
         try:
             try:

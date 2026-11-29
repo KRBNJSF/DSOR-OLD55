@@ -829,7 +829,7 @@ def _rune_bag_reward(
     try:
         rows = database.execute(
             "SELECT Id FROM _Template_Item "
-            "WHERE ItemCategory='EquipmentRune' AND RuneGem=0 "
+            "WHERE ItemCategory='EquipmentGem' AND RuneGem=1 "
             "AND Id IN ("
             "'unique_gem_xp_gain_00', "
             "'unique_gem_wisdom_find_00', "

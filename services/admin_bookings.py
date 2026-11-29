@@ -14,7 +14,6 @@ from dso_server.protocol.character_selection import CLASS_NAMES
 from dso_server.protocol.world_loot_protocol import roll_new_equipment_enchantments
 from dso_server.protocol.inventory_economy_protocol import refresh_inventory_economy_values
 from dso_server.services.admin_items import item_metadata, equipment_options, validate_equipment_rolls
-from dso_server.protocol.command_ids import is_release225
 
 
 LEGACY_CURRENCIES = ("andermant", "gold", "badge_of_honor", "draken", "glyph_of_power")
@@ -29,11 +28,6 @@ class BookingDelivery:
 
     def available_game_currencies(self):
         """Supported keyed wallets as ``name -> wire_id`` for the client content."""
-        if not is_release225():
-            return {
-                name: definition.wire_id
-                for name, definition in GAME_CURRENCY_BY_NAME.items()
-            }
         with closing(sqlite3.connect(Path(self.static_database_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
             resources = {str(row[0]) for row in db.execute(
                 "SELECT Id FROM _Template_Item WHERE ItemCategory='ItemCurrency'"

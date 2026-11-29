@@ -1052,7 +1052,6 @@ class Session:
         self.gameplay_timed_status_effect_expiries = {}
         # Buffs granted by active game events; excluded from persistence.
         self.gameplay_event_status_effect_instance_ids = frozenset()
-        self.gameplay_fractured_planes_status_effect_instance_ids = frozenset()
         # Map-scoped effects (arena ``pvp_char_modifier``) installed on entry
         # and removed on the way out; they are never written to the save.
         self.gameplay_map_status_effect_instance_ids = frozenset()
@@ -1122,8 +1121,6 @@ class Session:
         self.gameplay_interaction_npc_shop_id = None
         self.gameplay_timed_offer_purchases = {}
         self.gameplay_event_progress = {}
-        self.gameplay_season_pass = {}
-        self.gameplay_wanted_thief = None
         self.gameplay_daily_challenges = None
         self.gameplay_tier_spender_challenges = ()
         self.gameplay_event_participation = {}

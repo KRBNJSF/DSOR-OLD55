@@ -59,10 +59,6 @@ Rate values are multipliers of the server's base chance: 100% keeps it, 50%
 halves it and 0% disables that supported drop. The CMS exposes only categories
 that have a drop source in this client/server build.
 
-Season Pass administration is available only when the selected client build
-supports its protocol. Release 225 omits the page and rejects its read/write
-API routes.
-
 Character inspection shows the most recent saved snapshot, with online presence
 reported separately. Refresh pages to fetch current data. Lists are paginated.
 Account changes revoke issued game and CMS sessions. Existing game connections
@@ -233,28 +229,6 @@ on their next map entry. Event NPCs and scenery load on map entry; existing shar
 map instances may need to be recreated for their authored world content to change.
 The CMS does not forcibly teleport players or discard a populated map instance.
 
-## Season Pass
-
-This section applies only to client builds that include Season Pass protocol
-commands. Release 225 has no such commands, so the CMS hides this page and its
-API routes for that build.
-
-The client shows its Season Pass while the event named by
-`_Globals.SeasonPassEventId` (`event_season_ticket`) runs; each run is a season.
-**Season Pass > Season** starts a new run (31 days preselected), changes its end,
-ends it, or resumes the most recent ended run. These use the event schedule, so
-they appear on the Events page too. A new season starts every character over at
-level 0 (activated tickets carry over); resuming keeps the run's progress.
-Missions and experience purchases count only while a season runs.
-
-**Rewards** lists all levels with the experience they need and the free, Gold
-ticket and Red ticket rewards. Editing a level stores only what differs from
-static.db4 in `data/season_pass.json`; claims use it immediately. Because the
-client draws the reward tiles from its own static.db4, each edit is also written
-into the databases listed in `DSO_CLIENT_STATIC_DB` (restart the client to see
-it), and dsor clients download the edited table from the account service.
-See [SEASON_PASS.md](SEASON_PASS.md) for the packets and progress rules.
-
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -265,8 +239,6 @@ See [SEASON_PASS.md](SEASON_PASS.md) for the packets and progress rules.
 | `DSO_ADMIN_SECURE_COOKIE` | `0` | Set `1` when serving the CMS through HTTPS |
 | `DSO_ACCOUNT_REGISTRY` | `data/db/accounts.sqlite3` | Shared game accounts, CMS roles, bookings and audit |
 | `DSO_PLAYER_DATABASE` | `data/db/players.sqlite3` | Shared saved character state |
-| `DSO_SEASON_PASS_CONFIG` | `data/season_pass.json` | Season Pass reward edits |
-| `DSO_CLIENT_STATIC_DB` | Not set | Client `static.db4` files that receive Season Pass reward edits (`;`-separated on Windows) |
 
 For remote use, put the CMS behind an HTTPS reverse proxy and set
 `DSO_ADMIN_SECURE_COOKIE=1`; forward the original Host header. The backend

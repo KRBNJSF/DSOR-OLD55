@@ -52,15 +52,6 @@ from dso_server.gameplay.map_collision_terrain import (
     MapCollisionTerrain,
     load_map_collision_terrain,
 )
-from dso_server.gameplay.fractured_planes_layout import (
-    TOWER_ATTACK_RANGE_MULTIPLIER, TOWER_ATTACK_RATE_MULTIPLIER,
-    TOWER_FIRE_BURST_INTERVAL, TOWER_FIRE_PROJECTILE_SPEED_MULTIPLIER,
-    TOWER_FIRE_ACQUISITION_RANGE,
-    TOWER_MIN_ATTACK_INTERVAL,
-    is_tower_controller, is_tower_hardware, is_tower_layout,
-    is_tower_mechanism,
-    tower_density_templates,
-)
 from dso_server.gameplay.map_hazards import is_map_hazard
 from dso_server.gameplay.pathengine_navigation import (
     NavigationError,
@@ -297,10 +288,6 @@ def map_monster_actor_base(
     )
     return LOCAL_MONSTER_ACTOR_BASE + (0x1000 if is_boss else 0)
 
-# Tower maps already register their first authored mechanism at 0x30000 on
-# some client builds. Keep every server-published actor on those layouts in a
-# separate, stable actor-id range to avoid colliding with the client actor.
-TOWER_MONSTER_ACTOR_BASE = LOCAL_MONSTER_ACTOR_BASE + 0x1000
 MONSTER_GROUP_SIZE = 4
 MONSTER_GROUP_RADIUS = 24.0
 MONSTER_SPAWN_MINIMUM_SPACING = 0.75
@@ -346,11 +333,6 @@ TUTORIAL_GRIMMAG_ARENA_POSITION = (
 # local-monster ID (0x30000) on this map. Keep the server-controlled concrete
 # boss out of that sequential range so NewMonster cannot reuse the ID.
 TUTORIAL_GRIMMAG_RUNTIME_ACTOR_ID = LOCAL_MONSTER_ACTOR_BASE + 0x1000
-# The client also reports an existing registration at the first default
-# monster ID in Lythira's scene. Use a distinct ID, as in the tutorial arena.
-FRACTURED_PLANES_BOSS_MAP_ID = "fp0001_boss_01"
-FRACTURED_PLANES_BOSS_TEMPLATE_ID = "fp_boss_01_lythira"
-FRACTURED_PLANES_BOSS_ACTOR_ID = LOCAL_MONSTER_ACTOR_BASE + 0x1000
 # Eternal Grove's ClearRegion quest requires these two commanders, but the
 # shipped map database has no SpawnPoint rows for them. Keep them on the
 # single-layer walkable path near the map entry so the client can discover
@@ -1480,17 +1462,6 @@ def _load_monster(
         # Legacy templates contain stats already evaluated at CharLevel.
         # Scaling templates use level-one coefficients. Applying the full
         # target curve to a levelled template multiplies its growth twice.
-        #
-        # Fixed tower hardware is the exception.  ``h0009_endlesstower_01_
-        # room_fire_shooter`` carries CharLevel 100 with HitPoints 2 and
-        # MinDamage 15, which cannot be "already evaluated at 100" - a level
-        # 100 player has 450,000 base health.  Every other shooter in the same
-        # instance (``e_dra_fortress_normal_powernode``, ``i0011_scaling_
-        # ancestral_guard_poison_*``) is authored as a level-one coefficient
-        # with CharLevel 1, so the fire shooter was the only tower whose
-        # damage collapsed to 14-23 instead of 79,509-132,516.  Tower hardware
-        # is invulnerable and stationary, so its health pool is cosmetic; the
-        # damage figure is what the floor is tuned around.
         if level > 1 and not coefficient_stats:
             base = _load_monster_scaling_factors(static_database_path, level, 0)
             health_curve /= max(base[0], 1e-9)
@@ -1608,9 +1579,7 @@ def _load_monster(
         field_c4=0,
         placement=ActorPlacement(
             # ``0x00010004`` is the neutral/player-owned faction the client
-            # refuses to target. Fixed tower hardware uses it so a laser or a
-            # trap shooter stays a visible hazard the player can only avoid -
-            # never a mob they can click and swing at.
+            # refuses to target. Use it for non-targetable scene actors.
             0x00010004 if non_targetable else 0x00010001,
             actor_id,
             2,
@@ -2285,9 +2254,6 @@ def _load_runtime_definition(
         if (
             stationary
             or str(template_id).casefold().startswith("damage_doll")
-            or str(template_id).casefold() == "e_dra_fortress_normal_powernode"
-            # Fortress stage targets (drawbridge switch, gun controls) and
-            # the ``*_invincible`` tower stand-ins author no Skills.
             or is_pvp_progression_template(
                 Path(static_database_path), str(template_id))
         ):
@@ -2331,51 +2297,6 @@ def _load_runtime_definition(
         startup_duration,
     ) = values
     attack = attacks[0]
-    if stationary:
-        # Tower hardware is a hazard, not a duelling opponent: shorten its
-        # cycle so it pressures the player while they move, and let it acquire
-        # a target from further away. ``hit_range`` stays authored on purpose -
-        # it is the damage sphere at the impact point, so widening it splashes
-        # players the projectile visibly missed.
-        attack_interval = max(
-            TOWER_MIN_ATTACK_INTERVAL,
-            attack_interval / TOWER_ATTACK_RATE_MULTIPLIER,
-        )
-        attacks = tuple(
-            replace(
-                value,
-                attack_range=value.attack_range * TOWER_ATTACK_RANGE_MULTIPLIER,
-                projectile_velocity=(
-                    value.projectile_velocity
-                    * TOWER_FIRE_PROJECTILE_SPEED_MULTIPLIER
-                    if "fire_shooter" in str(template_id).casefold()
-                    else value.projectile_velocity
-                ),
-                motion_unblock_frame=(
-                    max(1, round(TOWER_FIRE_BURST_INTERVAL * 25))
-                    if "fire_shooter" in str(template_id).casefold()
-                    else value.motion_unblock_frame
-                ),
-                skill_unblock_frame=(
-                    max(1, round(TOWER_FIRE_BURST_INTERVAL * 25))
-                    if "fire_shooter" in str(template_id).casefold()
-                    else value.skill_unblock_frame
-                ),
-                loop_start_frame=(
-                    max(1, round(TOWER_FIRE_BURST_INTERVAL * 25))
-                    if "fire_shooter" in str(template_id).casefold()
-                    else value.loop_start_frame
-                ),
-            )
-            for value in attacks
-        )
-        if "fire_shooter" in str(template_id).casefold():
-            attack_interval = TOWER_FIRE_BURST_INTERVAL
-            aggro_range = max(aggro_range, TOWER_FIRE_ACQUISITION_RANGE)
-            travel_distance = max(
-                travel_distance, TOWER_FIRE_ACQUISITION_RANGE
-            )
-        attack = attacks[0]
     return MonsterRuntimeDefinition(
         actor_id=int(actor_id),
         attack=attack,
@@ -2763,15 +2684,11 @@ def _load_spawn_areas(
     preload_gated: bool = False,
     clear_regions_only: bool = False,
 ) -> tuple[_MonsterSpawnArea, ...]:
-    """Read density volumes, honouring their EventSet gate.
+    """Read density volumes while honouring their event and priority rules.
 
-    ``preload_gated`` keeps volumes whose gate is still closed. The Endless
-    Tower layouts gate whole rooms behind ``h0009_endlesstower_01_room_NN``
-    events that retail starts from a ``*_start`` prop interaction; Fractured
-    Planes never performs that interaction, so those rooms would otherwise be
-    permanently empty and their traps could never be cleared. Empty volumes
-    at priority 999 or higher are kept as exclusion geometry for nearby areas;
-    their empty list prevents them from producing monsters themselves.
+    ``preload_gated`` keeps volumes whose gate is still closed. Empty volumes
+    at priority 999 or higher are retained as exclusion geometry for nearby
+    areas; their empty list prevents them from producing monsters themselves.
     """
     try:
         database_file = resident_content.database_path(database)
@@ -3207,10 +3124,6 @@ def _area_template_pool(
     # volumes for priority exclusion, but never populate them via a fallback.
     if not area.spawn_list_id.strip():
         return ()
-    if is_tower_layout(map_id):
-        return tower_density_templates(
-            static_database_path, area.spawn_list_id, map_id
-        )
     override = _SPAWN_LIST_TEMPLATE_OVERRIDES.get(map_id, {}).get(
         area.spawn_list_id
     )
@@ -3623,38 +3536,10 @@ def _load_dynamic_monster_encounter(
         all_fixed_rows = deduplicate_pw002_wave_three_warriors(
             map_id, all_fixed_rows,
         )
-        # Invisible scene controllers are consumed by the client's map event
-        # graph. Creating them as NewMonster actors gives them no renderable
-        # model/effect module and can collide with the first real actor id.
-        # They are not mobs and must never enter combat or objective counts.
-        if is_tower_layout(map_id):
-            all_fixed_rows = tuple(
-                row for row in all_fixed_rows
-                if not is_tower_controller(
-                    static_database_path, map_id, str(row[2])
-                )
-            )
-        # Fixed tower hardware stands on the map, it is not a reward. Power
-        # nodes sit behind the boss-appear EventSet in the authored script, so
-        # honouring that gate would make the arena's rotating towers appear
-        # only once the Rift Lord does. Fractured Planes needs them from the
-        # first step into the room, so their rows bypass the gate here; the
-        # event-spawn path already treats a matching live actor as the same
-        # actor instead of spawning a duplicate.
-        tower_layout = is_tower_layout(map_id)
         fixed_rows = tuple(
             row
             for row in all_fixed_rows
-            if (
-                int(row[3]) == -1
-                or int(row[3]) in enabled_event_sets
-                or (
-                    tower_layout
-                    and is_tower_mechanism(
-                        static_database_path, map_id, str(row[2])
-                    )
-                )
-            )
+            if int(row[3]) == -1 or int(row[3]) in enabled_event_sets
         )
         selected_event_rows = tuple(
             row
@@ -3720,7 +3605,6 @@ def _load_dynamic_monster_encounter(
                 database,
                 enabled_event_sets=enabled_event_sets,
                 scaling_difficulty=scaling_difficulty,
-                preload_gated=is_tower_layout(map_id),
             )
             if (
                 SPAWN_AREA_MONSTERS_ENABLED
@@ -3733,7 +3617,6 @@ def _load_dynamic_monster_encounter(
         if (
             SPAWN_AREA_MONSTERS_ENABLED and include_spawn_areas
             and encounter_policy.permits_density_population
-            and not is_tower_layout(map_id)
         ):
             # Record authored gated areas before their wave starts as well.
             # The same binding will be used by the event spawn and tracker.
@@ -3778,10 +3661,8 @@ def _load_dynamic_monster_encounter(
         tuple[int, int], list[tuple[float, float, float]]
     ] = {}
     used_actor_ids: set[int] = set()
-    actor_base = (
-        TOWER_MONSTER_ACTOR_BASE
-        if is_tower_layout(map_id)
-        else map_monster_actor_base(map_id, static_database_path=static_database_path)
+    actor_base = map_monster_actor_base(
+        map_id, static_database_path=static_database_path,
     )
     reserved_actor_ids = (
         ETERNAL_GROVE_RESERVED_ACTOR_IDS
@@ -3842,7 +3723,6 @@ def _load_dynamic_monster_encounter(
         )
         if int(actor_id) in used_actor_ids:
             return False
-        mounted = is_tower_mechanism(static_database_path, map_id, template_id)
         # ``hazard``: a statue trap (gameplay/map_hazards.py) standing in a
         # wall column on its own navigation island. Keep its authored
         # placement and facing, and make it untargetable scenery.
@@ -3854,7 +3734,7 @@ def _load_dynamic_monster_encounter(
         # meshes own the final world Y; authored spawn transforms and spawn
         # volume centers are not reliable terrain samples.
         try:
-            position = tuple(position) if mounted or hazard or authored_boss else _grounded_spawn_position(
+            position = tuple(position) if hazard or authored_boss else _grounded_spawn_position(
                 navigation,
                 terrain,
                 position,
@@ -3864,7 +3744,6 @@ def _load_dynamic_monster_encounter(
             )
             if (
                 not keep_story_boss_at_authored_position
-                and not mounted
                 and not hazard
                 and not authored_boss
                 and allowed_component is not None
@@ -3895,7 +3774,6 @@ def _load_dynamic_monster_encounter(
                 pass
         if (
             terrain is not None
-            and not mounted
             and not hazard
             and not authored_boss
             and not terrain.heights_at(position)
@@ -3906,7 +3784,7 @@ def _load_dynamic_monster_encounter(
             return False
         if inside_protected_waypoint(position):
             return False
-        if not mounted and not hazard and _spawn_position_is_occupied(occupied_positions, position):
+        if not hazard and _spawn_position_is_occupied(occupied_positions, position):
             if not resolve_projected_overlap:
                 return False
             # Several density-grid points can project onto the same boundary
@@ -3959,7 +3837,6 @@ def _load_dynamic_monster_encounter(
                 return False
         runtime = _load_runtime_definition(
             static_database_path, str(template_id), int(actor_id),
-            stationary=mounted,
         )
         if runtime is None:
             return False
@@ -3971,16 +3848,13 @@ def _load_dynamic_monster_encounter(
                 position,
                 monster_level=monster_level,
                 scaling_difficulty=scaling_difficulty,
-                coefficient_stats=mounted,
-                non_targetable=hazard or is_tower_hardware(
-                    static_database_path, map_id, template_id
-                ),
+                non_targetable=hazard,
                 rank_override=rank_override,
                 boss_player_count=boss_player_count,
             )
         except ValueError:
             return False
-        if is_tower_layout(map_id) or hazard:
+        if hazard:
             monster = replace(monster, field_a0=float(authored_yaw))
         _occupy_spawn_position(occupied_positions, position)
         used_actor_ids.add(int(actor_id))
@@ -4069,18 +3943,12 @@ def _load_dynamic_monster_encounter(
                     == TUTORIAL_GRIMMAG_TEMPLATE_ID
                 ):
                     actor_id = TUTORIAL_GRIMMAG_RUNTIME_ACTOR_ID
-                elif (
-                    str(map_id).casefold() == FRACTURED_PLANES_BOSS_MAP_ID
-                    and str(raw_template_id).casefold()
-                    == FRACTURED_PLANES_BOSS_TEMPLATE_ID
-                ):
-                    actor_id = FRACTURED_PLANES_BOSS_ACTOR_ID
                 placed = append_monster(
                     template_id, actor_id, position,
                     authored_yaw=math.atan2(
                         struct.unpack("<16f", bytes(raw_transform))[8],
                         struct.unpack("<16f", bytes(raw_transform))[0],
-                    ) if is_tower_layout(map_id) or hazard else 0.0,
+                    ) if hazard else 0.0,
                     hazard=hazard,
                     rank_override=authored_rank,
                     # Bloodshed challenges author five sludges on every

@@ -10,23 +10,29 @@ from dso_server.persistence.account_state import (
     _state_from_document, _state_to_document,
 )
 from dso_server.protocol.character_selection import BitReader
+from dso_server.protocol.gameplay_protocol import CLIENT_CURRENT_POSITION_FRAME_INFO_COMMAND
 from dso_server.protocol.inventory_codec import InventoryInfo
 from dso_server.protocol.player_init_protocol import CurrencyChanged, QuickbarInfo
 from dso_server.protocol.ranking_protocol import (
     RankingRequest, RankingRow, decode_ranking_request,
     encode_local_ranking, encode_ranking_page,
     HONOR_OVERALL_USER_RANKING_INFO_COMMAND as LIST,
+    HONOR_OVERALL_USER_RANKING_RESPONSE_COMMAND as LIST_RESPONSE,
     HONOR_OVERALL_LOCAL_USER_RANKING_INFO_COMMAND as LOCAL,
+    HONOR_OVERALL_LOCAL_USER_RANKING_RESPONSE_COMMAND as LOCAL_RESPONSE,
     HONOR_RANKING_INFO_COMMAND as DETAIL,
+    HONOR_RANKING_RESPONSE_COMMAND as DETAIL_RESPONSE,
     HONOR_LOCAL_USER_RANKING_INFO_COMMAND as LOCAL_DETAIL,
+    HONOR_LOCAL_USER_RANKING_RESPONSE_COMMAND as LOCAL_DETAIL_RESPONSE,
+    HONOR_RANKING_MATCH_UPDATE_COMMAND as RANKING_UPDATE,
 )
 from dso_server.services.character_server import CharacterServer
 from dso_server.tests.fixtures.characters import character_profile
 from dso_server.tests.test_pvp_matchmaking import _session
 
 
-RECORDED_LIST = bytes.fromhex("8bf000ffffffff0a00000000000000110000")
-RECORDED_LOCAL = bytes.fromhex("8bf40000000000")
+RECORDED_LIST = b"\x8b" + struct.pack("<H", LIST) + bytes.fromhex("ffffffff0a00000000000000110000")
+RECORDED_LOCAL = b"\x8b" + struct.pack("<H", LOCAL) + bytes(4)
 
 
 def request_bytes(command=LIST, *, start=0, count=10, flags=1, class_id=4, board=4, column=0):
@@ -45,7 +51,7 @@ def read_page(packet):
     r = BitReader(data, bits)
     assert r.read_uint8() == 0x84
     command = int.from_bytes(r.read_bytes(2), "little")
-    detailed = command == 0xEC
+    detailed = command == DETAIL_RESPONSE
     if detailed:
         board = r.read_uint8()
     total, context, status, count = r.read_uint32_le(), r.read_uint32_le(), r.read_uint8(), r.read_uint32_le()
@@ -109,7 +115,7 @@ def test_recorded_client_requests():
     assert decode_ranking_request(RECORDED_LOCAL).command_id == LOCAL
 
 
-@pytest.mark.parametrize("packet", [RECORDED_LIST[:-1], RECORDED_LOCAL + b"\0", b"\x84" + RECORDED_LIST[1:], b"\x8b\xed\x00"])
+@pytest.mark.parametrize("packet", [RECORDED_LIST[:-1], RECORDED_LOCAL + b"\0", b"\x84" + RECORDED_LIST[1:], b"\x8b" + struct.pack("<H", RANKING_UPDATE)])
 def test_rejects_truncated_trailing_and_nonquery_commands(packet):
     with pytest.raises(ValueError):
         decode_ranking_request(packet)
@@ -126,7 +132,7 @@ def test_native_overall_response_field_order():
     packet, bits = encode_ranking_page(query, (row,), start=9, total=20)
     # Native decoder reads total/context/status, array count, name/score/rank,
     # then start/filter/class and the additional server actor id.
-    expected = (bytes.fromhex("84f100") + struct.pack("<IIBIH", 20, 0, 0, 1, 5)
+    expected = (b"\x84" + struct.pack("<H", LIST_RESPONSE) + struct.pack("<IIBIH", 20, 0, 0, 1, 5)
                 + b"Alice" + struct.pack("<IIIHBI", 1234, 9, 9, 1, 0, 1))
     assert packet == expected
     assert bits == len(expected) * 8
@@ -135,7 +141,8 @@ def test_native_overall_response_field_order():
 def test_local_rank_is_one_based_and_missing_rank_is_minus_one():
     query = RankingRequest(LOCAL)
     packet, bits = encode_local_ranking(query, RankingRow("A", 123, 0))
-    assert packet == bytes.fromhex("84f50000000000010000000001000000")
+    assert packet == (b"\x84" + struct.pack("<H", LOCAL_RESPONSE)
+                      + struct.pack("<II", 0, 1) + b"\0" + struct.pack("<I", 1))
     assert bits == 128
     packet, _ = encode_local_ranking(query, None)
     assert packet[7:11] == b"\xff" * 4
@@ -147,7 +154,7 @@ def test_local_detail_has_one_bit_flag_and_unaligned_actor():
     packet, bits = encode_local_ranking(query, row)
     assert bits == 321
     r = BitReader(packet, bits)
-    assert r.read_bytes(3) == bytes.fromhex("84f300")
+    assert r.read_bytes(3) == b"\x84" + struct.pack("<H", LOCAL_DETAIL_RESPONSE)
     assert tuple(r.read_uint32_le() for _ in range(8)) == (7, 3, 99, 6, 7, 3, 4, 5)
     assert r.read_uint8() == 4
     assert r.read_bool()
@@ -221,7 +228,8 @@ def test_periods_without_activity_return_empty_boards(board):
     # test_ranking_boards.py); nobody has gained honor yet.
     _, _, _, dispatch = board
     assert read_page(dispatch(request_bytes(DETAIL, board=2))).rows == []
-    packet, bits, _ = dispatch(bytes.fromhex("8bf2000000000002"))
+    packet, bits, _ = dispatch(
+        b"\x8b" + struct.pack("<H", LOCAL_DETAIL) + b"\0\0\0\0\x02")
     r = BitReader(packet, bits)
     r.read_bytes(3)
     assert r.read_uint32_le() == 0
@@ -298,9 +306,12 @@ def test_pvp_scores_survive_database_reload_and_missing_fields_default(tmp_path)
         reloaded.close()
 
 
-POSITION_TELEMETRY = bytes.fromhex(
-    "8be90005c2eb0b00806f7610e0793fdaf8933b542c483b7fdfca3d21006542837041c2"
-    "000000005c5ba63300000000")
+POSITION_TELEMETRY = (
+    b"\x8b" + struct.pack("<H", CLIENT_CURRENT_POSITION_FRAME_INFO_COMMAND)
+    + bytes.fromhex(
+        "05c2eb0b00806f7610e0793fdaf8933b542c483b7fdfca3d21006542837041c2"
+        "000000005c5ba63300000000")
+)
 
 
 def test_recorded_position_telemetry_is_diagnostic_only(board):
@@ -310,7 +321,8 @@ def test_recorded_position_telemetry_is_diagnostic_only(board):
     position = session.gameplay_last_move
     session.current_message_bit_length = len(POSITION_TELEMETRY) * 8
     server._on_char_op(session, POSITION_TELEMETRY)
-    value = session.gameplay_client_command_state[0xE9]
+    value = session.gameplay_client_command_state[
+        CLIENT_CURRENT_POSITION_FRAME_INFO_COMMAND]
     assert isinstance(value, ClientPositionFrameInfo)
     assert value.character_id == 200000005
     assert value.samples == ()

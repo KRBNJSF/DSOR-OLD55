@@ -1,7 +1,6 @@
 """Restore legacy safe zones without classifying combat maps by their names."""
 from contextlib import closing
 import sqlite3
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,11 +11,6 @@ from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS, prepare
 from dso_server.protocol.character_selection import BitReader
 from dso_server.services.login_game import LoginGameServer
 from dso_server.services.character_server import CharacterServer
-
-
-@pytest.fixture(autouse=True)
-def legacy_wire_profile(monkeypatch):
-    monkeypatch.setenv('DSO_COMMAND_IDS', str(Path(__file__).resolve().parents[1] / 'docs/command_ids_rel225_13.json'))
 
 
 def load_packet(path, map_id, access_id=None, service_class=LoginGameServer):
@@ -82,12 +76,6 @@ def test_legacy_urban_alias_preserves_safe_zone_but_combat_variant_keeps_zero(tm
     assert load_packet(path, 'a0200_kingscity', 'city_access', service_class) == ('city_access', 3)
     assert load_packet(path, 'custom_hub_name', 'combat_access', service_class) == ('combat_access', 0)
     assert StaticGameDatabase(path).gameplay_map_ruleset('custom_hub_name') == 1
-
-
-@pytest.mark.parametrize('service_class', [LoginGameServer, CharacterServer])
-def test_modern_hub_wire_value_is_unchanged(monkeypatch, service_class):
-    monkeypatch.setenv('DSO_COMMAND_IDS', str(Path(__file__).resolve().parents[1] / 'docs/command_ids_rel261_1024.json'))
-    assert load_packet(DEFAULT_STATIC_DB_PATH, 'a0200_kingscity', service_class=service_class)[1] == 5
 
 
 @pytest.mark.parametrize('service_class,module', [

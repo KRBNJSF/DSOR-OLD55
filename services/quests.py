@@ -72,7 +72,6 @@ from dso_server.gameplay.quest_content import (
     apply_quest_event,
     explore_trigger_for_task,
     load_quest_catalog,
-    reconcile_quest_progress,
     task_counters,
 )
 from dso_server.paths import DEFAULT_QUESTS_PATH
@@ -979,8 +978,6 @@ class QuestService:
         }
         for quest_id, progress in s.gameplay_quest_log.items():
             quest = catalog.quest(quest_id)
-            if quest is not None:
-                reconcile_quest_progress(quest, progress)
         s.gameplay_dormant_quests = {}
         s.gameplay_quest_tracking = None
 

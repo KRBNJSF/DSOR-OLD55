@@ -1,11 +1,4 @@
-"""Database-owned map-access selection and monster difficulty state.
-
-R225 resolves a route directly from ``_Template_MapConfig``: one row identifies
-the access ID, map template, map type, difficulty, and level bounds. R261 moved
-those concerns into ``_Template_MapAccessGroup`` and ``_Template_MapTemplate``.
-The two models stay separate here because their IDs and difficulty semantics
-are not interchangeable.
-"""
+"""Database-owned R225 map-access selection and monster difficulty state."""
 
 from __future__ import annotations
 
@@ -14,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from dso_server.persistence import static_schema_compat as compat
-from dso_server.protocol.command_ids import is_release225
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.gameplay.parallel_world_rewards import is_parallel_world_map
 
@@ -71,13 +63,8 @@ def is_concrete_map_access(
     """
 
     with _open_read_only(static_database_path) as database:
-        table = (
-            "_Template_MapConfig"
-            if is_release225() or not compat.table_exists(database, "_Template_MapAccessGroup")
-            else "_Template_MapAccessGroup"
-        )
         return database.execute(
-            f"SELECT 1 FROM {table} WHERE Id=? LIMIT 1",
+            "SELECT 1 FROM _Template_MapConfig WHERE Id=? LIMIT 1",
             (str(request_map_id),),
         ).fetchone() is not None
 
@@ -88,16 +75,11 @@ def _physical_map_for_access_group(
 ) -> str:
     '''Resolve a logical access group to its shared physical map assets.'''
 
-    table = (
-        compat.MAP_TEMPLATE_TABLE
-        if compat.table_exists(database, compat.MAP_TEMPLATE_TABLE)
-        else compat.MAP_CONFIG_TABLE
-    )
     selected = compat.projection(
-        database, table, ("MapTemplate", "AccessGroup")
+        database, compat.MAP_CONFIG_TABLE, ("MapTemplate", "AccessGroup")
     )
     row = database.execute(
-        f"SELECT MapTemplate FROM (SELECT {selected} FROM {table}) "
+        f"SELECT MapTemplate FROM (SELECT {selected} FROM {compat.MAP_CONFIG_TABLE}) "
         "WHERE AccessGroup=? LIMIT 1",
         (str(access_group_id),),
     ).fetchone()
@@ -111,11 +93,7 @@ def map_teleport_access_group_override(
     """Return the access group exposed by a map's teleport access window."""
 
     with _open_read_only(static_database_path) as database:
-        table = (
-            compat.MAP_CONFIG_TABLE
-            if is_release225() or not compat.table_exists(database, compat.MAP_TEMPLATE_TABLE)
-            else compat.MAP_TEMPLATE_TABLE
-        )
+        table = compat.MAP_CONFIG_TABLE
         selected = compat.projection(
             database,
             table,
@@ -156,8 +134,8 @@ def _resolve_map_config_access(
     ).fetchone()
     if row is None:
         # A bare map template means its default access. MapConfig varies by
-        # difficulty, so choose the lowest available supported row, not an
-        # arbitrary R261 access-group alias.
+        # difficulty, so choose the lowest supported row rather than an
+        # arbitrary access row.
         row = database.execute(
             f"SELECT {selected} FROM _Template_MapConfig "
             "WHERE MapTemplate=? "
@@ -232,34 +210,6 @@ def _resolve_map_config_access(
     )
 
 
-def _default_heroic_access(
-    database: sqlite3.Connection,
-    physical_map_id: str,
-) -> tuple[str, str, int] | None:
-    """Return the first client-valid difficulty for a Heroic map.
-
-    Heroic map databases expose a difficulty-zero staging row, but the
-    client's gauntlet UI treats zero as ``InvalidMapDifficulty`` once the map
-    is loaded. Retail enters these maps through a positive-difficulty access
-    ID. Prefer difficulty one and retain a deterministic positive fallback.
-    """
-
-    row = database.execute(
-        """
-        SELECT Id, AccessGroup, Difficulty
-        FROM _Template_MapAccessGroup
-        WHERE AccessGroup=? AND CAST(Difficulty AS INTEGER)>0
-        ORDER BY CASE WHEN CAST(Difficulty AS INTEGER)=1 THEN 0 ELSE 1 END,
-                 CAST(Difficulty AS INTEGER), Id
-        LIMIT 1
-        """,
-        (str(physical_map_id),),
-    ).fetchone()
-    if row is None:
-        return None
-    return str(row[0]), str(row[1]), int(row[2])
-
-
 def resolve_map_access(
     static_database_path: str | Path,
     request_map_id: str,
@@ -277,18 +227,14 @@ def resolve_map_access(
         raise ValueError("scaling difficulty cannot be negative")
     parallel_world = is_parallel_world_map(request_map_id)
     if (
-        is_release225()
-        and scaling_difficulty > RELEASE225_MAX_MAP_DIFFICULTY
-        and not parallel_world
+        scaling_difficulty > RELEASE225_MAX_MAP_DIFFICULTY and (not parallel_world)
     ):
         raise ValueError(
             f"R225 supports scaling difficulties through "
             f"{RELEASE225_MAX_MAP_DIFFICULTY}; received {scaling_difficulty}"
         )
     if (
-        is_release225()
-        and parallel_world
-        and scaling_difficulty > RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY
+        parallel_world and scaling_difficulty > RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY
     ):
         raise ValueError(
             f"R225 Parallel World supports scaling difficulties through "
@@ -297,157 +243,12 @@ def resolve_map_access(
         )
 
     with _open_read_only(static_database_path) as database:
-        if is_release225() or not compat.table_exists(database, "_Template_MapAccessGroup"):
-            return _resolve_map_config_access(
-                database,
-                request_map_id,
-                player_level=player_level,
-                scaling_difficulty=scaling_difficulty,
-            )
-        row = database.execute(
-            """
-            SELECT mag.AccessGroup, mag.Difficulty,
-                   COALESCE(mt.MapTemplate, mag.AccessGroup)
-            FROM _Template_MapAccessGroup AS mag
-            LEFT JOIN _Template_MapTemplate AS mt
-              ON mt.AccessGroup=mag.AccessGroup
-            WHERE mag.Id=?
-            ORDER BY mt.rowid
-            LIMIT 1
-            """,
-            (request_map_id,),
-        ).fetchone()
-        if row is None:
-            direct_template = database.execute(
-                """
-                SELECT COALESCE(MapType, ''), COALESCE(AccessGroup, '')
-                FROM _Template_MapTemplate
-                WHERE MapTemplate=? LIMIT 1
-                """,
-                (request_map_id,),
-            ).fetchone()
-            direct_access_template = database.execute(
-                '''
-                SELECT MapTemplate
-                FROM _Template_MapTemplate
-                WHERE AccessGroup=?
-                ORDER BY rowid
-                LIMIT 1
-                ''',
-                (request_map_id,),
-            ).fetchone()
-            promoted = (
-                (request_map_id, request_map_id, 0)
-                if direct_template is None
-                and direct_access_template is not None
-                else _default_heroic_access(
-                    database,
-                    str(direct_template[1] or request_map_id),
-                )
-                if (
-                    direct_template is not None
-                    and str(direct_template[0]).casefold() == "heroic"
-                )
-                else None
-            )
-            if promoted is None:
-                return MapAccessSelection(
-                    request_map_id,
-                    request_map_id,
-                    request_map_id,
-                    0,
-                    scaling_difficulty,
-                    None,
-                )
-            request_map_id, access_group_id, map_difficulty = promoted
-            physical_map_id = _physical_map_for_access_group(
-                database, access_group_id
-            )
-        else:
-            access_group_id = str(row[0] or request_map_id)
-            physical_map_id = str(row[2] or access_group_id)
-            map_difficulty = int(row[1] or 0)
-
-        template = database.execute(
-            """
-            SELECT MonsterScaleLevel, IgnoreDifficultySelection,
-                   COALESCE(MapType, '')
-            FROM _Template_MapTemplate
-            WHERE AccessGroup=? OR MapTemplate=?
-            ORDER BY CASE WHEN AccessGroup=? THEN 0 ELSE 1 END, rowid
-            LIMIT 1
-            """,
-            (access_group_id, physical_map_id, access_group_id),
-        ).fetchone()
-        if (
-            template is not None
-            and str(template[2]).casefold() == "heroic"
-            and map_difficulty <= 0
-        ):
-            promoted = _default_heroic_access(database, access_group_id)
-            if promoted is None:
-                raise ValueError(
-                    f"heroic map {physical_map_id!r} has no positive "
-                    "difficulty access"
-                )
-            request_map_id, access_group_id, map_difficulty = promoted
-            physical_map_id = _physical_map_for_access_group(
-                database, access_group_id
-            )
-
-        difficulty = database.execute(
-            """
-            SELECT MonsterLevelPlus
-            FROM _Template_MapDifficulty
-            WHERE CAST(Id AS INTEGER)=? LIMIT 1
-            """,
-            (map_difficulty,),
-        ).fetchone()
-        if difficulty is None:
-            raise ValueError(
-                f"map access {request_map_id!r} uses unknown difficulty "
-                f"{map_difficulty}"
-            )
-        level_plus = int(difficulty[0] or 0)
-
-        # A map is level-scaled when its access group exposes difficulty
-        # choices or its template explicitly owns a scaling level.  The
-        # selected MapDifficulty adds the exact offset seen in retail
-        # (the captured R261 flow used level 100 + difficulty 3's 15 =
-        # monster level 115). The active R225 player-level cap is applied
-        # below before that authored offset is added.
-        scaled = bool(
-            map_difficulty
-            or (
-                template is not None
-                and int(template[1] or 0) != 0
-            )
+        return _resolve_map_config_access(
+            database,
+            request_map_id,
+            player_level=player_level,
+            scaling_difficulty=scaling_difficulty,
         )
-        monster_level = (
-            min(PLAYER_LEVEL_CAP, max(1, int(player_level))) + level_plus
-            if scaled else None
-        )
-
-        factor = database.execute(
-            """
-            SELECT 1 FROM _Template_DifficultyFactors
-            WHERE CAST(Id AS INTEGER)=? LIMIT 1
-            """,
-            (scaling_difficulty,),
-        ).fetchone()
-        if factor is None:
-            raise ValueError(
-                f"unknown scaling difficulty {scaling_difficulty}"
-            )
-
-    return MapAccessSelection(
-        request_map_id,
-        physical_map_id,
-        access_group_id,
-        map_difficulty,
-        scaling_difficulty,
-        monster_level,
-    )
 
 
 @dataclass(frozen=True)

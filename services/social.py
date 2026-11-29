@@ -225,7 +225,7 @@ class SocialService:
                     getattr(viewer_session, "gameplay_remote_actor_id", 0)
                     or 0
                 )
-                if is_release225() and actor_id:
+                if actor_id:
                     return actor_id
             return LOCAL_PLAYER_ACTOR_ID
         viewer = next(

@@ -6,9 +6,7 @@ import unittest
 
 import pytest
 
-from dso_server.persistence import ranking_state
-from dso_server.persistence.ranking_state import RankingStateStore
-from dso_server.services import commerce, ranking
+from dso_server.services import ranking
 from dso_server.services.character_server import CharacterServer
 from dso_server.tests.fixtures.characters import character_profile, character_server
 from dso_server.tests.test_achievement_rewards import amount, initialize
@@ -51,146 +49,10 @@ def schedule(server, *events):
     server._ranking_event_catalog = lambda: SimpleNamespace(events=tuple(events))
 
 
-def fp_event(event_id=77):
-    return FakeEvent(event_id, "event_fracturedplanes_rank_start",
-                     NOW - timedelta(hours=1), NOW + timedelta(hours=1))
-
-
 def login(world, identity):
     session = initialize(world.server, identity)
     world.online.append(session)
     return session
-
-
-def floors(world, period, values):
-    store = world.server._ranking_store()
-    for identity, floor, remaining in values:
-        store.improve_score("fp", period, identity, score=floor, tiebreak=remaining,
-                            stats=(floor, remaining))
-
-
-def claims(world, identity):
-    return world.server.account_store.get(identity).timed_offer_purchases
-
-
-# ---------------------------------------------------------------------------
-# Fractured Planes ranking period
-# ---------------------------------------------------------------------------
-
-def test_high_score_settlement_rewards_places_and_emits_rank_once(world):
-    server = world.server
-    schedule(server, fp_event())
-    first = login(world, FIRST)
-    server._ranking_tick(OPEN)
-    server._ranking_record_fractured_planes_floor(first, 20, None)
-    floors(world, "event:77", ((SECOND, 12, 30), (THIRD, 0, 0)))
-    server._ranking_tick(ENDED)
-
-    store = server._ranking_store()
-    history = store.history("fp.group", "event:77")
-    assert [(row.rank, row.character_id, row.stats) for row in history] == [
-        (1, FIRST, (20, 0)), (2, SECOND, (12, 30))]        # Floor 0 is not ranked.
-    entitlements = {value.character_id: value for value in store.entitlements()}
-    assert set(entitlements) == {FIRST, SECOND}
-    assert entitlements[FIRST].items == (("fp_box_01", 1),)
-    assert entitlements[SECOND].items == (("fp_box_02", 1),)
-    # Online winner: granted, saved with its claim, rank fed to achievements.
-    assert amount(first, "fp_box_01") == 1
-    assert entitlements[FIRST].reward_status == entitlements[FIRST].achievement_status == "delivered"
-    assert claims(world, FIRST)["ranking-reward:fp.group:event:77"] == 1
-    assert claims(world, FIRST)["ranking-achievement:fp.group:event:77"] == 1
-    assert world.feeds == [(FIRST, "highscoreranking", ("1",))]
-    assert first.gameplay_achievements["fracturedplanes_rank3"].progress == 1
-    # Offline runner-up keeps both pending.
-    assert entitlements[SECOND].pending
-    # Replayed ticks change nothing.
-    receipt = store.settlement("fp.season", "event:77")
-    server._ranking_tick(ENDED)
-    server._ranking_tick(ENDED + timedelta(minutes=5))
-    assert store.settlement("fp.season", "event:77") == receipt
-    assert amount(first, "fp_box_01") == 1
-    assert world.feeds == [(FIRST, "highscoreranking", ("1",))]
-
-
-def test_offline_place_is_delivered_at_next_login_exactly_once(world):
-    server = world.server
-    schedule(server, fp_event())
-    server._ranking_tick(OPEN)
-    floors(world, "event:77", ((SECOND, 9, 10),))
-    server._ranking_tick(ENDED)
-    second = initialize(server, SECOND)
-    server._ranking_on_map_entered(second)
-    assert amount(second, "fp_box_01") == 1
-    assert world.feeds == [(SECOND, "highscoreranking", ("1",))]
-    assert server._ranking_store().entitlements(pending_only=True) == ()
-    # A relog replays nothing: the claims travelled with the inventory.
-    again = initialize(server, SECOND)
-    server._ranking_on_map_entered(again)
-    assert amount(again, "fp_box_01") == 1
-    assert len(world.feeds) == 1
-
-
-def test_full_inventory_keeps_the_reward_pending_until_space(world, monkeypatch):
-    server = world.server
-    schedule(server, fp_event())
-    server._ranking_tick(OPEN)
-    floors(world, "event:77", ((SECOND, 9, 10), (FIRST, 5, 10)))
-    server._ranking_tick(ENDED)
-    second = initialize(server, SECOND)
-    with monkeypatch.context() as patch:
-        def full(*args, **kwargs):
-            raise ValueError("ordinary inventory storage is full")
-        patch.setattr(commerce, "add_purchased_item", full)
-        server._ranking_on_map_entered(second)
-    pending = server._ranking_store().entitlements(SECOND)[0]
-    assert pending.reward_status == "pending" and "full" in pending.last_error
-    assert pending.achievement_status == "delivered"     # The rank event is independent.
-    assert amount(second, "fp_box_01") == 0
-    server._ranking_on_map_entered(second)
-    assert amount(second, "fp_box_01") == 1
-    assert server._ranking_store().entitlements(SECOND, pending_only=True) == ()
-    assert world.feeds == [(SECOND, "highscoreranking", ("1",))]
-
-
-def test_settlement_interrupted_mid_transaction_leaves_nothing_and_reruns(world, monkeypatch):
-    server = world.server
-    schedule(server, fp_event())
-    server._ranking_tick(OPEN)
-    floors(world, "event:77", ((FIRST, 3, 1), (SECOND, 2, 1)))
-    original = ranking_state._encode
-    calls = []
-
-    def crash(values):
-        calls.append(1)
-        if len(calls) == 2:                              # Second history row.
-            raise RuntimeError("power cut")
-        return original(values)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ranking_state, "_encode", crash)
-        with pytest.raises(RuntimeError):
-            server._ranking_settle("fp.season", "event:77", ENDED)
-    store = server._ranking_store()
-    assert store.settlement("fp.season", "event:77") is None
-    assert store.history("fp.group", "event:77") == ()
-    assert store.entitlements() == ()
-    assert store.period("fp.season", "event:77").state == "open"
-    # A restart (fresh store on the same file) settles it completely, once.
-    server.ranking_store = RankingStateStore(store.path)
-    server._ranking_tick(ENDED)
-    assert server.ranking_store.settlement("fp.season", "event:77")[1] == 2
-    assert server._ranking_settle("fp.season", "event:77", ENDED) is False
-    assert len(server.ranking_store.entitlements()) == 2
-
-
-def test_removed_schedule_entry_does_not_settle(world):
-    server = world.server
-    schedule(server, fp_event())
-    server._ranking_tick(OPEN)
-    floors(world, "event:77", ((FIRST, 3, 1),))
-    schedule(server)
-    server._ranking_tick(ENDED)
-    assert server._ranking_store().settlement("fp.season", "event:77") is None
 
 
 # ---------------------------------------------------------------------------
@@ -233,9 +95,9 @@ def test_pve_season_settles_solo_and_group_overall_tables(world):
     server._ranking_tick(ENDED)
     rewards = {(value.board, value.character_id): value.items for value in store.entitlements()}
     assert rewards == {
-        ("pve.overall.0", FIRST): (("box_leaderboard_overall_1st_2026", 1),),
-        ("pve.overall.0", SECOND): (("box_leaderboard_overall_2nd_2026", 1),),
-        ("pve.overall.1", THIRD): (("box_leaderboard_overall_group_1st_2026", 1),),
+        ("pve.overall.0", FIRST): (("box_leaderboard_overall_1st", 1),),
+        ("pve.overall.0", SECOND): (("box_leaderboard_overall_2nd", 1),),
+        ("pve.overall.1", THIRD): (("box_leaderboard_overall_group_1st", 1),),
     }
     assert [(row.character_id, row.stats) for row in store.history("pw.0.0", "event:99")] == [
         (FIRST, (900, 1, 2, 3, 600, 100, 1, 5, 3)), (SECOND, (800, 1, 2, 3, 600, 100, 1, 5, 3))]

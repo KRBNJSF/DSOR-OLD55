@@ -779,9 +779,8 @@ class CombatResolutionService:
     def _socketed_item_set_evaluation(s: Session):
         """The set evaluation with the zero-chance rules jewels enable.
 
-        See ``item_set_procs.with_socket_overrides``: Jewel of Glory's
-        ``mod`` rules must reach the set's program bookkeeping, not only the
-        skill column.
+        ``item_set_procs.with_socket_overrides`` keeps set-program bookkeeping
+        aligned with the modified skill column.
         """
 
         return with_set_socket_overrides(
@@ -997,7 +996,7 @@ class CombatResolutionService:
             # detailed replacement as already present; the following stale-id
             # cleanup then removes the only visible effect.
             field_26=bool(stack_index > 0),
-            field_39=(definition.resource_id == "mercenary_ember_knight_overheated"),
+            field_39=False,
             has_details=True,
             values=tuple(definition.values),
             field_38=False,
@@ -1401,9 +1400,8 @@ class CombatResolutionService:
         status effect (``_victim_effect_command_transactions`` skips zero
         durations): the client hosts it on the victim for one application
         after its ``DE`` delay and applies its ``AuraEffectId`` children to
-        the actors around it. This handles Jewel of Glory's receiver-hosted
-        explosion, Explosive Arrow's location-authored blast, and the Marked
-        armor shred (``ranger_explosive_shot_shredarmor_aura``). Only the
+        the actors around it. This handles receiver-hosted effects, skill
+        location blasts, and aura-delivered debuffs. Only the
         caster's own session resolves them, once.
         ``KeepOnDeath`` auras still go off when the hit was lethal.
         """
@@ -1733,9 +1731,9 @@ class CombatResolutionService:
         )
         if not receivers:
             return
-        from dso_server.services.endless_tower_buffs import tower_damage_range
+        from dso_server.services.player_damage import player_damage_range
         active_sources = CharacterService._active_skill_modifier_sources(s)
-        damage_range = tower_damage_range(
+        damage_range = player_damage_range(
             combat.encounter.static_database_path, s,
             active_sources,
         )
@@ -1969,9 +1967,8 @@ class CombatResolutionService:
                     CharacterService._refresh_player_combat_vitals(
                         recipient, inventory_changed=False,
                     )
-        # The host shows the aura for one tick so the client plays its
-        # Done sequence (ranger_explosiveshot_explosion_bgh_jewel2026, the
-        # blast itself); one tick is not zero, so it does not explode again.
+        # Show the host aura for one tick so the client plays its Done
+        # sequence; one tick is not zero, so the effect does not repeat.
         if target_context == "host":
             shown = replace(definition, duration_ticks=1, delay_ticks=0)
             resolutions = tuple(
@@ -1989,8 +1986,7 @@ class CombatResolutionService:
 
         131 status rows are Causer-hosted; in skill victim columns they are
         the hitter's own on-hit buffs (``skill_mightystab_buff_attackspeed``,
-        ``skill_frostwind_buff_iceball_damage``,
-        ``SetLight2026_dwarf_SimpleShot_trig``).  Minion hits already keep
+        ``skill_frostwind_buff_iceball_damage``). Minion hits already keep
         them on the minion (LocalCombatState._apply_summon_causer_effects).
         Only the caster's own session applies them -- every viewer runs this
         transaction, but only one maps the source to itself. Stackable
@@ -2240,7 +2236,6 @@ class CombatResolutionService:
             minion_effects = []
             set_programs = []
             instant_programs = []
-            stack_transitions = []
             refreshed_managed_aura_effect_ids = set()
             refreshed_managed_aura_expiries = []
             applied_at = time.perf_counter()
@@ -2259,7 +2254,7 @@ class CombatResolutionService:
                 if duration <= 0 and not instant_cooldown and not native_permanent:
                     if definition.item_set_program:
                         # Nothing to install, but its Start program still
-                        # runs (Jewel of Glory's warrior trigger).
+                        # runs.
                         instant_programs.append(definition)
                     continue
                 if int(definition.effect_id) in consumed_this_batch:
@@ -2527,25 +2522,6 @@ class CombatResolutionService:
                     periodic_effects.append((instance_id, definition))
                 if definition.item_set_program:
                     set_programs.append((instance_id, definition))
-                before_stack_count = (
-                    len(active_stacks)
-                    if stacked_effect
-                    else (
-                        min(int(previous.field_18) + 1, max_stack_size)
-                        if previous else 0
-                    )
-                )
-                after_stack_count = (
-                    min(
-                        len(active_stacks) + (0 if capped_refresh else 1),
-                        max_stack_size,
-                    )
-                    if stacked_effect
-                    else min(stack_index + 1, max_stack_size)
-                )
-                stack_transitions.append((
-                    definition, before_stack_count, after_stack_count,
-                ))
             if removals:
                 commands.append(
                     StatusEffectServerCommand(
@@ -2580,10 +2556,6 @@ class CombatResolutionService:
             from dso_server.services.item_set_programs import run_instant_item_set_programs
             finish_effect_step(run_instant_item_set_programs, s, tuple(instant_programs),
                                server_tick=server_tick)
-        if stack_transitions:
-            from dso_server.services.item_set_events import dispatch_item_set_max_stack
-            for definition, before, after in stack_transitions:
-                finish_effect_step(dispatch_item_set_max_stack, s, definition, before, after, server_tick=server_tick)
         if commands:
             if pre_removals:
                 commands.insert(

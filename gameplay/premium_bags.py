@@ -2,14 +2,13 @@
 
 from dataclasses import dataclass
 
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
 
 
 # The client layouts use four rows of seven slots for inventory and eight
 # rows of five for the bank (Inventory/BankExtensionSlotAmount in _Globals).
 PREMIUM_INVENTORY_SLOTS = 28
-PREMIUM_STORAGE_SLOTS = 20 if is_release225() else 40
+PREMIUM_STORAGE_SLOTS = 20
 
 
 @dataclass(frozen=True)

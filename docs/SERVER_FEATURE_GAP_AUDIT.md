@@ -1,5 +1,10 @@
 # Server feature gap audit — 2026-10-26
 
+> Historical snapshot based on the release261 client and server tree. It is
+> superseded for this repository: the current server is pinned to release225_13,
+> and R261-only systems described below have since been removed. See
+> `CLIENT_REL225_13.md` and `REL225_IMPLEMENTATION_STATUS.md` for current scope.
+
 Compared `C:\game-client` with the current working tree at
 `C:\server`. The original audit was read-only;
 implementation follow-ups and their verification are recorded below.

@@ -12,7 +12,7 @@ Target: release225_13 x64, SHA-256
   literal opcode.
 - `tools/audit_rel225_coverage.py` indexes all 317 recovered commands against
   AST `command_id` calls and saved native serializer addresses. At this pass,
-  228 commands have resolution sites and 89 have no such site. These counts
+  236 commands have source references and 81 have no such site. These counts
   do **not** establish implemented dispatch, correct layouts or feature parity.
   See `rel225_command_coverage.json`; verification flags are deliberately false.
 - Legacy skill talents use `StatusEffectId`, with no `MaxLevel`, `GroupId`,
@@ -27,7 +27,7 @@ Target: release225_13 x64, SHA-256
   Source: `client_rel225_13_serializers.json` for the identified executable,
   corroborated by local PE/Capstone inspection of the string writer. The R225
   codec now treats a request as one rank and rejects extra trailing words.
-  Later profiles retain their rank-delta field.
+  This server accepts only the R225 request layout.
 - `_Template_TalentXPLevelSkill` does not exist in the legacy database. The
   fallback mirrors the available authored skill progression curve: one point
   per character level, including level 1. This prevents the server from

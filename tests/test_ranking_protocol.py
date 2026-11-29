@@ -1,9 +1,9 @@
-"""Leaderboard request/response layouts against the R261_1024 decoders.
+"""Leaderboard request/response layouts for the R225 client.
 
 Requests are built the way the client's generated encoders write them and
 responses are read back field by field in the order of the client decoders
 (``ranking_protocol`` module docstring lists the addresses), including the
-trailing actor every Ranking/high-score response carries.
+trailing actor every Ranking response carries.
 """
 
 import struct
@@ -14,7 +14,7 @@ from dso_server.protocol.character_selection import BitReader
 from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID
 from dso_server.protocol import ranking_protocol as rp
 from dso_server.protocol.ranking_protocol import (
-    HighScoreEntry, ParallelWorldRow, ParallelWorldSummary, RankingRequest,
+    ParallelWorldRow, ParallelWorldSummary, RankingRequest,
     RankingRow, decode_ranking_request,
 )
 
@@ -34,10 +34,6 @@ def overall_list(*, start=0, count=10, context=9, flags=1, class_id=4, board_typ
     return (header(rp.OVERALL_USER_RANKING_INFO_COMMAND)
             + struct.pack("<IIIH", start, count, context, flags)
             + bytes((class_id, board_type)))
-
-
-def all_data(class_id=4):
-    return header(rp.GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND) + struct.pack("<i", class_id)
 
 
 def response_reader(packet, command):
@@ -61,10 +57,7 @@ def test_every_client_ranking_query_is_routed_and_updates_are_rejected():
         rp.PARALLEL_WORLD_USER_RANKING_INFO_COMMAND,
         rp.PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND,
         rp.OVERALL_USER_RANKING_INFO_COMMAND, rp.OVERALL_LOCAL_USER_RANKING_INFO_COMMAND,
-        rp.GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND,
     }
-    if rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND != UNAVAILABLE_COMMAND_ID:
-        queries.add(rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND)
     assert queries <= rp.RANKING_REQUEST_COMMANDS
     assert UNAVAILABLE_COMMAND_ID not in rp.RANKING_REQUEST_COMMANDS
     for command in (rp.HONOR_RANKING_MATCH_UPDATE_COMMAND, rp.HONOR_RANKING_UPDATE_COMMAND,
@@ -82,7 +75,7 @@ def test_parallel_world_list_request_fields_in_client_order():
         rp.PARALLEL_WORLD_USER_RANKING_INFO_COMMAND, 20, 10, 0x1234, 0x21, 2, 8, 3, 1)
 
 
-def test_parallel_world_local_overall_and_high_score_requests():
+def test_parallel_world_local_and_overall_requests():
     local = decode_ranking_request(
         header(rp.PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND)
         + struct.pack("<I", 77) + bytes((5, 1)))
@@ -92,10 +85,6 @@ def test_parallel_world_local_overall_and_high_score_requests():
     overall_local = decode_ranking_request(
         header(rp.OVERALL_LOCAL_USER_RANKING_INFO_COMMAND) + struct.pack("<I", 3) + b"\x00")
     assert (overall_local.context, overall_local.board_type) == (3, 0)
-    assert decode_ranking_request(all_data(2)).class_id == 2
-    if rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND != UNAVAILABLE_COMMAND_ID:
-        group = decode_ranking_request(header(rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND))
-        assert group.command_id == rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND
 
 
 @pytest.mark.parametrize("packet", [
@@ -108,9 +97,6 @@ def test_parallel_world_local_overall_and_high_score_requests():
     pw_list() + b"\x00",
     overall_list(board_type=2),
     overall_list(class_id=9),
-    all_data(-1),
-    all_data(5),
-    all_data()[:-1],
     header(rp.PARALLEL_WORLD_LOCAL_USER_RANKING_INFO_COMMAND) + struct.pack("<I", 0) + bytes((0, 2)),
 ])
 def test_out_of_range_selectors_and_framing_are_rejected(packet):
@@ -172,30 +158,6 @@ def test_overall_page_and_local_rank_match_client_decoders():
     r = response_reader(rp.encode_overall_local(local, None),
                         rp.OVERALL_LOCAL_USER_RANKING_RESPONSE_COMMAND)
     assert r.read_uint32_le() == 4 and r.read_uint32_le() == 0xFFFFFFFF
-
-
-def read_high_score_arrays(r):
-    floors = [r.read_uint32_le() for _ in range(r.read_uint32_le())]
-    times = [r.read_uint32_le() for _ in range(r.read_uint32_le())]
-    names = [r.read_string() for _ in range(r.read_uint32_le())]
-    return floors, times, names
-
-
-def test_high_score_results_carry_parallel_arrays_and_echo_the_class():
-    entries = (HighScoreEntry("Dora", 12, 95), HighScoreEntry("Emil", 12, 40),
-               HighScoreEntry("Finn", 3, 410))
-    r = response_reader(rp.encode_high_score_all_data(2, entries),
-                        rp.GET_HIGH_SCORE_RANK_ALL_DATA_RESULT_COMMAND)
-    assert r.read_uint32_le() == 2
-    assert read_high_score_arrays(r) == ([12, 12, 3], [95, 40, 410], ["Dora", "Emil", "Finn"])
-    finish(r)
-    r = response_reader(rp.encode_high_score_group_data(entries[:1]),
-                        rp.GET_HIGH_SCORE_RANK_GROUP_DATA_RESULT_COMMAND)
-    assert read_high_score_arrays(r) == ([12], [95], ["Dora"])
-    finish(r)
-    r = response_reader(rp.encode_high_score_group_data(()),
-                        rp.GET_HIGH_SCORE_RANK_GROUP_DATA_RESULT_COMMAND)
-    assert read_high_score_arrays(r) == ([], [], [])
 
 
 def test_encoders_refuse_mismatched_requests():

@@ -779,9 +779,9 @@ class SocketEffectService:
                 # player stats; gating this on it left socket-only users at
                 # the (1, 1) fallback, making meteor and other location
                 # procs effectively deal no damage.
-                from dso_server.services.endless_tower_buffs import tower_damage_range
+                from dso_server.services.player_damage import player_damage_range
 
-                location_damage_range = tower_damage_range(
+                location_damage_range = player_damage_range(
                     combat.encounter.static_database_path, s,
                     CharacterService._active_skill_modifier_sources(s),
                 )

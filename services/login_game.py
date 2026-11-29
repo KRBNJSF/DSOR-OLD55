@@ -449,7 +449,7 @@ class LoginGameServer(DispatchService, LoginServer):
             CharacterServer._handle_spatial_skill(s, payload)
         elif command_id == INVENTORY_ITEM_ACTION_COMMAND:
             CharacterServer._handle_inventory_item_action(self, s, payload)
-        elif is_release225() and command_id == GLYPH_REMOVAL_COMMAND:
+        elif command_id == GLYPH_REMOVAL_COMMAND:
             CharacterServer._handle_glyph_removal(self, s, payload)
         elif command_id == PICKUP_ITEM_COMMAND:
             CharacterServer._handle_pickup_item(s, payload)
@@ -552,8 +552,7 @@ class LoginGameServer(DispatchService, LoginServer):
         elif command_id == DESELECT_TALENT_COMMAND:
             CharacterServer._handle_deselect_talent(self, s, payload)
         elif (
-            not is_release225()
-            and command_id == UNLOCK_SKILL_TALENT_PRESELECTION_COMMAND
+            False
         ):
             CharacterServer._handle_unlock_skill_talent_preselection(
                 self, s, payload
@@ -574,13 +573,6 @@ class LoginGameServer(DispatchService, LoginServer):
             CharacterServer._handle_quest_trigger_signal(self, s, payload)
         elif command_id == STAGING_SIGNAL_COMMAND:
             CharacterServer._handle_staging_signal(self, s, payload)
-        elif not is_release225() and command_id == 0x0170:
-            CharacterServer._accept_gameplay_state_command(s, command_id)
-            CharacterServer._send_fractured_planes_effect_choices(self, s)
-        elif not is_release225() and command_id == 0x0174:
-            CharacterServer._handle_fractured_planes_first_clear_acceptance(
-                self, s, payload
-            )
         elif command_id in {
             GUILD_MOTD_REQUEST_COMMAND, CHAT_CLIENT_LOGGED_IN_COMMAND, CLIENT_AVERAGE_FRAME_INFO_COMMAND, CLIENT_LOG_EVENT_COMMAND,
         }:

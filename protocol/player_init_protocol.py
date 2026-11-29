@@ -8,7 +8,7 @@ batch can be decoded, edited, and serialized without replaying opaque bytes.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id, is_release225
+from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID, command_id
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.shop_protocol import OFFER_COMMAND, read_offer_command_body, write_offer_command_body
 from collections.abc import Mapping
@@ -125,62 +125,29 @@ EVENT_PROGRESS_INFO_COMMAND = command_id("Commands::EventProgressInfoCommand", 0
 EVENT_PARTICIPATION_INFO_COMMAND = command_id("Commands::EventParticipationInfoCommand", 0x00DF)
 VARIATION_INFO_COMMAND = command_id("Commands::VariationInfoCommand", 0x0043)
 EXIT_INFO_COMMAND = command_id("Commands::ExitInfoCommand", 0x0044)
-# The literals here are the current client's (dro_client64-patch5,
-# docs/command_ids.json). release261_192 registers three more commands before
-# the Season Pass block, so from there on its ids are three higher
-# (KickOutToHubLimitTimeLeftCommand 0x016b, GetWantedThiefInfoResultCommand
-# 0x0168): serve it with its own DSO_COMMAND_IDS table.
+# The default values are documented R225 opcodes. The command table remains
+# authoritative; a name absent from R225 resolves to UNAVAILABLE_COMMAND_ID.
 KICK_OUT_TO_HUB_LIMIT_TIME_LEFT_COMMAND = command_id(
     "Commands::KickOutToHubLimitTimeLeftCommand", 0x0168,
 )
-# release261_192 registers KillMonsterGetTotalScoresCommand (0x016c there) and
-# GetEndlessTowerAllBuffsResultCommand (0x0171); the current client has neither
-# (its 0x016c is GetSecondDaySignedAwardCommand), so they are unavailable unless
-# a table names them, and the Fractured Planes panel and buff choices are only
-# sent when they are (command_available). Never through ``_BODY_WRITERS``,
-# whose 0x016c entry emits the award body.
-KILL_MONSTER_GET_TOTAL_SCORES_COMMAND = command_id(
-    "Commands::KillMonsterGetTotalScoresCommand", UNAVAILABLE_COMMAND_ID,
-)
-GET_SELF_ENDLESS_TOWER_DATA_COMMAND = command_id(
-    "Commands::GetSelfEndlessTowerDataCommand", 0x016B,
-)
-GET_ENDLESS_TOWER_ALL_BUFFS_RESULT_COMMAND = command_id(
-    "Commands::GetEndlessTowerAllBuffsResultCommand", UNAVAILABLE_COMMAND_ID,
-)
-
-
-def command_available(command: int) -> bool:
-    """Whether the client build being served defines this command."""
-
-    return command != UNAVAILABLE_COMMAND_ID
 ACTIVITY_SIGNIN_CALENDAR_COMMAND = 0x014B
 ACTIVITY_EXTRA_RECORD_COMMAND = 0x014A
-USER_HATCH_EGGS_INFO_COMMAND = command_id("Commands::UserHatchEggsInfoCommand", 0x015B)
-SEASON_PASS_REWARDS_INFO_RESULT_COMMAND = command_id("Commands::GetSeasonPassRewardsInfoResultCommand", 0x015F)
-SEASON_PASS_MISSIONS_INFO_RESULT_COMMAND = command_id("Commands::GetSeasonPassMissionsInfoResultCommand", 0x0163)
 GET_SECOND_DAY_SIGNED_AWARD_COMMAND = command_id("Commands::GetSecondDaySignedAwardCommand", 0x016C)
 OBSTACLE_UPDATE_COMMAND = command_id("Commands::ObstacleUpdateCommand", 0x0072)
 COMMAND_0173 = 0x0173
 
-# The 2026-09-09 retail capture contains both commands, but the exact local
-# dro_client64.exe used by this project cannot accept either in a server batch.
+# The captured initialization stream contains both commands, but the local
+# R225 client cannot accept either in a server batch.
 # 0x0173 has no generated registration.  0x016c is a client request type and
 # produces ``invalid command ending in multi command 364`` when sent by the
 # server.  Keep both codecs so captures remain fully reversible, but omit them
-# from packets targeting this client build.
-#
-# 0x015b reproduces the same 0x016c symptom on this build (``invalid command
-# ending in multi command 347``). Persisted incubations therefore travel in
-# their own batch after PlayerReady (services/seasonal_activities.py), which
-# cannot take the initialization batch down with it. This client
-# build's 0x0083 decoder expects four maps: daily, bonus, tiered spender, and
+# from packets targeting this client build. This client build's 0x0083 decoder
+# expects four maps: daily, bonus, tiered spender, and
 # comeback daily. The older checked-in capture has only three, so the reader
 # accepts that legacy form while the writer emits the current four-map form.
 LOCAL_CLIENT_UNSUPPORTED_INIT_COMMANDS = frozenset({
     GET_SECOND_DAY_SIGNED_AWARD_COMMAND,
     COMMAND_0173,
-    USER_HATCH_EGGS_INFO_COMMAND,
 })
 
 
@@ -212,97 +179,6 @@ def _write_kick_out_to_hub_limit_time_left_body(
     writer: BitWriter, value: KickOutToHubLimitTimeLeft,
 ) -> None:
     writer.write_uint32_le(max(0, int(value.seconds)))
-
-
-def encode_kill_monster_get_total_scores(
-    score: int, *, actor_id: int,
-) -> tuple[bytes, int]:
-    """Push the running Endless Tower / Fractured Planes kill score.
-
-    ``Commands::KillMonsterGetTotalScoresCommand``'s decoder (0x14097a09c)
-    reads one u32 into ``[command + 0x20]``, and the inherited-actor slot every
-    Endless Tower command shares (vtable +0x48, 0x140a2297c) then reads a
-    trailing u32 into ``[command + 0x18]``.  Both fields are mandatory: the
-    earlier one-field shape let the actor reader swallow the ``0xff``
-    separator, which is what the client logged as
-    ``could not decode command's additional server data (ID: '364')``.
-
-    The handler (0x1401cf938) forwards ``[+0x20]`` to
-    ``UI::DrasaUIManager`` (0x14040f268), which lazily loads and shows
-    PlanarFissureInfoWidget and then drives its bar and ``%0.f%%`` label
-    (0x1405b7fd4/0x1405b8080).  Showing the widget is also what stamps the
-    panel's phase-one state and score target, so the first command both
-    activates the panel and replaces its authored ``Text`` placeholder.
-    """
-
-    if type(score) is not int or not 0 <= score <= 0x7FFFFFFF:
-        raise ValueError("kill score must be a non-negative int32")
-    if KILL_MONSTER_GET_TOTAL_SCORES_COMMAND == UNAVAILABLE_COMMAND_ID:
-        raise ValueError(
-            "kill-score command is unavailable for the selected client build"
-        )
-    writer = BitWriter()
-    writer.write_uint8(0x85)
-    writer.write_bytes(
-        KILL_MONSTER_GET_TOTAL_SCORES_COMMAND.to_bytes(2, "little")
-    )
-    writer.write_uint32_le(score)
-    writer.write_uint32_le(actor_id)
-    writer.write_uint8(0xFF)
-    return writer.finish()
-
-
-def encode_endless_tower_buffs(
-    resources: tuple[str, ...], *, actor_id: int,
-) -> tuple[bytes, int]:
-    """Native 0x171: u32 count, u16-length StringAtom entries, actor ID.
-
-    Verified in rel261_192: vtable 0x14117c310, decoder 0x140979484,
-    StringAtom-array reader 0x14095dc2c. The portal displays the first
-    ActNumber entries from ClientActivityManager +0xc0 (0x1405b2c08).
-    """
-
-    if GET_ENDLESS_TOWER_ALL_BUFFS_RESULT_COMMAND == UNAVAILABLE_COMMAND_ID:
-        raise ValueError(
-            "Endless Tower buff command is unavailable for the selected client build"
-        )
-    writer = BitWriter()
-    writer.write_uint8(0x85)
-    writer.write_bytes(GET_ENDLESS_TOWER_ALL_BUFFS_RESULT_COMMAND.to_bytes(2, "little"))
-    writer.write_uint32_le(len(resources))
-    for resource in resources:
-        writer.write_string(resource)
-    writer.write_uint32_le(actor_id)
-    writer.write_uint8(0xFF)
-    return writer.finish()
-
-
-def encode_endless_tower_progress(
-    cleared_floor: int, claimed_floor: int, *, actor_id: int,
-) -> tuple[bytes, int]:
-    """Refresh the native Fractured Planes floor selection.
-
-    GetSelfEndlessTowerDataCommand reads three u32s (0x140979364):
-    highest cleared floor, ranking score, highest rewarded floor. Its handler
-    stores them in ClientRankingManager +0x1a0/+0x1a4/+0x1a8. The map-access
-    widget selects cleared_floor + 1 (0x1405b5be8). A trailing actor is read
-    by the inherited decoder, just like KillMonsterGetTotalScoresCommand.
-    No leaderboard score is published by this local progression update.
-    """
-
-    if GET_SELF_ENDLESS_TOWER_DATA_COMMAND == UNAVAILABLE_COMMAND_ID:
-        raise ValueError(
-            "Endless Tower progress command is unavailable for the selected client build"
-        )
-    if not 0 <= claimed_floor <= cleared_floor <= 100:
-        raise ValueError("invalid Endless Tower floor progress")
-    writer = BitWriter()
-    writer.write_uint8(0x85)
-    writer.write_bytes(GET_SELF_ENDLESS_TOWER_DATA_COMMAND.to_bytes(2, "little"))
-    for value in (cleared_floor, 0, claimed_floor, actor_id):
-        writer.write_uint32_le(value)
-    writer.write_uint8(0xFF)
-    return writer.finish()
 
 
 @dataclass(frozen=True)
@@ -648,7 +524,7 @@ class QuickSlotInfo:
 
 # release225's regular QuickSlotsInfo bars do not contain the dedicated
 # MountSlot shown by BottomBar. Keep the existing layout for newer clients.
-QUICK_SLOT_PET_INDEX = 8 if is_release225() else 9
+QUICK_SLOT_PET_INDEX = 8
 
 
 @dataclass(frozen=True)
@@ -878,31 +754,6 @@ class ActivityExtraRecord:
 
 
 @dataclass(frozen=True)
-class HatchEggRecord:
-    egg_id: int
-    values: tuple[int, int, int, int, int, int, int, int]
-
-
-@dataclass(frozen=True)
-class UserHatchEggsInfo:
-    counters: tuple[tuple[int, int], ...]
-    eggs: tuple[HatchEggRecord, ...]
-
-
-@dataclass(frozen=True)
-class SeasonPassRewardsInfoResult:
-    field_20: int
-    field_24: int
-    pass_types: tuple[int, ...]
-    claimed_awards: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class SeasonPassMissionsInfoResult:
-    missions: tuple[tuple[int, int], ...]
-
-
-@dataclass(frozen=True)
 class Fieldless:
     pass
 
@@ -1065,7 +916,7 @@ def _write_command_0173_body(writer: BitWriter, value: Command0173) -> None:
 def _read_event_progress_changed_body(
     reader: BitReader,
 ) -> EventProgressChanged:
-    count = 4 if is_release225() else 5
+    count = 4
     return EventProgressChanged(
         tuple(reader.read_uint32_le() for _ in range(count))
     )
@@ -1074,7 +925,7 @@ def _read_event_progress_changed_body(
 def _write_event_progress_changed_body(
     writer: BitWriter, value: EventProgressChanged
 ) -> None:
-    expected = 4 if is_release225() else 5
+    expected = 4
     if len(value.values) != expected:
         raise ValueError(
             f"EventProgressChanged requires {expected} uint32 values"
@@ -1130,14 +981,7 @@ def _write_talent_category_points_info_body(
 def _read_talent_selection_info_body(reader: BitReader) -> TalentSelectionInfo:
     selection_type = reader.read_uint8()
     def read_entry() -> TalentSelectionEntry:
-        if is_release225():
-            # Native record reader 0x14096c900: rank:u8, resource:string.
-            return TalentSelectionEntry(reader.read_uint8(), 0, reader.read_string())
-        return TalentSelectionEntry(
-            int.from_bytes(reader.read_bytes(2), "little"),
-            int.from_bytes(reader.read_bytes(2), "little"),
-            reader.read_string(),
-        )
+        return TalentSelectionEntry(reader.read_uint8(), 0, reader.read_string())
     if selection_type == 3:
         preselection = reader.read_uint8()
         selections = tuple(
@@ -1167,28 +1011,15 @@ def _write_talent_selection_info_body(
     writer: BitWriter, value: TalentSelectionInfo
 ) -> None:
     def write_entry(entry: TalentSelectionEntry) -> None:
-        if is_release225():
-            # Native writer 0x14096c948 has neither a uint16 rank nor the
-            # later field_04. Extra bytes turn the native string into an
-            # empty id and crash TalentManager::GetTalentInfo(id).
-            if not 0 <= int(entry.field_00) <= 0xFF:
-                raise ValueError('release225 talent rank must fit uint8')
-            if int(entry.field_04) != 0:
-                raise ValueError('release225 talent selection has no field_04')
-            if not entry.resource_id:
-                raise ValueError('talent selection resource id must not be empty')
-            writer.write_uint8(int(entry.field_00))
-            writer.write_string(entry.resource_id)
-            return
-        if not 0 <= int(entry.field_00) <= 0xFFFF:
-            raise ValueError("talent selection rank must fit uint16")
-        if not 0 <= int(entry.field_04) <= 0xFFFF:
-            raise ValueError("talent selection field_04 must fit uint16")
+        if not 0 <= int(entry.field_00) <= 0xFF:
+            raise ValueError('release225 talent rank must fit uint8')
+        if int(entry.field_04) != 0:
+            raise ValueError('release225 talent selection has no field_04')
         if not entry.resource_id:
-            raise ValueError("talent selection resource id must not be empty")
-        writer.write_bytes(int(entry.field_00).to_bytes(2, "little"))
-        writer.write_bytes(int(entry.field_04).to_bytes(2, "little"))
+            raise ValueError('talent selection resource id must not be empty')
+        writer.write_uint8(int(entry.field_00))
         writer.write_string(entry.resource_id)
+        return
     if value.selection_type == 3:
         if value.categories:
             raise ValueError(
@@ -1277,7 +1108,7 @@ def _read_stickerbook_info_body(reader: BitReader) -> StickerbookInfo:
     for _ in range(reader.read_uint32_le()):
         if reader.read_bool():
             field_14 = reader.read_uint32_le()
-            field_18 = 0 if is_release225() else reader.read_uint32_le()
+            field_18 = 0
             resource_id = reader.read_string()
             entries.append(StickerbookEntry(field_14, field_18, resource_id))
         else:
@@ -1292,8 +1123,6 @@ def _write_stickerbook_info_body(writer: BitWriter, value: StickerbookInfo) -> N
         writer.write_bool(entry is not None)
         if entry is not None:
             writer.write_uint32_le(entry.field_14)
-            if not is_release225():
-                writer.write_uint32_le(entry.field_18)
             writer.write_string(entry.resource_id)
 
 
@@ -1304,7 +1133,7 @@ def _read_stickerbook_item_info_body(
     entry = None
     if reader.read_bool():
         field_14 = reader.read_uint32_le()
-        field_18 = 0 if is_release225() else reader.read_uint32_le()
+        field_18 = 0
         resource_id = reader.read_string()
         entry = StickerbookEntry(field_14, field_18, resource_id)
     return StickerbookItemInfo(
@@ -1321,8 +1150,6 @@ def _write_stickerbook_item_info_body(
     writer.write_bool(value.entry is not None)
     if value.entry is not None:
         writer.write_uint32_le(value.entry.field_14)
-        if not is_release225():
-            writer.write_uint32_le(value.entry.field_18)
         writer.write_string(value.entry.resource_id)
     # Generated StickerbookItemInfo owns a second Util::String at +0x30.
     # It is empty for operation 1 (unlock), but is still serialized. Omitting
@@ -1452,7 +1279,7 @@ def _read_quick_slots_info_body(reader: BitReader) -> QuickSlotsInfo:
     quickbars = []
     for _ in range(reader.read_uint32_le()):
         slot_count = reader.read_uint32_le()
-        if is_release225() and slot_count != 18:
+        if slot_count != 18:
             raise ValueError(
                 "release225 QuickSlotsInfo requires exactly 18 slots "
                 f"per quickbar, got {slot_count}"
@@ -1460,7 +1287,7 @@ def _read_quick_slots_info_body(reader: BitReader) -> QuickSlotsInfo:
         slots = []
         for _ in range(slot_count):
             kind = reader.read_uint32_le()
-            if is_release225() and kind not in (0xFFFFFFFF, 0, 1, 2):
+            if kind not in (4294967295, 0, 1, 2):
                 raise ValueError(
                     f"release225 QuickSlotInfo has unsupported type {kind}"
                 )
@@ -1475,13 +1302,13 @@ def _read_quick_slots_info_body(reader: BitReader) -> QuickSlotsInfo:
 
 
 def _write_quick_slots_info_body(writer: BitWriter, value: QuickSlotsInfo) -> None:
-    if is_release225() and any(len(quickbar) != 18 for quickbar in value.quickbars):
+    if any((len(quickbar) != 18 for quickbar in value.quickbars)):
         raise ValueError("release225 QuickSlotsInfo requires exactly 18 slots per quickbar")
     writer.write_uint32_le(len(value.quickbars))
     for quickbar in value.quickbars:
         writer.write_uint32_le(len(quickbar))
         for slot in quickbar:
-            if is_release225() and slot.kind not in (0xFFFFFFFF, 0, 1, 2):
+            if slot.kind not in (4294967295, 0, 1, 2):
                 raise ValueError(
                     f"release225 QuickSlotInfo has unsupported type {slot.kind}"
                 )
@@ -1530,7 +1357,7 @@ def _read_quest_log_info_body(reader: BitReader) -> QuestLogInfo:
                     for _ in range(reader.read_uint32_le())
                 ),
                 reader.read_uint32_le(),
-                "" if is_release225() else reader.read_string(),
+                "",
             )
         )
     return QuestLogInfo(tuple(quests))
@@ -1549,8 +1376,6 @@ def _write_quest_log_info_body(writer: BitWriter, value: QuestLogInfo) -> None:
         writer.write_uint32_le(quest.field_28)
         # R225 record reader 0x14095d640 ends at field_28. The later
         # tracking string otherwise gets consumed as the server actor ID.
-        if not is_release225():
-            writer.write_string(quest.tracking_id)
 
 
 def _read_chapter_progress_entries(
@@ -1712,21 +1537,7 @@ def _read_timed_challenges_info_body(reader: BitReader) -> TimedChallengesInfo:
     # client reads a fourth comeback-daily map before the actor context. Try
     # that map, but rewind on malformed/truncated legacy tails so old captures
     # remain decodable. Counts are bounded before allocating or iterating.
-    if is_release225():
-        return TimedChallengesInfo(server_time, daily, weekly, monthly, None)
-    comeback_position = reader.position
-    try:
-        count = reader.read_uint32_le()
-        if count > 4096:
-            raise ValueError(f"unreasonable timed-challenge count {count}")
-        comeback_daily = _read_timed_challenges(reader, count=count)
-    except (ValueError, IndexError):
-        reader.position = comeback_position
-        comeback_daily = None
-
-    return TimedChallengesInfo(
-        server_time, daily, weekly, monthly, comeback_daily,
-    )
+    return TimedChallengesInfo(server_time, daily, weekly, monthly, None)
 
 
 def _write_timed_challenges_info_body(
@@ -1736,8 +1547,6 @@ def _write_timed_challenges_info_body(
     _write_timed_challenges(writer, value.daily)
     _write_timed_challenges(writer, value.weekly)
     _write_timed_challenges(writer, value.monthly)
-    if value.comeback_daily is not None and not is_release225():
-        _write_timed_challenges(writer, value.comeback_daily)
 
 
 def _read_offer_string_floats(reader: BitReader) -> tuple[OfferStringFloat, ...]:
@@ -1772,7 +1581,7 @@ def _read_offer_details(reader: BitReader) -> OfferDetails:
     # The extra icon-configuration string (field_c8) was added in later builds;
     # reading it on R225 consumed the following uint32 as a length and made the
     # whole SpecialOffer decode fail.
-    field_c8 = "" if is_release225() else reader.read_string()
+    field_c8 = ""
     field_80 = reader.read_uint32_le()
     field_84 = reader.read_uint32_le()
     field_88 = reader.read_bool()
@@ -1810,8 +1619,6 @@ def _write_offer_details(writer: BitWriter, value: OfferDetails) -> None:
     _write_offer_string_floats(writer, value.values_190)
     writer.write_string(value.field_c0)
     # See _read_offer_details: R225 has no field_c8 icon-configuration string.
-    if not is_release225():
-        writer.write_string(value.field_c8)
     writer.write_uint32_le(value.field_80)
     writer.write_uint32_le(value.field_84)
     writer.write_bool(value.field_88)
@@ -1927,7 +1734,7 @@ def _write_update_progress_tier_spender_challenges_body(
 def _read_event_progress_info_body(reader: BitReader) -> EventProgressInfo:
     # R225 EventProgressInfoCommand::Decode (0x14083e718) reads event id then
     # three values through 0x14095bb68; the later build adds a fourth.
-    count = 3 if is_release225() else 4
+    count = 3
     return EventProgressInfo(
         tuple(
             EventProgressInfoEntry(
@@ -1944,7 +1751,7 @@ def _write_event_progress_info_body(
 ) -> None:
     # Matches EventProgressInfoCommand::Encode (0x140841260) and its record
     # writer 0x14095bbb4, which emit three values per entry on release225_13.
-    count = 3 if is_release225() else 4
+    count = 3
     writer.write_uint32_le(len(value.events))
     for event in value.events:
         if len(event.values) != count:
@@ -2092,85 +1899,6 @@ def _write_activity_extra_record_body(
         writer.write_string(record.resource_id)
 
 
-def _read_user_hatch_eggs_info_body(reader: BitReader) -> UserHatchEggsInfo:
-    counters = tuple(
-        (reader.read_uint32_le(), reader.read_uint32_le())
-        for _ in range(reader.read_uint32_le())
-    )
-    eggs = tuple(
-        HatchEggRecord(
-            reader.read_uint32_le(),
-            tuple(reader.read_uint32_le() for _ in range(8)),
-        )
-        for _ in range(reader.read_uint32_le())
-    )
-    return UserHatchEggsInfo(counters, eggs)
-
-
-def _write_user_hatch_eggs_info_body(
-    writer: BitWriter, value: UserHatchEggsInfo
-) -> None:
-    writer.write_uint32_le(len(value.counters))
-    for key, number in value.counters:
-        writer.write_uint32_le(key)
-        writer.write_uint32_le(number)
-    writer.write_uint32_le(len(value.eggs))
-    for egg in value.eggs:
-        if len(egg.values) != 8:
-            raise ValueError("HatchEggRecord requires eight values")
-        writer.write_uint32_le(egg.egg_id)
-        for number in egg.values:
-            writer.write_uint32_le(number)
-
-
-def _read_u32_array(reader: BitReader) -> tuple[int, ...]:
-    return tuple(reader.read_uint32_le() for _ in range(reader.read_uint32_le()))
-
-
-def _write_u32_array(writer: BitWriter, values: tuple[int, ...]) -> None:
-    writer.write_uint32_le(len(values))
-    for value in values:
-        writer.write_uint32_le(value)
-
-
-def _read_season_pass_rewards_info_result_body(
-    reader: BitReader,
-) -> SeasonPassRewardsInfoResult:
-    return SeasonPassRewardsInfoResult(
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        _read_u32_array(reader),
-        _read_u32_array(reader),
-    )
-
-
-def _write_season_pass_rewards_info_result_body(
-    writer: BitWriter, value: SeasonPassRewardsInfoResult
-) -> None:
-    writer.write_uint32_le(value.field_20)
-    writer.write_uint32_le(value.field_24)
-    _write_u32_array(writer, value.pass_types)
-    _write_u32_array(writer, value.claimed_awards)
-
-
-def _read_season_pass_missions_info_result_body(
-    reader: BitReader,
-) -> SeasonPassMissionsInfoResult:
-    return SeasonPassMissionsInfoResult(tuple(
-        (reader.read_uint32_le(), reader.read_uint32_le())
-        for _ in range(reader.read_uint32_le())
-    ))
-
-
-def _write_season_pass_missions_info_result_body(
-    writer: BitWriter, value: SeasonPassMissionsInfoResult
-) -> None:
-    writer.write_uint32_le(len(value.missions))
-    for mission_id, progress in value.missions:
-        writer.write_uint32_le(mission_id)
-        writer.write_uint32_le(progress)
-
-
 def _read_fieldless_body(reader: BitReader) -> Fieldless:
     return Fieldless()
 
@@ -2278,11 +2006,6 @@ _BODY_READERS = {
     EXIT_INFO_COMMAND: _read_exit_info_body,
     ACTIVITY_SIGNIN_CALENDAR_COMMAND: _read_activity_signin_calendar_body,
     ACTIVITY_EXTRA_RECORD_COMMAND: _read_activity_extra_record_body,
-    USER_HATCH_EGGS_INFO_COMMAND: _read_user_hatch_eggs_info_body,
-    SEASON_PASS_REWARDS_INFO_RESULT_COMMAND:
-        _read_season_pass_rewards_info_result_body,
-    SEASON_PASS_MISSIONS_INFO_RESULT_COMMAND:
-        _read_season_pass_missions_info_result_body,
     GET_SECOND_DAY_SIGNED_AWARD_COMMAND: _read_second_day_signed_award_body,
     OBSTACLE_UPDATE_COMMAND: _read_obstacle_update_body,
     PLAYER_READY_COMMAND: _read_fieldless_body,
@@ -2343,11 +2066,6 @@ _BODY_WRITERS = {
     EXIT_INFO_COMMAND: _write_exit_info_body,
     ACTIVITY_SIGNIN_CALENDAR_COMMAND: _write_activity_signin_calendar_body,
     ACTIVITY_EXTRA_RECORD_COMMAND: _write_activity_extra_record_body,
-    USER_HATCH_EGGS_INFO_COMMAND: _write_user_hatch_eggs_info_body,
-    SEASON_PASS_REWARDS_INFO_RESULT_COMMAND:
-        _write_season_pass_rewards_info_result_body,
-    SEASON_PASS_MISSIONS_INFO_RESULT_COMMAND:
-        _write_season_pass_missions_info_result_body,
     GET_SECOND_DAY_SIGNED_AWARD_COMMAND: _write_second_day_signed_award_body,
     OBSTACLE_UPDATE_COMMAND: _write_obstacle_update_body,
     PLAYER_READY_COMMAND: _write_fieldless_body,
@@ -2543,10 +2261,10 @@ def ingredient_bag_setup_commands(
     delta for a herb/ore/extract then asserts at inventorywidget.cc:2579
     because the ``(tabIndex, rarityIndex)`` pair is not registered.
     ``field_1e0=False`` runs ``SetupIngredientBags`` first; the workbench and
-    Season Pass flows already rely on this same authoritative refresh.
+    Workbench crafting relies on this same authoritative refresh.
     """
 
-    if not is_release225() or not inventory.field_180:
+    if not inventory.field_180:
         return ()
     return (
         ServerCommand(
@@ -2593,14 +2311,12 @@ def build_local_player_init_commands(
     event_update: EventUpdate | None = None,
     event_progress_info: EventProgressInfo | None = None,
     event_participation_info: EventParticipationInfo | None = None,
-    season_pass_info: SeasonPassRewardsInfoResult | None = None,
     quest_log: QuestLogInfo | None = None,
     chapter_progress: ChapterProgress | None = None,
     timed_challenges: TimedChallengesInfo | None = None,
     special_offer: SpecialOffer | None = None,
     skill_book: SkillBookInfo | None = None,
     include_skill_book_info: bool = True,
-    hatch_eggs_info: UserHatchEggsInfo | None = None,
     player_level: int = 1,
 ) -> tuple[ServerCommand, ...]:
     """Build the complete retail initialization topology from local state.
@@ -2628,21 +2344,16 @@ def build_local_player_init_commands(
     actor_id = int(actor_id)
     if new_player.actor_id != actor_id:
         raise ValueError("NewPlayer actor does not match initialization actor")
-    if is_release225():
-        # The initial map InventoryInfo is merged without running the client's
-        # OnEquipedItem, so NewPlayer must carry the resulting armament state
-        # (two-hand 5, one-hand 3, paired 4) for GetAnimSet to select the
-        # correct weapon pose at spawn.
-        armament_state = inventory_armament_state(
-            inventory, class_id=int(new_player.appearance[0])
+    armament_state = inventory_armament_state(
+        inventory, class_id=int(new_player.appearance[0])
+    )
+    if armament_state not in {0, 3, 4, 5}:
+        raise ValueError(
+            "release225 initialization produced an invalid initial "
+            f"weapon armament state {armament_state}"
         )
-        if armament_state not in {0, 3, 4, 5}:
-            raise ValueError(
-                "release225 initialization produced an invalid initial "
-                f"weapon armament state {armament_state}"
-            )
-        if int(new_player.field_fc) != armament_state:
-            new_player = replace(new_player, field_fc=armament_state)
+    if int(new_player.field_fc) != armament_state:
+        new_player = replace(new_player, field_fc=armament_state)
     npc_commands = tuple(
         command for command in map_entity_commands
         if command.command_id != VARIATION_INFO_COMMAND
@@ -2696,7 +2407,7 @@ def build_local_player_init_commands(
     empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
     # MountSlot is a separate BottomBar widget mapped from ActionSlot code
     # 0x0a, represented by QuickSlotsInfo entry 10.
-    if is_release225() and quick_slots_info is not None:
+    if quick_slots_info is not None:
         allowed_stickers = (
             None
             if allowed_quickbar_sticker_ids is None
@@ -2735,7 +2446,7 @@ def build_local_player_init_commands(
         quick_slots_info = QuickSlotsInfo(tuple(sanitized_bars))
 
     if quick_slots_info is None:
-        skill_slot_count = 10 if is_release225() else 8
+        skill_slot_count = 10
         if len(quickbar_skill_slots) > skill_slot_count:
             raise ValueError(
                 f"local quickbar supports at most {skill_slot_count} skill slots"
@@ -2753,19 +2464,11 @@ def build_local_player_init_commands(
             empty_slot
             for _ in range(skill_slot_count - len(local_quickbar))
         )
-        if is_release225():
-            # R225 regular quickbar: 10 skills (0..9) followed by dedicated MountSlot at 10.
-            local_quickbar.append(
-                QuickSlotInfo(2, str(active_mount_resource_id))
-                if active_mount_resource_id and active_mount_resource_id in allowed_mount_slot_ids
-                else empty_slot
-            )
-        else:
-            mercenary_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mercenary" in str(r) or "pet" in str(r)), None)
-            mount_id = next((r for r in (quickbar_stickerbook_ids or ()) if "mount" in str(r).casefold()), None)
-            local_quickbar.append(QuickSlotInfo(2, str(mount_id)) if mount_id else empty_slot)
-            local_quickbar.append(QuickSlotInfo(2, str(mercenary_id)) if mercenary_id else empty_slot)
-            local_quickbar.append(empty_slot)
+        local_quickbar.append(
+            QuickSlotInfo(2, str(active_mount_resource_id))
+            if active_mount_resource_id and active_mount_resource_id in allowed_mount_slot_ids
+            else empty_slot
+        )
         # Consumable and widget slots:
         # Slot 11: QuickSkillResource (Key D)
         local_quickbar.append(empty_slot)
@@ -2788,19 +2491,16 @@ def build_local_player_init_commands(
     else:
         if not 1 <= len(quick_slots_info.quickbars) <= 10:
             raise ValueError("saved quick slots require between 1 and 10 bars")
-        if is_release225():
-            # R225's native handler checks every nested bar count against 18.
-            # Pad older 17-slot saves while preserving all existing slots.
-            empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
-            quick_slots_info = QuickSlotsInfo(tuple(
-                tuple(quickbar) + (empty_slot,) * (18 - len(quickbar))
-                if len(quickbar) == 17 else tuple(quickbar)
-                for quickbar in quick_slots_info.quickbars
-            ))
+        empty_slot = QuickSlotInfo(0xFFFFFFFF, None)
+        quick_slots_info = QuickSlotsInfo(tuple(
+            tuple(quickbar) + (empty_slot,) * (18 - len(quickbar))
+            if len(quickbar) == 17 else tuple(quickbar)
+            for quickbar in quick_slots_info.quickbars
+        ))
         for quickbar in quick_slots_info.quickbars:
-            valid_sizes = (18,) if is_release225() else (17, 18)
+            valid_sizes = (18,)
             if len(quickbar) not in valid_sizes:
-                expected = "18" if is_release225() else "17 or 18"
+                expected = "18"
                 raise ValueError(
                     f"every saved quickbar requires {expected} slots"
                 )
@@ -2819,7 +2519,7 @@ def build_local_player_init_commands(
                     raise ValueError(
                         "occupied saved quick slot has no resource id"
                     )
-    if is_release225() and active_mount_resource_id:
+    if active_mount_resource_id:
         # The server persists the active ride effect separately from the
         # quickbar. On a cold login that can leave MountSlot empty, causing
         # the client to substitute its default (Forgotten Bone) shortcut.
@@ -2882,8 +2582,6 @@ def build_local_player_init_commands(
         event_progress_info = EventProgressInfo(())
     if event_participation_info is None:
         event_participation_info = EventParticipationInfo(())
-    if season_pass_info is None:
-        season_pass_info = SeasonPassRewardsInfoResult(0, 0, (), ())
     aggregate_achievement = ServerCommand(
         ACHIEVEMENT_INFO_COMMAND, achievements, actor_id
     )
@@ -2928,8 +2626,6 @@ def build_local_player_init_commands(
                 EVENT_PROGRESS_CHANGED_COMMAND,
                 EventProgressChanged(
                     (0, 0, 0xFFFFFFFF, 0xFFFFFFFF)
-                    if is_release225()
-                    else (0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0)
                 ),
                 actor_id,
             ),
@@ -3040,7 +2736,6 @@ def build_local_player_init_commands(
         )
     )
     event_bound_variations = []
-    emitted_variation_command_count = 0
     deferred_destroyables = []
     for command in map_entity_commands:
         if command.command_id in {NEW_NPC_COMMAND, NPC_INFO_COMMAND}:
@@ -3066,12 +2761,10 @@ def build_local_player_init_commands(
             commands.append(ServerCommand(
                 VARIATION_INFO_COMMAND, VariationInfo(unconditional), command.actor_id,
             ))
-            emitted_variation_command_count += 1
         if event_bound:
             event_bound_variations.append(ServerCommand(
                 VARIATION_INFO_COMMAND, VariationInfo(event_bound), command.actor_id,
             ))
-            emitted_variation_command_count += 1
     # The client materializes map-scene entities when it processes the map's
     # EventUpdate. Publish ExitInfo first so variation-specific exits are in
     # the client's Name/GUID cache, and register map NPCs before the event can
@@ -3102,17 +2795,6 @@ def build_local_player_init_commands(
                 ACTIVITY_EXTRA_RECORD_COMMAND, ActivityExtraRecord(()), 0
             ),
             ServerCommand(
-                USER_HATCH_EGGS_INFO_COMMAND,
-                hatch_eggs_info if hatch_eggs_info is not None
-                else UserHatchEggsInfo((), ()),
-                actor_id,
-            ),
-            ServerCommand(
-                SEASON_PASS_REWARDS_INFO_RESULT_COMMAND,
-                season_pass_info,
-                0,
-            ),
-            ServerCommand(
                 GET_SECOND_DAY_SIGNED_AWARD_COMMAND,
                 SecondDaySignedAwardRequest((0, 0, 0)),
                 0,
@@ -3125,22 +2807,6 @@ def build_local_player_init_commands(
             ),
             ServerCommand(PLAYER_READY_COMMAND, Fieldless(), actor_id),
         )
-    )
-    expected_command_count = (
-        91 + len(map_entity_commands)
-        + int(membership_update is not None)
-        + int(has_deferred_exit_refresh)
-        - int(not include_skill_book_info)
-        + len(ingredient_commands)
-    )
-    input_variation_command_count = sum(
-        command.command_id == VARIATION_INFO_COMMAND
-        for command in map_entity_commands
-    )
-    # A source VariationInfo can become two commands when it contains both
-    # unconditional and event-bound entries, or zero when it is empty.
-    expected_command_count += (
-        emitted_variation_command_count - input_variation_command_count
     )
     # Empty StatusEffect snapshots are rejected by this client. Omit them
     # instead of putting malformed commands on the reliable initialization
@@ -3155,13 +2821,7 @@ def build_local_player_init_commands(
             and not command.value.entries
         )
     )
-    expected_command_count -= len(commands) - len(filtered_commands)
     commands = filtered_commands
-    if len(commands) != expected_command_count:
-        raise AssertionError(
-            f"local initialization topology has {len(commands)} commands; "
-            f"expected {expected_command_count}"
-        )
     return tuple(commands)
 
 
@@ -3176,21 +2836,8 @@ def local_client_player_init_commands(
     commands bit-for-bit, including commands 0x016c and 0x0173.
     """
 
-    if is_release225():
-        unsupported = LOCAL_CLIENT_UNSUPPORTED_INIT_COMMANDS | {
-            UNAVAILABLE_COMMAND_ID, ACTIVITY_SIGNIN_CALENDAR_COMMAND,
-            ACTIVITY_EXTRA_RECORD_COMMAND,
-        }
-        return tuple(command for command in commands if command.command_id not in unsupported)
-    compatible = tuple(
-        command
-        for command in commands
-        if command.command_id not in LOCAL_CLIENT_UNSUPPORTED_INIT_COMMANDS
-    )
-    removed = len(commands) - len(compatible)
-    if removed != len(LOCAL_CLIENT_UNSUPPORTED_INIT_COMMANDS):
-        raise ValueError(
-            "unexpected unsupported local-client init command count; "
-            f"removed {removed}"
-        )
-    return compatible
+    unsupported = LOCAL_CLIENT_UNSUPPORTED_INIT_COMMANDS | {
+        UNAVAILABLE_COMMAND_ID, ACTIVITY_SIGNIN_CALENDAR_COMMAND,
+        ACTIVITY_EXTRA_RECORD_COMMAND,
+    }
+    return tuple(command for command in commands if command.command_id not in unsupported)

@@ -74,7 +74,7 @@ def test_explosive_arrow_blast_aura_detonates_immediately_at_impact(combat):
 
     struck = []
     with patch(
-        "dso_server.services.endless_tower_buffs.tower_damage_range",
+        "dso_server.services.player_damage.player_damage_range",
         return_value=(100.0, 100.0),
     ), patch.object(
         CharacterServer,

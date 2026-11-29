@@ -8,7 +8,7 @@ server data.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,8 +41,6 @@ LOCAL_PREMIUM_CURRENCY_BALANCE = 9_999_999
 # the window opens.
 LOCAL_INVENTORY_CAPACITIES = (
     (30, 53, 224, 135, 0, 0)
-    if is_release225()
-    else (30, 53, 224, 270, 0, 0)
 )
 
 CAPTURED_INVENTORY_HEALTH_POINTS = 3459715.25
@@ -246,8 +244,6 @@ def encode_new_player(
     writer.write_uint32_le(template_row_index)  # +0xe0
     writer.write_string("")                    # +0xe8
     writer.write_uint64_le(0)                   # +0xf0 / R225 +0xf0,+0xf4
-    if not is_release225():
-        writer.write_uint32_le(int(getattr(character, "level", 1)))  # +0xf8
     # R225 places this one-byte enum at +0xf8 and begins ActorPlacement at
     # +0xfc; R261 adds the 32-bit player level before it, shifting the enum to
     # +0xfc. The client copies it to GamePlayer::armamentState (+0x3c0), which
@@ -296,24 +292,14 @@ def encode_new_player(
     # +0x110 and carries both Knowledge and Fame XP at its end. Keeping the
     # branches separate prevents R261 from shifting every later NewPlayer
     # field by one word and silently dropping Knowledge XP.
-    if is_release225():
-        writer.write_uint32_le(0)                      # +0x10c
-        writer.write_uint32_le(player_level)           # +0x110
-        writer.write_uint32_le(current_xp)             # +0x114
-        writer.write_uint32_le(level_base_xp)          # +0x118
-        writer.write_uint32_le(next_level_base_xp)     # +0x11c
-        writer.write_uint32_le(next_level_base_xp)     # +0x120
-        writer.write_uint32_le(level_base_xp)          # +0x124
-        writer.write_uint32_le(max(0, int(fame_xp)))   # +0x128
-    else:
-        writer.write_uint32_le(player_level)           # +0x110
-        writer.write_uint32_le(current_xp)             # +0x114
-        writer.write_uint32_le(level_base_xp)          # +0x118
-        writer.write_uint32_le(next_level_base_xp)     # +0x11c
-        writer.write_uint32_le(next_level_base_xp)     # +0x120
-        writer.write_uint32_le(level_base_xp)          # +0x124
-        writer.write_uint32_le(max(0, int(knowledge_xp)))  # +0x128
-        writer.write_uint32_le(max(0, int(fame_xp)))   # +0x12c
+    writer.write_uint32_le(0)                      # +0x10c
+    writer.write_uint32_le(player_level)           # +0x110
+    writer.write_uint32_le(current_xp)             # +0x114
+    writer.write_uint32_le(level_base_xp)          # +0x118
+    writer.write_uint32_le(next_level_base_xp)     # +0x11c
+    writer.write_uint32_le(next_level_base_xp)     # +0x120
+    writer.write_uint32_le(level_base_xp)          # +0x124
+    writer.write_uint32_le(max(0, int(fame_xp)))   # +0x128
 
     # R225 reads uint32 vectors at +0x130 and +0x150, followed by a string
     # vector at +0x170. Map access words occupy the first vector; the other
@@ -324,47 +310,14 @@ def encode_new_player(
     for word in travel_map_unlocks:
         writer.write_uint32_le(word)
 
-    if is_release225():
-        # Currency balances arrive in their own commands. R225 consumes the
-        # second uint32 vector and string vector before six words at
-        # +0x190..+0x1a4 and the uint32 at +0x1a8.
-        writer.write_uint32_le(0)  # empty uint32 vector at +0x150
-        writer.write_uint32_le(0)  # empty string vector at +0x170
-        _write_zero_block(writer, 6)  # +0x190..+0x1a4
-        writer.write_uint32_le(0)  # +0x1a8 uint32
-        writer.write_uint64_le(0)  # +0x1b0
-        _write_zero_block(writer, 3)  # +0x1b8..+0x1c0
-        writer.write_uint64_le(0)
-        writer.write_uint32_le(0)  # empty +0x1d0 record vector
-    else:
-        # R261 uses the first uint32 vector for map access and then one
-        # string vector. The second uint32 vector exists only in R225.
-        writer.write_uint32_le(0)  # empty string list at +0x150
-        # Inventory::Setup consumes these before InventoryInfo is handled.
-        for value in LOCAL_INVENTORY_CAPACITIES:
-            writer.write_uint32_le(value)
-        writer.write_uint32_le(max(0, int(premium_currency)))
-        writer.write_uint64_le(max(0, int(gold)))
-        writer.write_uint32_le(max(0, int(badge_of_honor)))
-        writer.write_uint32_le(max(0, int(legacy_progression_currency)))
-        writer.write_uint32_le(max(0, int(draken)))
-        writer.write_uint64_le(max(0, int(glyph_of_power)))
-
-        resolved_game_currencies = normalize_game_currency_balances(
-            game_currencies or {},
-            include_defaults=False,
-        )
-        writer.write_uint32_le(len(resolved_game_currencies))
-        for resource_id, balance in resolved_game_currencies.items():
-            writer.write_string(resource_id)
-            writer.write_uint64_le(balance)
-        writer.write_uint32_le(0)     # +0x1d0
-        writer.write_uint32_le(0)     # +0x1d4
-        _write_zero_block(writer, 8)  # +0x1d8
-        writer.write_uint32_le(0)     # +0x1f8
-        writer.write_string("")      # +0x200
-        writer.write_uint32_le(0)     # +0x208
-        writer.write_uint32_le(0)     # +0x20c
+    writer.write_uint32_le(0)  # empty uint32 vector at +0x150
+    writer.write_uint32_le(0)  # empty string vector at +0x170
+    _write_zero_block(writer, 6)  # +0x190..+0x1a4
+    writer.write_uint32_le(0)  # +0x1a8 uint32
+    writer.write_uint64_le(0)  # +0x1b0
+    _write_zero_block(writer, 3)  # +0x1b8..+0x1c0
+    writer.write_uint64_le(0)
+    writer.write_uint32_le(0)  # empty +0x1d0 record vector
 
     # Generated player-state structure (R225 +0x1f0, R261 +0x210):
     # 22 scalar fields, one empty
@@ -410,14 +363,11 @@ def encode_new_player(
     # count shifts the scalar/title tail by four bytes and makes the client
     # read the final vector count past the end of NewPlayerCommand.
     writer.write_uint32_le(0)  # empty bulk_records vector at +0x348
-    if is_release225():
-        writer.write_uint32_le(0)  # R225 +0x368 scalar
+    writer.write_uint32_le(0)  # R225 +0x368 scalar
     # R261 has a team index at +0x388 before the eight constructor-default
     # fields at +0x38c. R225 has no team field in this layout, so retain its
     # captured eight-word tail and let the compatibility decoder synthesize
     # the no-team value.
-    if not is_release225():
-        writer.write_uint32_le(0)  # +0x388 team; assigned after decoding
     _write_zero_block(writer, 8)
     writer.write_uint8(max(0, min(2, int(title_type))))
     writer.write_string(str(achievement_title or ""))
@@ -437,90 +387,14 @@ def decode_new_player_actor_id(payload: bytes, bit_length: int | None = None) ->
     player must carry that same id or the client rejects it.
     """
 
-    if is_release225():
-        from dso_server.protocol.new_player_codec import decode_new_player_prefix
+    from dso_server.protocol.new_player_codec import decode_new_player_prefix
 
-        wire, _consumed = decode_new_player_prefix(
-            payload,
-            len(payload) * 8 if bit_length is None else bit_length,
-        )
-        return wire.actor_id
+    wire, _consumed = decode_new_player_prefix(
+        payload,
+        len(payload) * 8 if bit_length is None else bit_length,
+    )
+    return wire.actor_id
 
-    reader = BitReader(payload, bit_length)
-    message_id = reader.read_uint8()
-    if message_id not in (0x84, 0x85):
-        raise ValueError(f"not an application command payload: 0x{message_id:02x}")
-    command_id = int.from_bytes(reader.read_bytes(2), "little")
-    if command_id != NEW_PLAYER_COMMAND:
-        raise ValueError(f"not a NewPlayerCommand payload: 0x{command_id:04x}")
-
-    def skip_uint32(count: int) -> None:
-        for _ in range(count):
-            reader.read_uint32_le()
-
-    for _ in range(6):                    # +0x20..+0x25 flags
-        reader.read_bool()
-    skip_uint32(1)                        # +0x28 enum
-    skip_uint32(16)                       # +0x2c and +0x4c value blocks
-    reader.read_bool()                    # +0x6c
-    reader.read_bool()                    # +0x6d
-    reader.read_uint8()                   # +0x70
-    for _ in range(3):                    # +0x80 position
-        reader.read_float()
-    skip_uint32(1)                        # +0x90
-    reader.read_string()                  # +0x98 name
-    for _ in range(6):                    # +0xd8 class, +0xd9..+0xdd appearance
-        reader.read_uint8()
-    skip_uint32(1)                        # +0xe0 template row
-    reader.read_string()                  # +0xe8
-    reader.read_uint64_le()               # +0xf0
-    if not is_release225():
-        skip_uint32(1)                    # R261 +0xf8 level
-    reader.read_uint8()                   # +0xfc / R225 +0xf8 enum
-    skip_uint32(2)                        # +0x100 substruct
-    reader.read_uint8()
-    reader.read_bool()
-    reader.read_bool()
-    skip_uint32(8)                        # +0x110..+0x12c incl. XP triplet
-    skip_uint32(reader.read_uint32_le())  # +0x130 array<u32>
-    for _ in range(reader.read_uint32_le()):
-        reader.read_string()              # +0x150 array<string>
-    skip_uint32(7)                        # +0x170..+0x188
-    reader.read_uint64_le()               # +0x190
-    skip_uint32(3)                        # +0x198..+0x1a0
-    reader.read_uint64_le()               # +0x1a8
-    for _ in range(reader.read_uint32_le()):
-        reader.read_string()              # +0x1b0 array<{string,u64}>
-        reader.read_uint64_le()
-    skip_uint32(2)                        # +0x1d0, +0x1d4
-    skip_uint32(8)                        # +0x1d8
-    skip_uint32(1)                        # +0x1f8
-    reader.read_string()                  # +0x200
-    skip_uint32(2)                        # +0x208, +0x20c
-
-    # +0x210 player state: 22 scalars, the item-record array (element = two
-    # strings + seven u32, confirmed against the live capture's five PvP
-    # records), then 4 + 14 scalar entries.
-    skip_uint32(22)
-    for _ in range(reader.read_uint32_le()):
-        reader.read_string()
-        reader.read_string()
-        skip_uint32(7)
-    skip_uint32(4)
-    skip_uint32(14)
-
-    bulk_count = reader.read_uint32_le()  # +0x368 array
-    if bulk_count:
-        raise ValueError(
-            f"+0x368 array has {bulk_count} elements; its element layout is "
-            "unknown, so the trailing actor id cannot be located"
-        )
-    skip_uint32(1)                        # +0x388 constructor default
-    skip_uint32(8)                        # +0x38c
-    reader.read_uint8()                   # +0x3ac enum
-    reader.read_string()                  # +0x3b0
-    skip_uint32(8)                        # +0x3b8
-    return reader.read_uint32_le()
 
 
 def encode_quick_slots(
@@ -546,11 +420,8 @@ def encode_quick_slots(
     slots_per_quickbar = int(slots_per_quickbar)
     if quickbar_amount < 0:
         raise ValueError("quickbar_amount cannot be negative")
-    if is_release225():
-        if slots_per_quickbar != 18:
-            raise ValueError("release225 requires exactly 18 quick slots per quickbar")
-    elif slots_per_quickbar not in (17, 18):
-        raise ValueError("the client protocol requires 17 or 18 slots per quickbar")
+    if slots_per_quickbar != 18:
+        raise ValueError("release225 requires exactly 18 quick slots per quickbar")
 
     writer = BitWriter()
     _write_command_header(writer, QUICK_SLOTS_COMMAND)

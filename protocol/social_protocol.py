@@ -7,7 +7,7 @@ replayed.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id, is_release225
+from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
@@ -1477,24 +1477,15 @@ def encode_new_remote_player(value: RemotePlayer) -> tuple[bytes, int]:
     writer.write_uint32_le(len(value.permanent_statuses))
     for status_id in value.permanent_statuses:
         writer.write_string(status_id)
-    if is_release225():
-        # R225 NewRemotePlayerCommand::Decode (0x140857ed8) reads four uint32
-        # attribute/health values at +0x120..+0x12c instead of R261's
-        # uint64 character_id + uint64 account_id + two uint32 levels.
-        writer.write_uint32_le(max(1, int(value.level)))
-        writer.write_uint32_le(0)  # attribute type 2
-        writer.write_uint32_le(max(1, int(value.level)))
-        writer.write_uint32_le(max(1, int(value.level)))  # attribute type 5
-    else:
-        writer.write_uint64_le(value.character_id)
-        writer.write_uint64_le(value.account_id)
-        writer.write_uint32_le(value.level)
-        writer.write_uint32_le(value.level)
+    writer.write_uint32_le(max(1, int(value.level)))
+    writer.write_uint32_le(0)  # attribute type 2
+    writer.write_uint32_le(max(1, int(value.level)))
+    writer.write_uint32_le(max(1, int(value.level)))  # attribute type 5
     # The client decodes this as a validated int8 enum with accepted values
     # -1..4 (or -1..5 in R225). Value 5 makes R261 Decode fail, so R261 keeps
     # the paired loadout value while R225 receives the real armament state.
     writer.write_uint8(
-        max(0, min(5, int(value.armament_state))) if is_release225() else 4
+        max(0, min(5, int(value.armament_state)))
     )
     # A remote player must have a distinct, non-owned ActorPlacement.
     # Reusing the local player's 0x10002 faction and setting owned=True makes
@@ -1515,11 +1506,6 @@ def encode_new_remote_player(value: RemotePlayer) -> tuple[bytes, int]:
     title_type, achievement_title, pvp_rank_title = _remote_title_fields(value)
     writer.write_uint8(title_type)
     writer.write_string(achievement_title)
-    if not is_release225():
-        writer.write_string(pvp_rank_title)
-        # The client's final identity string sets the remote player's emblem
-        # icon (Messaging::SetEmblemIcon::SetEmblemId).
-        writer.write_string(str(value.emblem_id or ""))
     writer.write_uint32_le(value.actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()
@@ -1551,7 +1537,7 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
     # exception: its small/large bow pose comes from animation_set, and the
     # class expects this state to stay at 0.
     writer.write_uint8(
-        max(0, min(5, int(value.armament_state))) if is_release225() else 4
+        max(0, min(5, int(value.armament_state)))
     )
     writer.write_uint32_le(value.faction_id)
     writer.write_uint32_le(value.actor_id)
@@ -1563,10 +1549,6 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
     title_type, achievement_title, pvp_rank_title = _remote_title_fields(value)
     writer.write_uint8(title_type)
     writer.write_string(achievement_title)
-    if not is_release225():
-        writer.write_string(pvp_rank_title)
-        # The client dispatches this string to SetEmblemIcon::SetEmblemId.
-        writer.write_string(str(value.emblem_id or ""))
     writer.write_uint32_le(value.actor_id)
     writer.write_uint8(0xFF)
     return writer.finish()

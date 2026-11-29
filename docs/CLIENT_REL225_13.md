@@ -7,16 +7,24 @@ Analyzed local dro_client64.exe without executing or modifying it.
 - 317 recovered network command names, with distinct IDs.
 - 268 common command IDs differ from the R261_1024 table.
 
-The experimental `.env.rel225_13.example` selects the recovered command table.  
-The server already resolves commands by name; absent commands resolve to 65535  
-rather than reusing an unrelated opcode. This is not a complete compatibility  
-implementation: callers still need feature gating for commands absent in this  
+The server uses the recovered `command_ids_rel225_13.json` table by default.
+
+The server already resolves commands by name; absent commands resolve to 65535
+
+rather than reusing an unrelated opcode. This is not a complete compatibility
+
+implementation: callers still need feature gating for commands absent in this
+
 build, and packet field layouts need independent verification.
 
-`TargetSkillCommand::Decode` at 0x140960bfc calls the base decoder and reads  
-one uint32 at object +0x2c, with no extra inheritance marker. `HitCommand::Decode`  
-at 0x1408565e0 reads boolean fields +0x48 and +0x49 and then +0x4c; it has  
-no R261 boolean +0x4a. This supports disabling the existing skill/hit marker  
+`TargetSkillCommand::Decode` at 0x140960bfc calls the base decoder and reads
+
+one uint32 at object +0x2c, with no extra inheritance marker. `HitCommand::Decode`
+
+at 0x1408565e0 reads boolean fields +0x48 and +0x49 and then +0x4c; it has
+
+no R261 boolean +0x4a. This supports disabling the existing skill/hit marker
+
 option for this executable. It does not validate every combat field.
 
 The analysis tool requires pefile and capstone and runs from the project root:
@@ -25,19 +33,25 @@ The analysis tool requires pefile and capstone and runs from the project root:
 python tools/recover_client_commands.py PATH_TO_EXE
 ```
 
-The tool follows name-string RIP references, RTTI creator functions and  
-constructor vtable references, then reads vtable slot 3 constant ID accessors.  
-The nearest constructor candidate is selected to avoid selecting inherited  
-base command vtables. Raw encode/decode disassembly is saved in  
-`client_rel225_13_serializers.json`; these are function bodies, not recursively  
-expanded field schemas. `client_rel225_13_audit.json` records unresolved  
-creator candidates. Remote::SequencerCommand and Db::Sqlite3Command are not  
-network command classes. Non-instantiable classes and classes whose ID  
+The tool follows name-string RIP references, RTTI creator functions and
+
+constructor vtable references, then reads vtable slot 3 constant ID accessors.
+
+The nearest constructor candidate is selected to avoid selecting inherited
+
+base command vtables. Raw encode/decode disassembly is saved in
+
+`client_rel225_13_serializers.json`; these are function bodies, not recursively
+
+expanded field schemas. `client_rel225_13_audit.json` records unresolved
+
+creator candidates. Remote::SequencerCommand and Db::Sqlite3Command are not
+
+network command classes. Non-instantiable classes and classes whose ID
+
 accessors use other instruction forms may not be recovered.
 
-No live login, character creation, map entry, movement, combat, inventory,  
-quest, social or PvP session has been verified. Existing R261 defaults remain  
-until that validation is complete. Matching release225 assets are also needed.
+The R225 command profile is fixed; startup and typed character bootstrap have been verified against the installed static database. Other live gameplay paths still need broader client validation. Matching release225 assets are also needed.
 
 ## R225 command-table exclusions
 
@@ -47,10 +61,7 @@ hard-coded these IDs for the later Fractured Planes feature, bypassing the
 selected table. Both branches are now disabled for R225 so those messages
 cannot be interpreted as unsupported event requests by this client build.
 
-The R225 command table has no Season Pass commands. The game-side service
-already suppresses Season Pass state for this build; the administration CMS
-now also hides its page and returns 404 for its read/write API routes while
-R225 is selected. Other client builds keep the Season Pass CMS feature.
+The R225 command table has no Season Pass commands. Season Pass gameplay, routes and the administration CMS page/API were removed from this R225-only server.
 
 The R225 table also has no `UnlockSkillTalentPreselection` request or info
 command. R261-persisted purchases are kept in storage but ignored by R225
@@ -343,31 +354,42 @@ original side-by-side backup retains SHA-256
 
 ## Validation in this workspace
 
-The three release225 command-table tests passed. The broader character/gameplay  
-run produced 5 passes, 50 failures and 13 errors; the required  
-`data/db/static.db4` is absent. The first failure was separately confirmed  
-as FileNotFoundError for that database. These results do not validate a live  
-client connection. The audit found 279 server command references, of which  
+The three release225 command-table tests passed. The broader character/gameplay
+
+run produced 5 passes, 50 failures and 13 errors; the required
+
+`data/db/static.db4` is absent. The first failure was separately confirmed
+
+as FileNotFoundError for that database. These results do not validate a live
+
+client connection. The audit found 279 server command references, of which
+
 40 refer to classes not present in the recovered table.
 
 ## 2026-10-30 implementation update
 
-The local `.env` now selects the R225 command table, disables skill/Hit marker  
-bits and uses `data/events_rel225_13.json`. The original event schedule is  
+The local `.env` now selects the R225 command table, disables skill/Hit marker
+
+bits and uses `data/events_rel225_13.json`. The original event schedule is
+
 preserved; its R261-only templates are not loaded in the R225 schedule.
 
-Legacy data support was added for the combat catalog, map routes and temporary  
-map views, skill groups/quickbars, database-owned starter items, consumables,  
-stickerbook live flags and state-object chest metadata. Endless Tower, 2026  
-recall/hatching and Wanted quest hooks are gated where unavailable. Init batches  
-omit unavailable commands and the two unregistered activity opcodes; the R225  
-TimedChallengesInfo reader/writer uses exactly three maps. Sentinel IDs are  
-removed from the shared codec dictionaries.
+Legacy data support was added for the combat catalog, map routes and temporary
+map views, skill groups/quickbars, database-owned starter items, consumables,
+stickerbook live flags and state-object chest metadata. R261-only Endless Tower,
+recall/hatching, Food Recycling, and Wanted Thief flows have been removed. Init
+batches omit unavailable commands and the two unregistered activity opcodes;
+the R225 TimedChallengesInfo reader/writer uses exactly three maps. Sentinel
+IDs are removed from the shared codec dictionaries.
 
-Validation: 16 focused tests pass. A dry server bootstrap loads the actual tutorial  
-world, builds 93 commands and consumes the entire encoded batch on decode for  
-all four character classes. Kingshill also builds and round-trips (249 commands  
-for the mage). This is internal codec validation, **not** proof that the native  
+Validation: 16 focused tests pass. A dry server bootstrap loads the actual tutorial
+
+world, builds 93 commands and consumes the entire encoded batch on decode for
+
+all four character classes. Kingshill also builds and round-trips (249 commands
+
+for the mage). This is internal codec validation, **not** proof that the native
+
 client accepts every field. The 2026-10-30 REA pass on the exact release225_13
 binary confirmed the R225 NewPlayer field sequence. The writer emits the
 +0x10c word and seven scalar fields through +0x128, then the two uint32
@@ -378,9 +400,12 @@ at +0x124/+0x120 for the local GamePlayer state. QuickSlotsInfo output is also
 serialized as 18 entries per bar by the current bootstrap codec. This supersedes
 the earlier 17-slot assumption, which conflicted with the recovered handler
 check. ItemInfo and remaining
-generated layouts  
-still require native-client verification. The broader map-unlock suite has  
-11 failures against legacy content/modern fixtures (17 passes in that run);  
+generated layouts
+
+still require native-client verification. The broader map-unlock suite has
+
+11 failures against legacy content/modern fixtures (17 passes in that run);
+
 this is not a green full-suite result.
 
 The client reports five `ItemManager::Load` errors: `ItemFireResistance`,

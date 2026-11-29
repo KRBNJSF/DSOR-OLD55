@@ -17,7 +17,6 @@ from dso_server.protocol.inventory_codec import (
     ammunition_equipment_slots,
     consumable_equipment_slots,
 )
-from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.character_selection import (
     CLASS_NAMES,
     CLIENT_SKILL_MANAGER_ROW_OFFSET,
@@ -777,7 +776,7 @@ class StaticGameDatabase:
             if using_fallback
             else tuple(saved_slots)
         )
-        max_skill_slots = 10 if is_release225() else 8
+        max_skill_slots = 10
         if len(requested) > max_skill_slots:
             raise CharacterSelectionError(
                 f"quickbar supports at most {max_skill_slots} saved skill positions"

@@ -32,7 +32,6 @@ from dso_server.protocol.player_init_protocol import (
     SKILL_BOOK_INFO_COMMAND,
     QuickSlotInfo,
     QuickSlotsInfo,
-    SeasonPassRewardsInfoResult,
     TIMED_CHALLENGES_INFO_COMMAND,
     VARIATION_INFO_COMMAND,
 )
@@ -141,8 +140,6 @@ class PlayerInitializationWorldService:
         )
         actor_id = (
             int(state.local_actor_id)
-            if is_release225()
-            else LOCAL_PLAYER_ACTOR_ID
         )
         maximum_health = max(1, int(state.maximum_health))
         maximum_resource = max(1, int(state.maximum_resource))
@@ -618,7 +615,6 @@ class PlayerInitializationWorldService:
             s.gameplay_delivered_monster_positions.clear()
             s.gameplay_no_target_cast_streak = 0
             s.gameplay_last_monster_resync_at = 0.0
-            s.gameplay_tower_beam_started_at = {}
             s.gameplay_summon_actor_ids.clear()
             s.gameplay_location_effect_ids.clear()
             s.gameplay_remote_visual_status_effects.clear()
@@ -737,8 +733,6 @@ class PlayerInitializationWorldService:
             map_id=state.gameplay_map,
             map_access_group_id=state.map_access.access_group_id,
         )
-        self._season_pass_daily_login(s)
-        season_pass_state = CharacterService._season_pass_document(s)
         route_quick_slots = getattr(character, "route_quick_slots", None)
         route_map_handoff = bool(
             getattr(character, "route_map_handoff", False)
@@ -753,7 +747,7 @@ class PlayerInitializationWorldService:
             quick_slots_info = copy.deepcopy(persisted_state.quick_slots)
         else:
             quick_slots_info = None
-        if is_release225() and isinstance(quick_slots_info, QuickSlotsInfo):
+        if isinstance(quick_slots_info, QuickSlotsInfo):
             # Sanitize by ActionSlot index: entry 10 is the dedicated R225
             # MountSlot, while a mount in any other entry is invalid. The
             # initial batch carries the skill slots; an empty client echo is
@@ -808,9 +802,7 @@ class PlayerInitializationWorldService:
             character, "quickbar_skill_slots", None
         )
         if (
-            is_release225()
-            and isinstance(quick_slots_info, QuickSlotsInfo)
-            and quick_slots_info.quickbars
+            isinstance(quick_slots_info, QuickSlotsInfo) and quick_slots_info.quickbars
         ):
             # R225 carries 10 action-slot skills (LMB, RMB, Tab, 1..7). Keep
             # them aligned with QuickSlotsInfo so its older snapshot cannot
@@ -842,14 +834,14 @@ class PlayerInitializationWorldService:
                            if DAILY_LOGIN_REWARDS_ENABLED else None),
             skill_book_ids=world.skill_book_ids,
             skill_book=(
-                None if is_release225() and route_map_handoff else
+                None if route_map_handoff else
                 skill_book_snapshot(
                     self.static_database_path,
                     character.class_id,
                     character.level,
                 )
             ),
-            include_skill_book_info=not is_release225(),
+            include_skill_book_info=False,
             quickbar_skill_slots=self.static_database.quickbar_skill_slots(
                 character.class_id,
                 character.level,
@@ -868,14 +860,12 @@ class PlayerInitializationWorldService:
                         self.static_database_path, resource_id
                     )
                 )
-                if is_release225() else None
             ),
             allowed_mount_slot_ids=(
                 release225_mount_quickbar_resources(
                     self.static_database_path,
                     tuple(s.gameplay_stickerbook_entries),
                 )
-                if is_release225() else ()
             ),
             static_database_path=self.static_database_path,
             stickerbook_entries=tuple(
@@ -906,9 +896,7 @@ class PlayerInitializationWorldService:
             ),
             talent_categories=state.talent_categories,
             talent_category_points=state.talent_category_points,
-            unlocked_skill_presets=(
-                0 if is_release225() else state.unlocked_skill_presets
-            ),
+            unlocked_skill_presets=0,
             prop_info=world.crafting_props,
             notifications=notifications,
             activity_signin_calendar=ActivitySigninCalendar(
@@ -922,17 +910,6 @@ class PlayerInitializationWorldService:
             event_update=event_update,
             event_progress_info=event_progress_info,
             event_participation_info=event_participation_info,
-            season_pass_info=SeasonPassRewardsInfoResult(
-                int(season_pass_state["level"]),
-                int(season_pass_state["experience"]),
-                tuple(season_pass_state["pass_types"]),
-                tuple(season_pass_state["claimed_awards"]),
-            ),
-            # Persisted incubations (services/seasonal_activities.py); also
-            # records a 2026 recall returner from the previous save stamp.
-            hatch_eggs_info=CharacterService._seasonal_initialization(
-                self, s, persisted_state,
-            ),
         ))
         # Restore obstacle collision before PlayerReady, alongside the quest
         # EventUpdate. Scene visibility alone does not open physical gates.
@@ -986,14 +963,13 @@ class PlayerInitializationWorldService:
             )
         with s.flow_lock:
             s.gameplay_quick_slots = copy.deepcopy(quick_slots_snapshot)
-            if is_release225():
-                s.gameplay_quick_slots_init_echo_until = (
-                    time.monotonic() + 15.0
-                )
-                s.gameplay_quick_slots_init_echo_pending_bars = set(
-                    range(len(quick_slots_snapshot.quickbars))
-                )
-                s.gameplay_quick_slots_init_echo_correction_sent = False
+            s.gameplay_quick_slots_init_echo_until = (
+                time.monotonic() + 15.0
+            )
+            s.gameplay_quick_slots_init_echo_pending_bars = set(
+                range(len(quick_slots_snapshot.quickbars))
+            )
+            s.gameplay_quick_slots_init_echo_correction_sent = False
         # In R225, QuickSlotsInfo is sent in the initial packet so the client
         # displays the skillbar and mount immediately without delay.
         return local_client_player_init_commands(commands)
@@ -1081,23 +1057,16 @@ class PlayerInitializationWorldService:
         # complete wallet snapshot after PlayerReady so the currency pouch is
         # populated on first login and rebuilt map connections, including
         # explicit zeroes for currencies absent from a character's save.
-        if is_release225():
-            followup_commands.extend(
-                self._game_currency_snapshot_commands(
-                    s, state.local_actor_id
-                )
-            )
-            legacy_currency = self._legacy_currency_snapshot_command(
+        followup_commands.extend(
+            self._game_currency_snapshot_commands(
                 s, state.local_actor_id
             )
-            if legacy_currency is not None:
-                followup_commands.append(legacy_currency)
-        if not is_release225():
-            followup_commands.append(ServerCommand(
-                INVENTORY_INFO_COMMAND,
-                equipment_allocation_snapshot(state.inventory),
-                state.local_actor_id,
-            ))
+        )
+        legacy_currency = self._legacy_currency_snapshot_command(
+            s, state.local_actor_id
+        )
+        if legacy_currency is not None:
+            followup_commands.append(legacy_currency)
         if isinstance(quick_slots, QuickSlotsInfo):
             # The client can discard the quickbar snapshot sent inside the
             # initial map batch while it is rebuilding its UI. Reapply the
@@ -1115,34 +1084,29 @@ class PlayerInitializationWorldService:
                     quickbar_info,
                     state.local_actor_id,
                 ))
-        if is_release225():
-            # Reapply allocations after PlayerReady. The first map batch can
-            # arrive before the R225 inventory widgets finish rebuilding,
-            # which otherwise leaves ammunition/essence items in their old
-            # bag slots on the client until the next inventory action.
-            followup_commands.append(ServerCommand(
-                INVENTORY_INFO_COMMAND,
-                equipment_allocation_snapshot(state.inventory),
-                state.local_actor_id,
-            ))
-            from dso_server.gameplay.fighting_capability import (
-                calculate_fighting_capability,
-            )
-            capability = calculate_fighting_capability(
-                self.static_database_path,
-                class_name=CLASS_NAMES.get(int(state.character.class_id), "mage"),
-                level=max(1, int(state.character.level)),
-                inventory=state.inventory,
-                modifier_sources=CharacterService._active_skill_modifier_sources(s),
-                pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
-            )
-            followup_commands.append(ServerCommand(
-                FIGHTING_CAPABILITY_UPDATE_COMMAND,
-                FightingCapability(capability),
-                state.local_actor_id,
-            ))
-            with s.flow_lock:
-                s.gameplay_fighting_capability = capability
+        followup_commands.append(ServerCommand(
+            INVENTORY_INFO_COMMAND,
+            equipment_allocation_snapshot(state.inventory),
+            state.local_actor_id,
+        ))
+        from dso_server.gameplay.fighting_capability import (
+            calculate_fighting_capability,
+        )
+        capability = calculate_fighting_capability(
+            self.static_database_path,
+            class_name=CLASS_NAMES.get(int(state.character.class_id), "mage"),
+            level=max(1, int(state.character.level)),
+            inventory=state.inventory,
+            modifier_sources=CharacterService._active_skill_modifier_sources(s),
+            pvp=bool(getattr(s, "gameplay_pvp_enabled", False)),
+        )
+        followup_commands.append(ServerCommand(
+            FIGHTING_CAPABILITY_UPDATE_COMMAND,
+            FightingCapability(capability),
+            state.local_actor_id,
+        ))
+        with s.flow_lock:
+            s.gameplay_fighting_capability = capability
         followup_commands.append(ServerCommand(
             STICKERBOOK_INFO_COMMAND,
             StickerbookInfo(2, stickerbook_entries),
@@ -1153,73 +1117,64 @@ class PlayerInitializationWorldService:
             tuple(followup_commands),
             label="restore-player-ui-state",
         )
-        if is_release225():
-            # Replay currency, inventory and bar-lock state after the map UI
-            # settles. The map transition also needs a current/max HP pair:
-            # InventoryInfo and ActorStatsUpdate carry current HP only, while
-            # R225's HUD learns the maximum from HitCommand.
-            restore_to_full = False
-            try:
-                restore_to_full = (
-                    int(self.static_database.gameplay_map_ruleset(
-                        state.gameplay_map
-                    )) == 5
-                    or str(state.gameplay_map) in LEGACY_HUB_MAPS
-                )
-            except (AttributeError, KeyError, OSError, ValueError):
-                restore_to_full = (
-                    str(state.gameplay_map) in LEGACY_HUB_MAPS
-                    or str(state.gameplay_map) in {
-                        "a0200_kingscity", "b1200_hub"
-                    }
-                )
-            persisted_inventory = getattr(
-                state.persisted_state, "inventory", None
+        restore_to_full = False
+        try:
+            restore_to_full = (
+                int(self.static_database.gameplay_map_ruleset(
+                    state.gameplay_map
+                )) == 5
+                or str(state.gameplay_map) in LEGACY_HUB_MAPS
             )
-            previous_health = max(
-                0,
-                int(round(getattr(
-                    persisted_inventory,
-                    "health_points",
-                    state.inventory.health_points,
-                ))),
+        except (AttributeError, KeyError, OSError, ValueError):
+            restore_to_full = (
+                str(state.gameplay_map) in LEGACY_HUB_MAPS
+                or str(state.gameplay_map) in {
+                    "a0200_kingscity", "b1200_hub"
+                }
             )
-            player_vitals = (
-                max(0, int(round(state.inventory.health_points))),
-                max(1, int(state.maximum_health)),
-                max(0.0, float(state.inventory.secondary_resource)),
-                max(1, int(state.maximum_resource)),
-                previous_health,
-                bool(restore_to_full),
+        persisted_inventory = getattr(
+            state.persisted_state, "inventory", None
+        )
+        previous_health = max(
+            0,
+            int(round(getattr(
+                persisted_inventory,
+                "health_points",
+                state.inventory.health_points,
+            ))),
+        )
+        player_vitals = (
+            max(0, int(round(state.inventory.health_points))),
+            max(1, int(state.maximum_health)),
+            max(0.0, float(state.inventory.secondary_resource)),
+            max(1, int(state.maximum_resource)),
+            previous_health,
+            bool(restore_to_full),
+        )
+        with s.flow_lock:
+            old_ui_timer = getattr(
+                s, "gameplay_player_ui_refresh_timer", None
             )
-            with s.flow_lock:
-                old_ui_timer = getattr(
-                    s, "gameplay_player_ui_refresh_timer", None
-                )
-                s.gameplay_player_ui_refresh_timer = None
-                s.gameplay_player_ui_refresh_vitals = player_vitals
-            if old_ui_timer is not None:
-                old_ui_timer.cancel()
-            ui_timer = threading.Timer(
-                0.4,
-                CharacterService._restore_initial_player_ui_after_load,
-                args=(
-                    self,
-                    s,
-                    int(state.local_actor_id),
-                    str(state.gameplay_map),
-                    equipment_allocation_snapshot(state.inventory),
-                    player_vitals,
-                ),
-            )
-            ui_timer.daemon = True
-            with s.flow_lock:
-                s.gameplay_player_ui_refresh_timer = ui_timer
-            ui_timer.start()
-        # Persisted egg incubations (services/seasonal_activities.py); the
-        # init batch omits UserHatchEggsInfo for this client build.
-        CharacterService._seasonal_send_initial_hatch_info(self, s)
-
+            s.gameplay_player_ui_refresh_timer = None
+            s.gameplay_player_ui_refresh_vitals = player_vitals
+        if old_ui_timer is not None:
+            old_ui_timer.cancel()
+        ui_timer = threading.Timer(
+            0.4,
+            CharacterService._restore_initial_player_ui_after_load,
+            args=(
+                self,
+                s,
+                int(state.local_actor_id),
+                str(state.gameplay_map),
+                equipment_allocation_snapshot(state.inventory),
+                player_vitals,
+            ),
+        )
+        ui_timer.daemon = True
+        with s.flow_lock:
+            s.gameplay_player_ui_refresh_timer = ui_timer
+        ui_timer.start()
         # Global PvP mode belongs to the character, not the socket.  Always
         # restore both values: after a character/map handoff, omitting the
         # false case can leave a client-side PvP nameplate/color from its
@@ -1343,26 +1298,20 @@ class PlayerInitializationWorldService:
                     self, s, definition, source="map transition restore"
                 )
 
-        if is_release225():
-            # R225's initialization batch omits SkillBookInfo while its
-            # SkillBook manager is being rebuilt. Restore the authoritative
-            # class/level snapshot after PlayerReady and the active talent
-            # layout so a map or party handoff cannot leave the skill list
-            # empty or stale.
-            CharacterService._send_stickerbook_commands(
-                s,
-                (ServerCommand(
-                    SKILL_BOOK_INFO_COMMAND,
-                    skill_book_snapshot(
-                        self.static_database_path,
-                        state.character.class_id,
-                        state.character.level,
-                        quick_slots=quick_slots,
-                    ),
-                    state.local_actor_id,
-                ),),
-                label="restore-skill-book-after-map-handoff",
-            )
+        CharacterService._send_stickerbook_commands(
+            s,
+            (ServerCommand(
+                SKILL_BOOK_INFO_COMMAND,
+                skill_book_snapshot(
+                    self.static_database_path,
+                    state.character.class_id,
+                    state.character.level,
+                    quick_slots=quick_slots,
+                ),
+                state.local_actor_id,
+            ),),
+            label="restore-skill-book-after-map-handoff",
+        )
 
     def _restore_initial_player_ui_after_load(
             self, s: Session, actor_id: int, map_id: str,

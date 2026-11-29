@@ -2,7 +2,6 @@
 
 import inspect
 import struct
-import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -13,7 +12,6 @@ from dso_server.gameplay.leaderboards import (
 )
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.protocol.character_selection import BitReader
-from dso_server.protocol.command_ids import UNAVAILABLE_COMMAND_ID
 from dso_server.protocol import ranking_protocol as rp
 from dso_server.protocol.pvp_match_protocol import (
     MATCH_MODE_BEST_OF_3_1V1, MATCH_MODE_CAPTURE_THE_FLAG_5V5,
@@ -103,18 +101,6 @@ def read_local_rank(packet):
     return struct.unpack_from("<I", data, 7)[0]
 
 
-def read_high_score(packet, *, all_data):
-    data, bits, _ = packet
-    r = BitReader(data, bits)
-    r.read_bytes(3)
-    class_id = r.read_uint32_le() if all_data else None
-    floors = [r.read_uint32_le() for _ in range(r.read_uint32_le())]
-    times = [r.read_uint32_le() for _ in range(r.read_uint32_le())]
-    names = [r.read_string() for _ in range(r.read_uint32_le())]
-    assert r.read_uint32_le() == 1 and r.remaining == 0
-    return class_id, list(zip(names, floors, times))
-
-
 def honor_rows(packet):
     return [(name, values) for name, values, _rank in read_page(packet).rows]
 
@@ -136,7 +122,7 @@ def test_daily_and_weekly_boards_rank_honor_gained_since_the_period_opened(board
             ("Player1", (30, 1, 0, 0, 2, 0)), ("Online", (20, 0, 0, 0, 0, 0))]
     # The all-time board keeps career totals.
     assert [row[1][0] for row in read_page(dispatch(request_bytes(DETAIL, board=4))).rows] == [130, 95, 50]
-    local = dispatch(bytes.fromhex("8bf2000000000002"))
+    local = dispatch(header(rp.HONOR_LOCAL_USER_RANKING_INFO_COMMAND) + bytes(4) + b"\x02")
     assert struct.unpack_from("<II", local[0], 3) == (0, 2)
 
 
@@ -167,7 +153,7 @@ def test_solo_and_team_boards_accumulate_settled_matches_by_mode(board):
     settle(session, match_mode=MATCH_MODE_CAPTURE_THE_FLAG_5V5, honor=25, outcome="draw", kills=4, deaths=0)
     assert honor_rows(dispatch(request_bytes(DETAIL, board=0))) == [("Online", (40, 1, 1, 0, 4, 3))]
     assert honor_rows(dispatch(request_bytes(DETAIL, board=1))) == [("Online", (25, 0, 0, 1, 4, 0))]
-    local = dispatch(bytes.fromhex("8bf2000000000001"))
+    local = dispatch(header(rp.HONOR_LOCAL_USER_RANKING_INFO_COMMAND) + bytes(4) + b"\x01")
     assert struct.unpack_from("<8I", local[0], 3)[1:] == (1, 25, 4, 0, 0, 0, 1)
 
 
@@ -181,7 +167,7 @@ def test_pvp_season_overall_shows_season_honor_and_career_without_a_season(board
     assert read_page(dispatch(overall)).rows == []        # Season opened at current totals.
     session.gameplay_honor_points = 140
     assert read_page(dispatch(overall)).rows == [("Online", 65, 0)]
-    local = dispatch(bytes.fromhex("8bf40000000000"))
+    local = dispatch(header(rp.HONOR_OVERALL_LOCAL_USER_RANKING_INFO_COMMAND) + bytes(4))
     assert struct.unpack_from("<I", local[0], 7)[0] == 1
 
 
@@ -260,7 +246,7 @@ def test_parallel_world_run_is_scored_from_first_map_to_the_authored_boss(pw):
     assert read_pw_local(dispatch(pw_local(0, 0))) == (expected.total, 600, 161, 1)
     run_grimmag(server, session, clock, seconds=300)
     faster = grimmag_score((100, 100, 100), 161, True)
-    assert faster.total > expected.total
+    assert faster.total == expected.total  # Both runs hit the authored par-time cap.
     assert read_pw_local(dispatch(pw_local(0, 0))) == (faster.total, 300, 161, 1)
 
 
@@ -409,51 +395,3 @@ def test_pve_season_boards_replace_the_all_time_view_while_active(pw):
 def test_map_event_transitions_call_the_ranking_hooks():
     assert "_ranking_on_map_entered" in inspect.getsource(MapEventService._on_map_entered)
     assert "_ranking_on_monsters_killed" in inspect.getsource(MapEventService._on_monsters_killed)
-    assert "_ranking_record_fractured_planes_floor" in inspect.getsource(
-        MapEventService._complete_fractured_planes_floor)
-
-
-# ---------------------------------------------------------------------------
-# Fractured Planes high-score lists
-# ---------------------------------------------------------------------------
-
-def test_high_score_lists_rank_floor_then_remaining_time(board, monkeypatch):
-    server, session, store, dispatch = board
-    monkeypatch.setattr(ranking.time, "perf_counter", lambda: 100.0)
-    scores = server._ranking_store()
-    for identity, class_id, floor, remaining in ((1, 1, 12, 40), (2, 2, 12, 95), (3, 1, 30, 5),
-                                                  (4, 1, 0, 0)):
-        add(store, identity, 0, class_id=class_id)
-        scores.improve_score("fp", "all", identity, score=floor, tiebreak=remaining,
-                             stats=(floor, remaining))
-    server._ranking_record_fractured_planes_floor(session, 12, 140.4)   # 41 s left.
-    server._ranking_record_fractured_planes_floor(session, 11, 400.0)   # Worse floor: ignored.
-    command = rp.GET_HIGH_SCORE_RANK_ALL_DATA_COMMAND
-    session.current_message_bit_length = 56
-    class_id, rows = read_high_score(dispatch(header(command) + struct.pack("<i", 4)), all_data=True)
-    assert class_id == 4
-    assert rows == [("Player3", 30, 5), ("Player2", 12, 95), ("Online", 12, 41), ("Player1", 12, 40)]
-    class_id, rows = read_high_score(dispatch(header(command) + struct.pack("<i", 1)), all_data=True)
-    assert (class_id, [row[0] for row in rows]) == (1, ["Player3", "Player1"])
-    if rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND != UNAVAILABLE_COMMAND_ID:
-        _none, rows = read_high_score(
-            dispatch(header(rp.GET_HIGH_SCORE_RANK_GROUP_DATA_COMMAND)), all_data=False)
-        assert [row[0] for row in rows] == ["Player3", "Player2", "Online", "Player1"]
-
-
-def test_cleared_floor_records_the_remaining_run_time(board, monkeypatch):
-    server, session, store, dispatch = board
-    monkeypatch.setattr(ranking.time, "perf_counter", lambda: 500.0)
-    monkeypatch.setattr(CharacterServer, "_request_account_save", staticmethod(lambda *a, **k: False))
-    monkeypatch.setattr(CharacterServer, "_send_world_loot_state_batch",
-                        staticmethod(lambda *a, **k: None))
-    server._send_fractured_planes_progress = lambda s: None
-    server._map_event_sessions = lambda runtime: (session,)
-    session.gameplay_map_access_id = "h0009_endlesstower_floor_007"
-    runtime = SimpleNamespace(
-        lock=threading.Lock(), fractured_planes_floor_completed=False,
-        fractured_planes_limit_timer=None, fractured_planes_limit_deadline=590.2)
-    MapEventService._complete_fractured_planes_floor(server, runtime)
-    record = server._ranking_store().scores("fp", "all")[50]
-    assert (record.score, record.tiebreak) == (7, 91)
-    assert session.gameplay_timed_offer_purchases["endless-tower-cleared-floor"] == 7

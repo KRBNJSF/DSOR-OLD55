@@ -294,16 +294,14 @@ def test_status_reward_quest_xp_and_currency_are_saved_even_if_publication_fails
     level_hook.assert_called_once_with(session, session.gameplay_character.class_id, session.gameplay_character.level)
 
 
-def test_failed_delivery_finishes_quest_achievement_despite_daily_and_season_send_errors(player, monkeypatch):
+def test_failed_delivery_finishes_quest_achievement_despite_daily_send_error(player, monkeypatch):
     server, session, sent = player
     definition = AchievementDefinition("test-status-reward-quest", "quest", (REACT,), 1, 0, (),
                                        "quests", False, False, "", False, "", 0)
     catalog = AchievementCatalog({definition.key: definition}, {"quest": (definition,)})
     monkeypatch.setattr(server, "_achievement_catalog", lambda: catalog)
     daily = Mock(side_effect=OSError("daily publication failed"))
-    season = Mock(side_effect=OSError("season publication failed"))
     monkeypatch.setattr(server, "_daily_challenge_feed", daily)
-    monkeypatch.setattr(server, "_season_pass_feed", season)
     monkeypatch.setattr(server, "_wanted_catalog", lambda: SimpleNamespace(missions={1: SimpleNamespace(quest_id=REACT)}))
     first_failure = OSError("first reward publication failed")
     sent.side_effect = first_failure
@@ -312,7 +310,6 @@ def test_failed_delivery_finishes_quest_achievement_despite_daily_and_season_sen
         server._quest_turn_in(session, REACT)
     assert caught.value is first_failure
     daily.assert_called_once_with(session, "QuestsClosed")
-    season.assert_called_once_with(session, "WantedThief")
     assert session.gameplay_achievements[definition.key].completed
     saved = server.account_store.get(session.gameplay_character.character_id)
     assert saved.achievements[definition.key]["completed_at"]

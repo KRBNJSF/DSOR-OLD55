@@ -18,7 +18,6 @@ def test_offline_completion_closes_story_and_linked_branches(cms):
     code, result, _ = request(cms, "POST", PATH, {"reason": "Skip story"}, cookie, csrf)
     assert code == 200, result
     assert result["branch_count"] > 0
-    assert result["ce2026_left_open"] == 0
     assert result["newly_completed"] == result["quest_count"]
     saved = cms.store.get(42)
     for quest_id in (WORLD, BRANCH, CHAIN, CHAPTERLESS):
