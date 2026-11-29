@@ -249,6 +249,23 @@ class PlayerOwnedResolutionDispatchService:
 
         for owner_session, owner_values in grouped_by_owner.values():
             owner_resolutions = tuple(owner_values)
+            # Summon and periodic damage still credit the owning player for
+            # equipment kill effects. Resolve one event per defeated target
+            # so counted bonuses advance once per kill.
+            for resolution in owner_resolutions:
+                if not resolution.killed:
+                    continue
+                from dso_server.services.item_set_events import (
+                    dispatch_item_set_event,
+                )
+                dispatch_item_set_event(
+                    owner_session, "kill",
+                    server_tick=int(resolution.server_tick),
+                    event_seed=(
+                        (int(resolution.server_tick) << 16)
+                        ^ int(resolution.target_actor_id)
+                    ),
+                )
             if any(
                 getattr(resolution, "triggered_location_effects", ())
                 for resolution in owner_resolutions

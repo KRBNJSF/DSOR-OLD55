@@ -213,18 +213,25 @@ class PlayerRespawnService:
         )
         removed_ids = _effects_removed_on_death(str(database_path))
         from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
+        from dso_server.protocol.consumable_protocol import load_consumable_catalog
         effect_groups = load_status_runtime_catalog(database_path).groups
+        consumables = load_consumable_catalog(database_path)
         timers = []
         changed = False
         removed_quest_reward = False
         with s.flow_lock:
             for instance_id, entry in tuple(persistent.items()):
+                is_quest_reward = "questreward" in effect_groups.get(entry.effect_id, ())
+                is_timed_non_consumable = (
+                    instance_id in s.gameplay_timed_status_effect_expiries
+                    and consumables.definition_for_effect(entry.effect_id, tuple(entry.values)) is None
+                )
                 if (entry.effect_id not in removed_ids
-                        or "questreward" not in effect_groups.get(entry.effect_id, ())):
+                        or (not is_quest_reward and not is_timed_non_consumable)):
                     continue
                 persistent.pop(instance_id, None)
                 s.gameplay_timed_status_effect_expiries.pop(instance_id, None)
-                for prefix in ("consumable-expire", "consumable-health-tick", "consumable-xp-tick"):
+                for prefix in ("consumable-expire", "consumable-health-tick", "consumable-xp-tick", "persistent-effect-expire"):
                     timer = s.gameplay_projectile_timers.pop((prefix, instance_id), None)
                     if timer is not None:
                         timers.append(timer)

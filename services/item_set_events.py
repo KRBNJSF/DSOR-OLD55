@@ -46,9 +46,11 @@ def active_item_set_evaluation(session, evaluation, database_path):
     """Apply live modAE gates/parameters without mutating equipped rules.
 
     Conditional parents and minion feedback enable otherwise zero-chance
-    rules only while their authoring status is alive.
+    rules only while their authoring status is alive. Equipped items also own
+    ActorStatusEffect rules directly; those must be available to event
+    dispatch even when no item-set tier is active.
     """
-    if evaluation is None or not evaluation.actor_effect_rules:
+    if evaluation is None:
         return evaluation
     catalog = load_status_modifier_catalog(database_path)
     upgrades = []
@@ -82,19 +84,26 @@ def active_item_set_evaluation(session, evaluation, database_path):
         for rule in (*evaluation.actor_effect_rules, *upgrades)
         if rule.actor_operation.casefold().startswith("mod")
     }
-    equipment_rules = ()
     templates = tuple(sorted(getattr(evaluation, "equipped_template_ids", ())))
-    if modified_resources and templates:
+    equipment_rules = ()
+    if templates:
         path = resident_content.resolved(database_path)
         stat = resident_content.stat(path)
-        # Temple's selected torso provides the C:0 guardian rule; the set's
-        # low-health parent enables it. Only join equipment rules explicitly
-        # targeted by an active modAE, leaving unrelated item procs untouched.
+        # Item event procs such as the Zeal belt/ring are authored on the
+        # equipped template itself. Include those add rules alongside set
+        # rules; collect_trigger_rules still applies their authored trigger
+        # and chance. A set's active modAE can then upgrade matching C:0 item
+        # rules through the same rule collection path.
         equipment_rules = tuple(
             rule for rule in _equipment_actor_rules(
                 str(path), stat.st_mtime_ns, stat.st_size, templates,
-            ) if rule.actor_effect_id.casefold() in modified_resources
-            and rule.actor_operation.casefold().startswith("add")
+            ) if (
+                rule.actor_operation.casefold().startswith("add")
+                and (
+                    rule.actor_effect_id.casefold() in modified_resources
+                    or rule.trigger == "kill"
+                )
+            )
         )
     if not upgrades and not equipment_rules:
         return evaluation

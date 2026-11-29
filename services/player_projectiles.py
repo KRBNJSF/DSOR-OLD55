@@ -388,16 +388,27 @@ class PlayerProjectileService:
                 batched_user_effects.setdefault(
                     int(definition.effect_id), definition
                 )
-            if any(resolution.killed for _pending, resolution in effective_pairs):
-                for definition in CharacterService._item_set_trigger_effects(
-                    s, "kill"
-                ):
-                    batched_user_effects.setdefault(
-                        int(definition.effect_id), definition
-                    )
         triggered_hit_auras = set()
         for pending, resolution in resolved_pairs:
             loot_generation = None
+            if (
+                source_actor_id is not None
+                and resolution.killed
+                and not bool(getattr(resolution, "damage_immune", False))
+            ):
+                # A counted kill proc is one event per defeated enemy, even
+                # when a single area cast kills several targets. The shared
+                # dispatcher also handles any authored location-side effect.
+                from dso_server.services.item_set_events import (
+                    dispatch_item_set_event,
+                )
+                dispatch_item_set_event(
+                    s, "kill", server_tick=int(resolution.server_tick),
+                    event_seed=(
+                        (int(resolution.server_tick) << 16)
+                        ^ int(resolution.target_actor_id)
+                    ),
+                )
             if resolution.killed:
                 monster = combat.monsters[resolution.target_actor_id]
                 killed_monsters.append(monster)

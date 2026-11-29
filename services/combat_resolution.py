@@ -1020,6 +1020,9 @@ class CombatResolutionService:
                 field_10=duration,
                 field_20=int(source_actor_id),
                 field_25=False,
+                # Cleanup retires this instance without changing the
+                # occurrence count owned by the replacement.
+                field_26=False,
                 field_39=False,
                 has_details=False,
                 values=(),
@@ -2110,7 +2113,9 @@ class CombatResolutionService:
 
     @staticmethod
     def _running_player_status_effect_stacks(
-            s: Session, effect_id: int, *, now: float):
+            s: Session, effect_id: int, *, now: float,
+            include_persistent: bool = False,
+            now_epoch: float | None = None):
         """Return every live counted stack for this player effect.
 
         Stackable effects are separate client instances, each with its own
@@ -2120,17 +2125,30 @@ class CombatResolutionService:
         """
 
         effect_id = int(effect_id)
-        return sorted(
-            (
+        if include_persistent:
+            persistent = getattr(s, "gameplay_persistent_status_effects", {})
+            expiries = getattr(s, "gameplay_timed_status_effect_expiries", {})
+            epoch = time.time() if now_epoch is None else float(now_epoch)
+            items = (
+                (int(instance_id), entry, expiries.get(int(instance_id)))
+                for instance_id, entry in persistent.items()
+                if int(entry.effect_id) == effect_id
+                and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
+                and (
+                    expiries.get(int(instance_id)) is None
+                    or float(expiries[int(instance_id)]) > epoch
+                )
+            )
+        else:
+            items = (
                 (int(instance_id), entry, expires_at)
                 for instance_id, (entry, expires_at)
                 in s.gameplay_runtime_status_effects.items()
                 if int(entry.effect_id) == effect_id
                 and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
                 and (expires_at is None or float(expires_at) > float(now))
-            ),
-            key=lambda item: (int(item[1].field_18), item[0]),
-        )
+            )
+        return sorted(items, key=lambda item: (int(item[1].field_18), item[0]))
 
     @staticmethod
     def _send_attack_speed_bonus_stack(
@@ -2238,7 +2256,10 @@ class CombatResolutionService:
             instant_programs = []
             refreshed_managed_aura_effect_ids = set()
             refreshed_managed_aura_expiries = []
+            refreshed_runtime_expiries = {}
+            refreshed_persistent_expiries = {}
             applied_at = time.perf_counter()
+            applied_epoch = time.time() if hasattr(time, "time") else None
             for definition in definitions:
                 combat = s.gameplay_combat_state
                 duration = int(definition.duration_ticks)
@@ -2325,19 +2346,113 @@ class CombatResolutionService:
                     minion_effects.append(definition)
                 start_tick = int(server_tick) & 0xFFFFFFFF
                 max_stack_size = max(1, int(definition.max_stack_size))
-                stacked_effect = (
+                multi_stack_replace = (
                     max_stack_size > 1
                     and not definition.item_set_program
                     and not definition.consume_on_max_stack
                     and str(getattr(definition, "exclusivity_type", "")).casefold() != "deny"
                 )
+                stacked_effect = multi_stack_replace and not definition.reset_run_time
+                reset_runtime_stack = (
+                    multi_stack_replace
+                    and definition.reset_run_time
+                    and int(definition.effect_id) not in force_fresh_effect_ids
+                )
+                persistent_timed_stack = (
+                    reset_runtime_stack
+                    and bool(getattr(definition, "persistent", False))
+                    and duration > 0
+                    and not instant_cooldown
+                    and hasattr(s, "gameplay_persistent_status_effects")
+                    and hasattr(s, "gameplay_timed_status_effect_expiries")
+                )
                 active_stacks = (
                     CharacterService._running_player_status_effect_stacks(
-                        s, definition.effect_id, now=applied_at
+                        s, definition.effect_id, now=applied_at,
+                        include_persistent=persistent_timed_stack,
+                        now_epoch=applied_epoch,
                     )
-                    if stacked_effect else ()
+                    if (stacked_effect or reset_runtime_stack) else ()
                 )
-                if stacked_effect:
+                if reset_runtime_stack:
+                    end_tick = (
+                        0 if native_permanent
+                        else (start_tick + duration) & 0xFFFFFFFF
+                    )
+                    base_clock = applied_epoch if persistent_timed_stack else applied_at
+                    new_expiry = (
+                        None if native_permanent
+                        else base_clock + duration / float(SERVER_TICKS_PER_SECOND)
+                    )
+                    timer_prefix = (
+                        "persistent-effect-expire"
+                        if persistent_timed_stack
+                        else "runtime-effect-expire"
+                    )
+                    expiry_bucket = (
+                        refreshed_persistent_expiries
+                        if persistent_timed_stack
+                        else refreshed_runtime_expiries
+                    )
+                    refreshed_entries = []
+                    for old_id, old_entry, _old_expiry in active_stacks:
+                        old_id = int(old_id)
+                        refreshed_entry = replace(
+                            old_entry,
+                            field_0c=end_tick,
+                            field_14=25 if duration else 0,
+                            field_08=start_tick,
+                            field_10=duration,
+                            field_20=LOCAL_PLAYER_ACTOR_ID,
+                        )
+                        if persistent_timed_stack:
+                            s.gameplay_persistent_status_effects[old_id] = refreshed_entry
+                            if new_expiry is not None:
+                                s.gameplay_timed_status_effect_expiries[old_id] = new_expiry
+                        else:
+                            s.gameplay_runtime_status_effects[old_id] = (
+                                refreshed_entry, new_expiry
+                            )
+                        expiry_timer = s.gameplay_projectile_timers.pop(
+                            (timer_prefix, old_id), None
+                        )
+                        if expiry_timer is not None:
+                            retired_timers.append(expiry_timer)
+                        if new_expiry is not None:
+                            expiry_bucket[old_id] = (
+                                refreshed_entry, new_expiry
+                            )
+                        refreshed_entries.append(refreshed_entry)
+                    if len(active_stacks) >= max_stack_size:
+                        commands.append(
+                            StatusEffectServerCommand(
+                                StatusEffect(
+                                    False,
+                                    tuple(
+                                        replace(
+                                            refreshed,
+                                            field_25=True,
+                                            has_details=False,
+                                            values=(),
+                                        )
+                                        for refreshed in refreshed_entries
+                                    ),
+                                ),
+                                LOCAL_PLAYER_ACTOR_ID,
+                            )
+                        )
+                        apply_skill_cooldown_effect_locked(
+                            s,
+                            refreshed_entries[-1],
+                            path,
+                            now=applied_at,
+                            phase=cooldown_phase,
+                            catalog=cooldown_catalog,
+                        )
+                        continue
+                    previous_id, previous = None, None
+                    stack_index = 0
+                elif stacked_effect:
                     if len(active_stacks) < max_stack_size:
                         # Use a free authored stack slot. Its previous instance
                         # keeps its own expiry and countdown until it ends.
@@ -2394,6 +2509,7 @@ class CombatResolutionService:
                 # ignoring the server's refreshed 30s duration override.
                 if (
                     not stacked_effect
+                    and not reset_runtime_stack
                     and (definition.item_set_program or max_stack_size > 1)
                 ):
                     stack_index = min(stack_index, max(0, definition.max_stack_size - 1))
@@ -2412,7 +2528,10 @@ class CombatResolutionService:
                         # This is an occurrence/replacement marker, not a
                         # "database allows stacks" marker.  Retail sets it for
                         # positive occurrences even when MaxStackSize is one.
-                        field_26=bool(stack_index > 0),
+                        # ResetRunTime stacked buffs keep each client stack
+                        # alive separately with field_26=False so each applies
+                        # 1x stats and BuffBar increments AddCount(1).
+                        field_26=False if reset_runtime_stack else bool(stack_index > 0),
                         # The native counted-player branch rebuilds from the
                         # static template and ignores the wire D override.
                         # Zero-duration templates must use its permanent bit;
@@ -2422,8 +2541,11 @@ class CombatResolutionService:
                         values=definition.values,
                 )
                 capped_refresh = (
-                    stacked_effect
-                    and len(active_stacks) >= max_stack_size
+                    max_stack_size > 1
+                    and previous is not None
+                    and stack_index == int(previous.field_18)
+                    and not definition.consume_on_max_stack
+                    and int(definition.effect_id) not in force_fresh_effect_ids
                 )
                 if capped_refresh:
                     # At the cap the client rejects another counted ADD with
@@ -2451,6 +2573,9 @@ class CombatResolutionService:
                         field_10=duration,
                         field_20=LOCAL_PLAYER_ACTOR_ID,
                         field_25=False,
+                        # Keep this cleanup from replaying the superseded
+                        # occurrence's BuffBar count.
+                        field_26=False,
                         field_39=False,
                         has_details=False,
                         values=(),
@@ -2458,9 +2583,15 @@ class CombatResolutionService:
                         field_3c=0xFF,
                         shape_values=(),
                     )
-                    if int(definition.effect_id) in force_fresh_effect_ids:
-                        # Remove the still-active buff before adding its fresh
-                        # 30-second instance at the max-stack boundary.
+                    if (
+                        not capped_refresh
+                        and (
+                            int(definition.effect_id) in force_fresh_effect_ids
+                            or definition.reset_run_time
+                        )
+                    ):
+                        # Remove the old counted occurrence before adding its
+                        # replacement for single-instance replacements.
                         pre_removals.append(previous_removal)
                     elif not capped_refresh:
                         removals.append(previous_removal)
@@ -2495,6 +2626,7 @@ class CombatResolutionService:
                         has_details=False,
                         values=(),
                         field_25=False,
+                        field_26=False,
                         field_39=False,
                         field_38=False,
                         field_3c=0xFF,
@@ -2505,6 +2637,17 @@ class CombatResolutionService:
                         max_stack_followups.get(
                             int(definition.effect_id), ()
                         )
+                    )
+                elif persistent_timed_stack:
+                    new_epoch_expiry = (
+                        applied_epoch + duration / float(SERVER_TICKS_PER_SECOND)
+                    )
+                    s.gameplay_persistent_status_effects[instance_id] = entry
+                    s.gameplay_timed_status_effect_expiries[instance_id] = (
+                        new_epoch_expiry
+                    )
+                    refreshed_persistent_expiries[instance_id] = (
+                        entry, new_epoch_expiry
                     )
                 elif not instant_cooldown:
                     s.gameplay_runtime_status_effects[instance_id] = (
@@ -2518,7 +2661,7 @@ class CombatResolutionService:
                     s, entry, path, now=applied_at, phase=cooldown_phase,
                     catalog=cooldown_catalog,
                 )
-                if not instant_cooldown and duration > 0:
+                if not instant_cooldown and duration > 0 and not persistent_timed_stack:
                     periodic_effects.append((instance_id, definition))
                 if definition.item_set_program:
                     set_programs.append((instance_id, definition))
@@ -2619,6 +2762,19 @@ class CombatResolutionService:
                 CharacterService._schedule_runtime_status_expiry,
                 s, entry, expires_at,
             )
+        periodic_ids = {int(instance_id) for instance_id, _definition in periodic_effects}
+        for instance_id, (entry, expires_at) in refreshed_runtime_expiries.items():
+            if instance_id in periodic_ids:
+                continue
+            finish_effect_step(
+                CharacterService._schedule_runtime_status_expiry,
+                s, entry, expires_at,
+            )
+        for _instance_id, (entry, expires_at) in refreshed_persistent_expiries.items():
+            finish_effect_step(
+                CharacterService._schedule_persistent_timed_status_expiry,
+                s, entry, expires_at,
+            )
         for definition in minion_effects:
             finish_effect_step(CharacterService._spawn_socket_status_minions,
                 s,
@@ -2665,11 +2821,101 @@ class CombatResolutionService:
             raise output_error
 
     @staticmethod
+    def _schedule_persistent_timed_status_expiry(s, entry, expires_at):
+        """Schedule an explicit REMOVE for a persistent timed buff (e.g. Zeal)."""
+        key = ("persistent-effect-expire", int(entry.field_04))
+        with s.flow_lock:
+            old_timer = s.gameplay_projectile_timers.pop(key, None)
+            generation = s.gameplay_chase_generation
+            timer = s.gameplay_deadline_timer(
+                max(0.0, float(expires_at) - time.time()),
+                CharacterService._expire_persistent_timed_status_effect,
+                args=(s, generation, entry, float(expires_at)),
+            )
+            timer.daemon = True
+            s.gameplay_projectile_timers[key] = timer
+        if old_timer is not None:
+            old_timer.cancel()
+        timer.start()
+
+    @staticmethod
+    def _expire_persistent_timed_status_effect(
+            s, generation, entry, expected_expiry):
+        reschedule = None
+        now_epoch = time.time()
+        instance_id = int(entry.field_04)
+        effect_id = int(entry.effect_id)
+        timer_key = ("persistent-effect-expire", instance_id)
+        retired_timers = []
+        removals = []
+        with s.flow_lock:
+            current_entry = s.gameplay_persistent_status_effects.get(instance_id)
+            current_expiry = s.gameplay_timed_status_effect_expiries.get(instance_id)
+            if (
+                current_entry is None
+                or current_expiry is None
+                or abs(float(current_expiry) - float(expected_expiry)) > 1e-6
+                or int(current_entry.effect_id) != effect_id
+            ):
+                return
+            if not s.connected or generation != s.gameplay_chase_generation:
+                s.gameplay_projectile_timers.pop(timer_key, None)
+                return
+            if float(expected_expiry) > now_epoch:
+                reschedule = s.gameplay_deadline_timer(
+                    float(expected_expiry) - now_epoch,
+                    CharacterService._expire_persistent_timed_status_effect,
+                    args=(s, generation, current_entry, float(expected_expiry)),
+                )
+                reschedule.daemon = True
+                s.gameplay_projectile_timers[timer_key] = reschedule
+            else:
+                server_tick = int(s.gameplay_chase_server_tick) & 0xFFFFFFFF
+                for other_id, other_entry in tuple(
+                    s.gameplay_persistent_status_effects.items()
+                ):
+                    if int(other_entry.effect_id) != effect_id:
+                        continue
+                    other_expiry = s.gameplay_timed_status_effect_expiries.get(other_id)
+                    if other_expiry is None or float(other_expiry) > now_epoch + 1e-6:
+                        continue
+                    s.gameplay_persistent_status_effects.pop(other_id, None)
+                    s.gameplay_timed_status_effect_expiries.pop(other_id, None)
+                    other_timer = s.gameplay_projectile_timers.pop(
+                        ("persistent-effect-expire", int(other_id)), None
+                    )
+                    if other_timer is not None and int(other_id) != instance_id:
+                        retired_timers.append(other_timer)
+                    removals.append(
+                        CharacterService._consumable_cleanup_entry(
+                            other_entry, server_tick=server_tick,
+                        )
+                    )
+        for timer in retired_timers:
+            timer.cancel()
+        if reschedule is not None:
+            reschedule.start()
+            return
+        if not removals:
+            return
+        value = StatusEffect(False, tuple(removals))
+        s.send_reliable_ordered(
+            encode_status_effect_batch(value, actor_id=_player_world_actor_id(s)),
+            track=True,
+            label="persistent-status-expired",
+        )
+        if s.gameplay_presence_callback:
+            s.gameplay_presence_callback(s, ("status_effects", (value,)))
+        CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        CharacterService._request_account_save(s, "persistent status expired")
+
+    @staticmethod
     def _schedule_runtime_status_expiry(s, entry, expires_at):
         # Some stacked player effects remain visible on the client after its
         # authored countdown. Send a matching REMOVE at the server deadline.
         key = ('runtime-effect-expire', int(entry.field_04))
         with s.flow_lock:
+            old_timer = s.gameplay_projectile_timers.pop(key, None)
             generation = s.gameplay_chase_generation
             timer = s.gameplay_deadline_timer(
                 max(0.0, float(expires_at) - time.perf_counter()),
@@ -2677,6 +2923,8 @@ class CombatResolutionService:
                 args=(s, generation, entry, float(expires_at)),
             )
             s.gameplay_projectile_timers[key] = timer
+        if old_timer is not None:
+            old_timer.cancel()
         timer.start()
 
     @staticmethod
@@ -2764,6 +3012,7 @@ class CombatResolutionService:
                     field_10=0,
                     field_14=SERVER_TICKS_PER_SECOND,
                     field_25=False,
+                    field_26=False,
                     field_39=False,
                     has_details=False,
                     values=(),

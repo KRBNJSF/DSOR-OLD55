@@ -468,7 +468,12 @@ def resolve_for_trigger(
             )
             definitions.append(replace(
                 definition,
-                item_set_program=True,
+                # Equipped item ActorStatusEffect rules have no set source;
+                # leave them on the ordinary timed-effect lifecycle, where
+                # authored ResetRunTime controls their counted refresh. Set
+                # rules carry source_set_id and need managed program handling
+                # for children, unequip, and OFF conditions.
+                item_set_program=bool(rule.source_set_id),
                 item_set_target=rule.target,
                 persistent=(definition.persistent or persistent_condition),
             ))

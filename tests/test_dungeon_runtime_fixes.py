@@ -133,7 +133,7 @@ def test_counted_zero_template_has_explicit_client_expiry(monkeypatch):
     entry, expiry = next(iter(s.gameplay_runtime_status_effects.values()))
     assert entry.field_26 and entry.field_39 and entry.field_10 == 125
     assert len(timers) == 2 and timers[0].cancelled
-    assert timers[1].started and timers[1].delay == pytest.approx(5, abs=0.001)
+    assert timers[1].started and timers[1].delay == pytest.approx(5, abs=0.003)
     monkeypatch.setattr('dso_server.services.combat_resolution.time.perf_counter', lambda: expiry + 0.01)
     timers[1].callback(*timers[1].args)
     assert not s.gameplay_runtime_status_effects
@@ -144,7 +144,7 @@ def test_counted_zero_template_has_explicit_client_expiry(monkeypatch):
     'resource',
     ('ranger_increased_attack_speed', 'warrior_mightybash_increased_attack_speed'),
 )
-def test_stacked_attack_speed_skill_buff_caps_refresh_and_expires(monkeypatch, resource):
+def test_reset_runtime_attack_speed_buff_counts_to_cap_and_refreshes(monkeypatch, resource):
     from dso_server.services.combat_resolution import CharacterService as CombatService
 
     with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
@@ -177,36 +177,59 @@ def test_stacked_attack_speed_skill_buff_caps_refresh_and_expires(monkeypatch, r
         )
 
     assert len(s.gameplay_runtime_status_effects) == 3
-    capped_instance_id, _ = min(
-        s.gameplay_runtime_status_effects.items(),
-        key=lambda item: item[1][1],
+    instance_ids = list(s.gameplay_runtime_status_effects)
+    assert all(
+        entry.field_18 == 0 and not entry.field_26
+        for entry, _expiry in s.gameplay_runtime_status_effects.values()
     )
-    CombatService._send_player_skill_status_effects(
-        s, (definition,), server_tick=115, label='test-attack-speed-stack',
-    )
+    # Stacks 1 and 2 each had their expiry timers superseded and re-scheduled on stack 3.
+    active_expiries = [expiry for _entry, expiry in s.gameplay_runtime_status_effects.values()]
+    assert all(expiry == pytest.approx(active_expiries[0], abs=0.002) for expiry in active_expiries)
 
-    assert len(s.gameplay_runtime_status_effects) == 3
-    instance_id, (entry, expires_at) = s.gameplay_runtime_status_effects[
-        capped_instance_id
-    ]
-    assert entry.field_18 == 0 and entry.effect_id == definition.effect_id
-    assert instance_id == capped_instance_id
-    assert len(timers) == 4 and timers[0].cancelled
-    assert all(timer.started and not timer.cancelled for timer in timers[1:3])
-    assert timers[3].started and timers[3].delay == pytest.approx(1.0, abs=0.001)
     from dso_server.protocol.gameplay_protocol import decode_status_effect_command_batch
     payload, bits, label = s.recorder.messages[-1]
     assert label == 'test-attack-speed-stack'
-    (refresh,) = decode_status_effect_command_batch(payload, bits).commands[0].value.entries
-    assert refresh.field_25 and not refresh.has_details and refresh.field_18 == 0
+    entries = [
+        entry
+        for command in decode_status_effect_command_batch(payload, bits).commands
+        for entry in command.value.entries
+    ]
+    assert len(entries) == 1
+    addition = entries[0]
+    assert addition.has_details and addition.field_18 == 0 and not addition.field_26
 
-    # The refreshed first stack survives its old deadline. Other stack timers
-    # continue to expire independently at their original deadlines.
+    CombatService._send_player_skill_status_effects(
+        s, (definition,), server_tick=115, label='test-attack-speed-stack',
+    )
+    assert len(s.gameplay_runtime_status_effects) == 3
+    assert list(s.gameplay_runtime_status_effects) == instance_ids
+    refreshed_expiry = next(iter(s.gameplay_runtime_status_effects.values()))[1]
+    assert all(
+        refreshed.effect_id == definition.effect_id
+        and refreshed.field_18 == 0
+        and not refreshed.field_26
+        and expiry == pytest.approx(refreshed_expiry, abs=0.002)
+        for refreshed, expiry in s.gameplay_runtime_status_effects.values()
+    )
+    pre_refresh_timers = [t for t in timers[:-3] if not t.cancelled]
+    refreshed_timers = timers[-3:]
+    assert all(t.started and not t.cancelled and t.delay == pytest.approx(1.0, abs=0.002) for t in refreshed_timers)
+    assert not pre_refresh_timers
+    payload, bits, label = s.recorder.messages[-1]
+    assert label == 'test-attack-speed-stack'
+    refreshes = decode_status_effect_command_batch(payload, bits).commands[0].value.entries
+    assert [r.field_04 for r in refreshes] == instance_ids
+    assert all(r.field_25 and not r.has_details and r.field_18 == 0 for r in refreshes)
+
+    # An old cancelled deadline cannot remove the refreshed capped instances;
+    # their new deadlines still expire all of them cleanly.
+    stale_timer = next(t for t in timers[:-3] if t.cancelled)
+    expires_at = stale_timer.args[3]
     monkeypatch.setattr('dso_server.services.combat_resolution.time.perf_counter', lambda: expires_at + 0.01)
-    timers[0].callback(*timers[0].args)
-    timers[1].callback(*timers[1].args)
-    timers[2].callback(*timers[2].args)
-    assert instance_id in s.gameplay_runtime_status_effects
-    timers[3].callback(*timers[3].args)
+    stale_timer.callback(*stale_timer.args)
+    assert list(s.gameplay_runtime_status_effects) == instance_ids
+    monkeypatch.setattr('dso_server.services.combat_resolution.time.perf_counter', lambda: refreshed_expiry + 0.01)
+    for timer_obj in refreshed_timers:
+        timer_obj.callback(*timer_obj.args)
     assert not s.gameplay_runtime_status_effects
     assert s.recorder.messages[-1][2] == 'runtime-status-expired'

@@ -28,6 +28,7 @@ class StatusRuntimeCatalog:
     zero_duration_effect_ids: frozenset[int]
     # Wire id -> template Id: the stable name saves record next to each id.
     effect_names: Mapping[int, str] = MappingProxyType({})
+    paused_persistent_effect_ids: frozenset[int] = frozenset()
 
 
 def _tokens(*values: object) -> frozenset[str]:
@@ -51,7 +52,8 @@ def _load_status_runtime_catalog(path_text: str) -> StatusRuntimeCatalog:
             """
             SELECT rowid - 1, Id, COALESCE(StatusEffectTickRate, 1),
                    COALESCE(TickModifiers, ''),
-                   COALESCE(StartModifiers, ''), Groups, ExclusiveGroup, StatusEffectDuration
+                   COALESCE(StartModifiers, ''), Groups, ExclusiveGroup, StatusEffectDuration,
+                   COALESCE(Persistent, 0), COALESCE(StatusEffectRealTime, 0)
             FROM _Template_StatusEffect
             """
         ).fetchall()
@@ -81,6 +83,10 @@ def _load_status_runtime_catalog(path_text: str) -> StatusRuntimeCatalog:
         effect_names=MappingProxyType({
             int(row[0]): str(row[1]) for row in status_rows
         }),
+        paused_persistent_effect_ids=frozenset(
+            int(row[0]) for row in status_rows
+            if bool(row[8]) and not bool(row[9])
+        ),
     )
 
 

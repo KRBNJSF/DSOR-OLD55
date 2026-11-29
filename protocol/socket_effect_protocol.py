@@ -203,6 +203,7 @@ class SocketStatusDefinition:
     delay_ticks: int = 0
     max_stack_size: int = 1
     consume_on_max_stack: bool = False
+    reset_run_time: bool = False
     aura_radius: float = 0.0
     aura_height: float = 0.0
     aura_shape: str = ""
@@ -425,6 +426,7 @@ class SocketEffectDatabase:
                     """
                     SELECT rowid - 1 AS EffectId, Id, StatusEffectDuration,
                            StatusEffectTickRate AS TickRate, MaxStackSize,
+                           COALESCE(ResetRunTime, 0) AS ResetRunTime,
                            AuraRadius, AuraHeight,
                            AuraShape, AuraEffectId, AuraTargets, EffectHosts,
                            StartModifiers, TickModifiers, DoneModifiers
@@ -502,6 +504,7 @@ class SocketEffectDatabase:
             consume_on_max_stack=self._consumes_on_max_stack(
                 str(resource_id), row
             ),
+            reset_run_time=bool(row["ResetRunTime"]),
             aura_radius=max(0.0, float(row["AuraRadius"] or 0.0)),
             aura_height=max(0.0, float(row["AuraHeight"] or 0.0)),
             aura_shape=str(row["AuraShape"] or ""),
@@ -723,6 +726,7 @@ class SocketEffectDatabase:
                     consume_on_max_stack=self._consumes_on_max_stack(
                         child_id, child
                     ),
+                    reset_run_time=bool(child["ResetRunTime"]),
                     aura_radius=max(0.0, float(child["AuraRadius"] or 0.0)),
                     aura_height=max(0.0, float(child["AuraHeight"] or 0.0)),
                     aura_shape=str(child["AuraShape"] or ""),

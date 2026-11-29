@@ -415,6 +415,12 @@ class PlayerPersistenceService:
         # remaining duration for authored non-real-time effects so logging
         # out pauses them without changing the active session's clock.
         consumables = load_consumable_catalog(self.static_database_path)
+        from dso_server.gameplay.status_runtime_catalog import (
+            load_status_runtime_catalog,
+        )
+        paused_persistent_ids = load_status_runtime_catalog(
+            self.static_database_path
+        ).paused_persistent_effect_ids
         for instance_id, expires_at in tuple(
             timed_status_effect_expiries.items()
         ):
@@ -423,9 +429,15 @@ class PlayerPersistenceService:
                 entry.effect_id, tuple(entry.values)
             )
             if (
-                definition is not None
-                and definition.persistent
-                and not definition.real_time
+                (
+                    definition is not None
+                    and definition.persistent
+                    and not definition.real_time
+                )
+                or (
+                    definition is None
+                    and int(entry.effect_id) in paused_persistent_ids
+                )
             ):
                 timed_status_effect_expiries[instance_id] = -max(
                     1e-6, float(expires_at) - now_epoch

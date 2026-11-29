@@ -618,6 +618,7 @@ class ConsumableService:
         catalog = load_consumable_catalog(self.static_database_path)
         now_epoch = time.time()
         restored = []
+        restored_persistent = []
         expired = []
         with s.flow_lock:
             for instance_id, expires_at in tuple(
@@ -637,6 +638,7 @@ class ConsumableService:
                     entry.effect_id, tuple(entry.values)
                 )
                 if definition is None:
+                    restored_persistent.append((entry, float(expires_at)))
                     continue
                 remaining_ticks = max(
                     1,
@@ -658,6 +660,10 @@ class ConsumableService:
         for instance_id, definition in restored:
             CharacterService._schedule_consumable_timers(
                 s, instance_id, definition
+            )
+        for entry, expires_at in restored_persistent:
+            CharacterService._schedule_persistent_timed_status_expiry(
+                s, entry, expires_at
             )
 
     @staticmethod

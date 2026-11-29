@@ -8,9 +8,13 @@ import pytest
 from dso_server.gameplay.item_set_procs import collect_trigger_rules, resolve_for_trigger
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.gameplay.local_monster_state import load_local_player_only_encounter
+from dso_server.gameplay.player_combat_stats import (
+    CombatModifier, calculate_player_combat_stats,
+)
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.persistence import readonly_db
-from dso_server.protocol.inventory_codec import InventoryInfo
+from dso_server.protocol.gameplay_protocol import decode_status_effect_command_batch
+from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
 from dso_server.protocol.item_set_protocol import ItemSetDatabase
 from dso_server.services.base import CharacterService
 from dso_server.services import item_set_events
@@ -76,6 +80,240 @@ def test_current_authored_event_rules_preserve_duration_and_program_marker(
     definition = next(x for x in values if x.resource_id == effect)
     assert definition.duration_ticks == duration
     assert definition.item_set_program
+
+
+@pytest.mark.parametrize(("template_id", "resource_id", "stat_fields", "equipment_slot"), [
+    (
+        "all_unique_belt_premium_01",
+        "item_unique_all_belt_premium",
+        ("minimum_damage", "maximum_damage", "attack_speed"),
+        11,
+    ),
+    (
+        "all_unique_ring_premium_01",
+        "item_unique_all_ring_premium_01",
+        ("critical_rating",),
+        13,
+    ),
+])
+def test_zeal_kill_proc_accumulates_stats_and_keeps_latest_icon_count(
+        sets, wearer, template_id, resource_id, stat_fields, equipment_slot):
+    wearer.gameplay_inventory = InventoryInfo(
+        items=[ItemInfo(item_id=1, template_id=template_id)],
+        equipment_slots={1: (equipment_slot,)},
+        health_points=1000,
+        secondary_resource=100,
+    )
+    wearer.gameplay_item_set_evaluation = sets.evaluate_inventory(
+        wearer.gameplay_inventory, class_name="warrior",
+    )
+    assert template_id in wearer.gameplay_item_set_evaluation.equipped_template_ids
+    base_sources = (
+        (CombatModifier("Critical", ("1000", "absolute", "Rating")),)
+        if resource_id == "item_unique_all_ring_premium_01" else ()
+    )
+
+    def stats(sources):
+        return calculate_player_combat_stats(
+            DEFAULT_STATIC_DB_PATH,
+            class_name="warrior",
+            level=max(1, int(wearer.gameplay_character.level)),
+            inventory=wearer.gameplay_inventory,
+            modifier_sources=(*base_sources, *sources),
+        )
+
+    baseline = stats(())
+    one_stack_stats = None
+    two_stack_stats = None
+    for kill_index, tick in enumerate((200, 205), start=1):
+        definitions = item_set_events.dispatch_item_set_event(
+            wearer, "kill", server_tick=tick, event_seed=kill_index,
+        )
+        assert [definition.resource_id for definition in definitions] == [resource_id]
+        active = [
+            entry for entry in wearer.gameplay_persistent_status_effects.values()
+            if int(entry.effect_id) == int(definitions[0].effect_id)
+        ]
+        # R225 BuffBar increments stack count (+1 per ADD) only when previous
+        # stack instances remain alive; removing old instances erases the icon.
+        assert len(active) == kill_index
+        assert all(entry.field_18 == 0 and not entry.field_26 for entry in active)
+        assert all(
+            int(entry.field_04) in wearer.gameplay_timed_status_effect_expiries
+            for entry in active
+        )
+        if kill_index == 1:
+            one_stack_stats = stats(tuple(active))
+        else:
+            two_stack_stats = stats(tuple(active))
+
+    for field in stat_fields:
+        one_stack_bonus = getattr(one_stack_stats, field) - getattr(baseline, field)
+        two_stack_bonus = getattr(two_stack_stats, field) - getattr(baseline, field)
+        assert one_stack_bonus > 0
+        assert two_stack_bonus == pytest.approx(one_stack_bonus * 2)
+
+    payload, bit_length = wearer.send_reliable_ordered.call_args.args[0]
+    commands = decode_status_effect_command_batch(payload, bit_length).commands
+    assert len(commands) == 1
+    entries = [entry for command in commands for entry in command.value.entries]
+    assert len(entries) == 1
+    assert entries[0].has_details and entries[0].field_18 == 0 and not entries[0].field_26
+
+
+def test_zeal_kill_proc_caps_at_100_stacks_and_refreshes_without_removal(sets, wearer):
+    wearer.gameplay_inventory = InventoryInfo(
+        items=[ItemInfo(item_id=1, template_id="all_unique_ring_premium_01")],
+        equipment_slots={1: (13,)},
+        health_points=1000,
+        secondary_resource=100,
+    )
+    wearer.gameplay_item_set_evaluation = sets.evaluate_inventory(
+        wearer.gameplay_inventory, class_name="warrior",
+    )
+    effect_id = None
+    for kill_index in range(1, 101):
+        definitions = item_set_events.dispatch_item_set_event(
+            wearer, "kill", server_tick=200 + kill_index, event_seed=kill_index,
+        )
+        effect_id = definitions[0].effect_id
+    active_ids = [
+        instance_id for instance_id, entry in wearer.gameplay_persistent_status_effects.items()
+        if int(entry.effect_id) == int(effect_id)
+    ]
+    assert len(active_ids) == 100
+
+    wearer.send_reliable_ordered.reset_mock()
+    item_set_events.dispatch_item_set_event(wearer, "kill", server_tick=350, event_seed=101)
+    assert [
+        instance_id for instance_id, entry in wearer.gameplay_persistent_status_effects.items()
+        if int(entry.effect_id) == int(effect_id)
+    ] == active_ids
+    payload, bit_length = wearer.send_reliable_ordered.call_args.args[0]
+    commands = decode_status_effect_command_batch(payload, bit_length).commands
+    assert len(commands) == 1
+    entries = list(commands[0].value.entries)
+    assert [entry.field_04 for entry in entries] == active_ids
+    assert all(entry.field_25 and not entry.has_details and not entry.field_26 for entry in entries)
+
+
+def test_zeal_stacks_persist_across_map_transition_and_expire_if_idle(sets, monkeypatch):
+    from dso_server.persistence.account_state import _state_from_document, _state_to_document
+    from dso_server.services import combat_resolution, consumables, player_persistence
+    from dso_server.tests.fixtures.characters import character_server
+    from dso_server.tests.test_recipe_progression import initialize
+
+    cleanups = []
+    server = character_server(SimpleNamespace(addCleanup=cleanups.append))
+    try:
+        clock = {"epoch": 1900000000.0}
+        monkeypatch.setattr(combat_resolution.time, "time", lambda: clock["epoch"])
+        monkeypatch.setattr(consumables.time, "time", lambda: clock["epoch"])
+        monkeypatch.setattr(player_persistence.time, "time", lambda: clock["epoch"])
+
+        session = initialize(server, 47910)
+        session.connected = True
+        session.gameplay_combat_state = LocalCombatState(
+            load_local_player_only_encounter(DEFAULT_STATIC_DB_PATH, "a0200_kingscity"),
+            player_actor_id=session.gameplay_remote_actor_id, player_health=1000,
+        )
+        session.gameplay_deadline_timer = lambda delay, callback, args=(), kwargs=None: SimpleNamespace(
+            delay=delay, callback=callback, args=args, start=Mock(), cancel=Mock(), daemon=False,
+        )
+        session.send_reliable_ordered = Mock()
+        session.gameplay_inventory = InventoryInfo(
+            items=[
+                ItemInfo(item_id=1, template_id="all_unique_belt_premium_01"),
+                ItemInfo(item_id=2, template_id="all_unique_ring_premium_01"),
+            ],
+            equipment_slots={1: (11,), 2: (13,)},
+            health_points=1000,
+            secondary_resource=100,
+        )
+        session.gameplay_item_set_evaluation = sets.evaluate_inventory(
+            session.gameplay_inventory, class_name="warrior",
+        )
+        for kill_index in (1, 2, 3):
+            item_set_events.dispatch_item_set_event(
+                session, "kill", server_tick=200 + kill_index, event_seed=kill_index,
+            )
+        assert len(session.gameplay_persistent_status_effects) == 6  # 3 belt + 3 ring
+
+        # Advance 30s before finishing the map: 30s remains out of 60s.
+        clock["epoch"] += 30.0
+        captured = _state_from_document(_state_to_document(server._capture_account_state(session)))
+        assert len(captured.timed_status_effect_expiries) == 6
+        assert all(value == pytest.approx(-30.0) for value in captured.timed_status_effect_expiries.values())
+        server.account_store.put(captured, flush=True)
+
+        # Enter next map; the new map's restored effects resume from 30s remaining.
+        from dso_server.services import player_init_state
+        monkeypatch.setattr(player_init_state.time, "time", lambda: clock["epoch"])
+        restored = initialize(server, 47911)
+        restored.connected = True
+        restored.gameplay_combat_state = LocalCombatState(
+            load_local_player_only_encounter(DEFAULT_STATIC_DB_PATH, "a0200_kingscity"),
+            player_actor_id=restored.gameplay_remote_actor_id, player_health=1000,
+        )
+        restored.gameplay_deadline_timer = lambda delay, callback, args=(), kwargs=None: SimpleNamespace(
+            delay=delay, callback=callback, args=args, start=Mock(), cancel=Mock(), daemon=False,
+        )
+        restored.send_reliable_ordered = Mock()
+        server._restore_consumable_timers(restored)
+
+        assert len(restored.gameplay_persistent_status_effects) == 6
+        assert all(
+            entry.field_08 == 0 and entry.field_0c == 750 and entry.field_10 == 750 and not entry.field_26
+            for entry in restored.gameplay_persistent_status_effects.values()
+        )
+        assert all(
+            restored.gameplay_timed_status_effect_expiries[entry.field_04] == pytest.approx(clock["epoch"] + 30.0)
+            for entry in restored.gameplay_persistent_status_effects.values()
+        )
+        restored_timers = [
+            timer for key, timer in restored.gameplay_projectile_timers.items()
+            if isinstance(key, tuple) and key[0] == "persistent-effect-expire"
+        ]
+        assert len(restored_timers) == 6
+        assert all(timer.delay == pytest.approx(30.0) for timer in restored_timers)
+
+        # Killing a mob on the new map refreshes all existing stacks back to 60s
+        # and adds the next stack (+1 belt, +1 ring = 8).
+        clock["epoch"] += 10.0
+        item_set_events.dispatch_item_set_event(
+            restored, "kill", server_tick=500, event_seed=4,
+        )
+        assert len(restored.gameplay_persistent_status_effects) == 8
+        assert all(
+            restored.gameplay_timed_status_effect_expiries[instance_id] == pytest.approx(clock["epoch"] + 60.0)
+            for instance_id in restored.gameplay_persistent_status_effects
+        )
+
+        # Without killing for the full 60s, the restored expiry timer cleans up
+        # all stacks cleanly from both server state and client.
+        clock["epoch"] += 60.01
+        restored.send_reliable_ordered.reset_mock()
+        for key, timer in list(restored.gameplay_projectile_timers.items()):
+            if isinstance(key, tuple) and key[0] == "persistent-effect-expire":
+                timer.callback(*timer.args)
+        assert not restored.gameplay_persistent_status_effects
+        assert not restored.gameplay_timed_status_effect_expiries
+        expired_labels = [
+            call.kwargs.get("label") for call in restored.send_reliable_ordered.call_args_list
+        ]
+        assert expired_labels.count("persistent-status-expired") == 2
+
+        # Death (KeepOnDeath=0) clears persisted Zeal buffs as well.
+        item_set_events.dispatch_item_set_event(
+            restored, "kill", server_tick=600, event_seed=5,
+        )
+        assert len(restored.gameplay_persistent_status_effects) == 2
+        server._clear_player_death_effects(restored)
+        assert not restored.gameplay_persistent_status_effects
+        assert not restored.gameplay_timed_status_effect_expiries
+    finally:
+        for fn in reversed(cleanups):
+            fn()
 
 
 def test_ammon_and_alliance_tiers_upgrade_original_globe_parameters(sets):

@@ -1187,6 +1187,10 @@ class VictimStatusEffectDefinition:
     # instance with a fresh id on every application and carries this count as
     # a zero-based index; the previous id is removed in a no-details command.
     max_stack_size: int = 1
+    # ``ResetRunTime`` keeps one counted occurrence and refreshes its duration
+    # on reapplication instead of maintaining one independently expiring
+    # status instance per stack.
+    reset_run_time: bool = False
     # Some authored max-stack triggers immediately stop the stack owner (for
     # example frost -> applyFreeze -> StopStatusEffect(debuff_cc_frost)).  The
     # client consumes that instance at the cap, so retaining and refreshing it
@@ -7341,7 +7345,8 @@ class LocalCombatState:
                 "COALESCE(Persistent, 0), COALESCE(TickModifiers, ''), "
                 "COALESCE(DoneModifiers, ''), COALESCE(StopModifiers, ''), "
                 "COALESCE(AuraEffectGradientExponent, 0), "
-                "COALESCE(AuraEffectMinEffectPercentage, 1) "
+                "COALESCE(AuraEffectMinEffectPercentage, 1), "
+                "COALESCE(ResetRunTime, 0) "
                 "FROM _Template_StatusEffect "
                 "WHERE Id=? COLLATE NOCASE LIMIT 1",
                 (parts[0],),
@@ -7433,6 +7438,7 @@ class LocalCombatState:
                         _metadata_float(metadata, key) for key in ("OX", "OY", "OZ")
                     ),
                     max_stack_size=max(1, int(effect_row[2] or 1)),
+                    reset_run_time=bool(effect_row[16]),
                     persistent=bool(effect_row[10]),
                     consume_on_max_stack=(
                         LocalCombatState._consumes_on_max_stack(
