@@ -465,10 +465,12 @@ SPAWN_AREA_MAX_MONSTERS = max(
 SPAWN_AREA_DENSITY_SCALE = max(
     0.0, float(os.environ.get("DSO_SPAWN_AREA_DENSITY_SCALE", "0.85"))
 )
-# Parallel Worlds use authored density by default. An operator can restore a
-# sparse profile explicitly if a particular deployment needs a smaller load.
+# Parallel World areas keep their authored boundaries and spawn-list variants,
+# but their raw density values create oversized populations when applied at
+# full scale. Keep the authored placement with a reduced density and a
+# whole-map cap; deployments can raise either value when needed.
 PARALLEL_WORLD_SPAWN_AREA_DENSITY_SCALE = max(
-    0.0, float(os.environ.get("DSO_PW_SPAWN_AREA_DENSITY_SCALE", "1.0"))
+    0.0, float(os.environ.get("DSO_PW_SPAWN_AREA_DENSITY_SCALE", "0.35"))
 )
 # Whole-map cap on non-Parallel-World density populations. Parallel Worlds
 # retain the per-map target from their authored SpawnPerMeter areas. 768 was
@@ -482,7 +484,7 @@ SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
     0, int(os.environ.get("DSO_SPAWN_AREA_MAX_TOTAL_MONSTERS", "162"))
 )
 PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
-    0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "0"))
+    0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "250"))
 )
 
 # Spawn-list membership is server-owned and is not shipped in static.db4.

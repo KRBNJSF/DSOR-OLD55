@@ -216,6 +216,55 @@ def _write_asset(destination: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _patch_missing_parallel_world_monster_titles(
+    language_files: list[Path],
+) -> int:
+    """Replace two unresolved PW013 title tokens while preserving translations."""
+    english_titles = {
+        "pw013_03_normal_frogman_turtle_heroicTitle": "Turtle-Riding Jabbax",
+        "pw013_03_normal_jellyfish_heroicTitle": "Furious Jellyfish",
+    }
+    turkish_titles = {
+        "pw013_03_normal_frogman_turtle_heroicTitle": "Kaplumbağalı Jabbax",
+        "pw013_03_normal_jellyfish_heroicTitle": "Öfkeli Denizanası",
+    }
+    updated_files = 0
+    for path in language_files:
+        if path.name.casefold() != "db.monster.xml":
+            continue
+        locale = path.parent.name.casefold()
+        titles = turkish_titles if locale == "tr" else english_titles
+        try:
+            original = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        updated = original
+        for key, fallback in titles.items():
+            pattern = re.compile(
+                rf'(<item\s+name="{re.escape(key)}"\s*>)(.*?)(</item\s*>)',
+                re.IGNORECASE | re.DOTALL,
+            )
+
+            def replace_missing(match: re.Match[str]) -> str:
+                current = match.group(2)
+                localized_value = re.sub(
+                    r"<!\[CDATA\[(.*?)\]\]>", r"\1", current,
+                    flags=re.DOTALL,
+                ).strip()
+                if localized_value and not localized_value.startswith("Localize:"):
+                    return match.group(0)
+                return f"{match.group(1)}<![CDATA[{fallback}]]>{match.group(3)}"
+
+            updated = pattern.sub(replace_missing, updated, count=1)
+        if updated != original:
+            try:
+                path.write_text(updated, encoding="utf-8")
+            except OSError:
+                continue
+            updated_files += 1
+    return updated_files
+
+
 def _read_cstring_table(data: bytes, offset: int, count: int) -> tuple[list[str], int]:
     strings: list[str] = []
     for index in range(count):
@@ -499,6 +548,15 @@ def main() -> int:
             return 2
         if index == len(assets) or index % 250 == 0:
             say(f"  Data files: {index:,}/{len(assets):,}")
+
+    patched_title_files = _patch_missing_parallel_world_monster_titles(
+        language_files
+    )
+    if patched_title_files:
+        say(
+            "  Replaced unresolved PW013 monster title tokens in "
+            f"{patched_title_files:,} language files."
+        )
 
     decoded_quest_count: int | None = None
     if quests_pbxml.is_file():
