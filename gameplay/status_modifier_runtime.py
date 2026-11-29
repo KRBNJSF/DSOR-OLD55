@@ -50,6 +50,9 @@ class StatusModifierDefinition:
     max_stack_size: int
     start_modifiers: tuple[ModifierInstruction, ...]
     tick_modifiers: tuple[ModifierInstruction, ...]
+    done_modifiers: tuple[ModifierInstruction, ...] = ()
+    stop_modifiers: tuple[ModifierInstruction, ...] = ()
+    tick_interval: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -89,14 +92,38 @@ class ModifierAmounts:
 @dataclass(frozen=True)
 class ActiveStatusModifiers:
     xp_gain: ModifierAmounts = ModifierAmounts()
+    honor_gain: ModifierAmounts = ModifierAmounts()
+    guild_honor_gain: ModifierAmounts = ModifierAmounts()
     virtual_currency_drop: ModifierAmounts = ModifierAmounts()
     drop_amounts: tuple[tuple[str, ModifierAmounts], ...] = ()
     quest_experience: ModifierAmounts = ModifierAmounts()
     quest_drop_factors: tuple[tuple[str, ModifierAmounts], ...] = ()
     health_globe_hitpoints: ModifierAmounts = ModifierAmounts()
     health_globe_resource: ModifierAmounts = ModifierAmounts()
+    status_group_durations: tuple[
+        tuple[str, ModifierAmounts], ...
+    ] = ()
     additional_essence_cost: float = 0.0
     ignore_essence_cost: float = 0.0
+
+    def honor_for_event(self, base: int) -> int:
+        """Apply active event and guild HonorGain bonuses to a PvP payout."""
+
+        return self.honor_gain.combine(self.guild_honor_gain).apply(
+            max(0, int(base)), minimum=0
+        )
+
+    def status_group_duration(self, groups) -> ModifierAmounts:
+        wanted = {
+            str(group or "").casefold()
+            for group in groups
+            if str(group or "")
+        }
+        result = ModifierAmounts()
+        for group, amounts in self.status_group_durations:
+            if group in wanted:
+                result = result.combine(amounts)
+        return result
 
     def quest_drop_factor(self, quest_type: str) -> float:
         '''``<QuestType>QuestDropFactor`` for one quest's ``type``.
@@ -257,8 +284,11 @@ def _load_status_modifier_catalog_cached(
     ) as database:
         rows = tuple(database.execute('''
             SELECT rowid - 1, COALESCE(MaxStackSize, 1),
+                   COALESCE(StatusEffectTickRate, 1),
                    COALESCE(StartModifiers, ''),
-                   COALESCE(TickModifiers, '')
+                   COALESCE(TickModifiers, ''),
+                   COALESCE(DoneModifiers, ''),
+                   COALESCE(StopModifiers, '')
             FROM _Template_StatusEffect
         '''))
         variables = tuple(database.execute('''
@@ -271,8 +301,14 @@ def _load_status_modifier_catalog_cached(
             max_stack_size=max(1, int(max_stack_size or 1)),
             start_modifiers=parse_modifier_program(start_modifiers),
             tick_modifiers=parse_modifier_program(tick_modifiers),
+            done_modifiers=parse_modifier_program(done_modifiers),
+            stop_modifiers=parse_modifier_program(stop_modifiers),
+            tick_interval=max(0.04, float(tick_interval or 1.0)),
         )
-        for effect_id, max_stack_size, start_modifiers, tick_modifiers in rows
+        for (
+            effect_id, max_stack_size, tick_interval, start_modifiers, tick_modifiers,
+            done_modifiers, stop_modifiers,
+        ) in rows
     }
     return StatusModifierCatalog(
         definitions=MappingProxyType(definitions),
@@ -289,6 +325,34 @@ def load_status_modifier_catalog(
     return _load_status_modifier_catalog_cached(
         *_database_signature(database_path)
     )
+
+
+def cooldown_modifier_phase(
+    effect_id: int,
+    catalog: StatusModifierCatalog,
+    *,
+    instant: bool = False,
+) -> str | None:
+    """Find which status lifecycle phase applies a cooldown modifier.
+
+    Ordinary running statuses apply their Start modifier. A zero-duration
+    status has no active interval, so its Done program is the one-shot
+    completion; Stop is used only when the content has no Done cooldown.
+    """
+
+    program = catalog.definitions.get(int(effect_id))
+    if program is None:
+        return None
+    kinds = {"activecooldown", "actorcooldownreset"}
+    if any(modifier.kind in kinds for modifier in program.start_modifiers):
+        return "start"
+    if not instant:
+        return None
+    if any(modifier.kind in kinds for modifier in program.done_modifiers):
+        return "done"
+    if any(modifier.kind in kinds for modifier in program.stop_modifiers):
+        return "stop"
+    return None
 
 
 def _status_entries(status_effects: Iterable[object]) -> tuple[object, ...]:
@@ -362,6 +426,7 @@ def snapshot_player_modifier_sources(session) -> tuple[object, ...]:
         getattr(session, 'gameplay_runtime_status_effects', {}),
         getattr(session, 'gameplay_item_set_effects', {}),
         getattr(session, 'gameplay_socket_effects', {}),
+        getattr(session, 'gameplay_group_aura_modifier_sources', ()),
     )
     item_set_modifiers = tuple(getattr(
         getattr(session, 'gameplay_item_set_evaluation', None), 'modifiers', (),
@@ -394,12 +459,15 @@ def evaluate_active_status_modifiers(
     '''Evaluate ongoing StartModifiers for all active runtime entries.'''
 
     xp_gain = ModifierAmounts()
+    honor_gain = ModifierAmounts()
+    guild_honor_gain = ModifierAmounts()
     quest_experience = ModifierAmounts()
     virtual_currency = ModifierAmounts()
     drops: dict[str, ModifierAmounts] = {}
     quest_drops: dict[str, ModifierAmounts] = {}
     globe_health = ModifierAmounts()
     globe_resource = ModifierAmounts()
+    status_group_durations: dict[str, ModifierAmounts] = {}
     additional_essence_cost = 0.0
     ignore_essence_cost = 0.0
     sources = tuple(status_effects)
@@ -459,8 +527,9 @@ def evaluate_active_status_modifiers(
                 ignore_essence_cost += value * stack_count
             continue
         if kind not in {
-            'xpgain', 'questexperience', 'virtualcurrencydropamount',
-            'dropamount', 'questdropfactor', 'healthglobebonus',
+            'xpgain', 'honorgain', 'questexperience',
+            'virtualcurrencydropamount', 'dropamount', 'questdropfactor',
+            'healthglobebonus', 'statuseffectgroupduration',
         }:
             continue
         if len(modifier.arguments) < 2:
@@ -478,6 +547,15 @@ def evaluate_active_status_modifiers(
         operation = modifier.arguments[1]
         if kind == 'xpgain':
             xp_gain = xp_gain.plus(value, operation)
+        elif kind == 'honorgain':
+            scopes = {
+                str(scope).split('#', 1)[0].strip().casefold()
+                for scope in modifier.arguments[2:]
+            }
+            if not scopes or 'event' in scopes:
+                honor_gain = honor_gain.plus(value, operation)
+            if 'guild' in scopes:
+                guild_honor_gain = guild_honor_gain.plus(value, operation)
         elif kind == 'questexperience':
             quest_experience = quest_experience.plus(value, operation)
         elif kind == 'virtualcurrencydropamount':
@@ -495,18 +573,25 @@ def evaluate_active_status_modifiers(
                     globe_health = globe_health.plus(value, operation)
                 elif target == 'skillresource':
                     globe_resource = globe_resource.plus(value, operation)
+            elif kind == 'statuseffectgroupduration' and target:
+                status_group_durations[target] = status_group_durations.get(
+                    target, ModifierAmounts(),
+                ).plus(value, operation)
             elif kind == 'dropamount' and target:
                 drops[target] = drops.get(
                     target, ModifierAmounts()
                 ).plus(value, operation)
     return ActiveStatusModifiers(
         xp_gain=xp_gain,
+        honor_gain=honor_gain,
+        guild_honor_gain=guild_honor_gain,
         quest_experience=quest_experience,
         virtual_currency_drop=virtual_currency,
         drop_amounts=tuple(sorted(drops.items())),
         quest_drop_factors=tuple(sorted(quest_drops.items())),
         health_globe_hitpoints=globe_health,
         health_globe_resource=globe_resource,
+        status_group_durations=tuple(sorted(status_group_durations.items())),
         additional_essence_cost=min(
             ADDITIONAL_SKILL_COST_LIMITS[1],
             max(ADDITIONAL_SKILL_COST_LIMITS[0], additional_essence_cost),

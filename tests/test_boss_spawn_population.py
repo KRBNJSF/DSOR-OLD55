@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import replace
 import sqlite3
 import struct
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ from dso_server.gameplay.boss_encounter_policy import (
 )
 from dso_server.gameplay.local_map_state import map_database_path
 from dso_server.gameplay.map_event_state import (
+    GatedSpawnRow,
     MapEventRuntime,
     load_map_event_content,
     load_map_signal_catalog,
@@ -23,6 +25,11 @@ from dso_server.gameplay.map_event_state import (
 from dso_server.gameplay.pathengine_navigation import NavigationError
 from dso_server.paths import DEFAULT_STATIC_DB_PATH as DATABASE
 from dso_server.protocol.gameplay_protocol import NewMonsterServerCommand
+from dso_server.services import map_events as map_event_service
+from dso_server.services.map_events import (
+    _co_located_live_boss_actor_ids,
+    _deduplicate_overlapping_boss_spawn_rows,
+)
 
 
 KINGS = "a0702_kingscity_past_dun"
@@ -35,6 +42,16 @@ EVENT_CASES = (
     ("e_chr_challenge_dun_03", "e_chr_2015_boss_krampus_challenge_03"),
     ("e_b1205_dun_chr_2025_01", "e_chr_boss_big_paws_mom"),
     ("e_dra_03_2025_dun_01", "dra_03_boss_dragan_2025"),
+)
+PARALLEL_WORLD_BOSSES = (
+    ("pw003_grimmag_01_boss", "boss_grimmag"),
+    ("pw006_arachna_01_boss", "boss_arachna"),
+    ("pw009_heredur_01_boss", "boss_heredur"),
+    ("pw012_bearach_01_boss", "boss_bearach"),
+    ("pw015_khalys_boss_01", "boss_khalys"),
+    ("pw018_herold_01_boss", "boss_herald"),
+    ("pw021_sigrismarr_01_boss", "boss_sigrismarr"),
+    ("pw024_medusa_01_boss", "boss_medusa"),
 )
 
 
@@ -165,6 +182,127 @@ def test_story_boss_phase_markers_and_support_are_preserved():
     rows = ((1, b"first", SARGON, 10), (2, b"later", SARGON, 20),
             (3, b"support", SUPPORT, 10))
     assert select_boss_spawn_rows(DATABASE, KINGS, rows) == rows
+
+
+def test_event_spawn_rows_collapse_co_located_boss_variants_only():
+    position = (92.0, 0.0, -4.0)
+    rows = (
+        SimpleNamespace(
+            row_id=1, template_id="boss_khalys", position=position,
+        ),
+        SimpleNamespace(
+            row_id=2, template_id="boss_khalys_illusion_stationary",
+            position=(93.0, 0.0, -4.0),
+        ),
+        SimpleNamespace(
+            row_id=3, template_id="boss_khalys_spawner_andermight_wave",
+            position=position,
+        ),
+        SimpleNamespace(
+            row_id=4, template_id="pw015_boss_add_anderworld_creature",
+            position=position,
+        ),
+    )
+    selected = _deduplicate_overlapping_boss_spawn_rows(DATABASE, rows)
+    assert [row.row_id for row in selected] == [1, 3, 4]
+
+    # A live boss variant already standing at the gate owns that location;
+    # invisible staging actors never suppress the concrete boss.
+    existing = _co_located_live_boss_actor_ids(
+        DATABASE,
+        (
+            (77, "boss_khalys_illusion_stationary", (92.5, 0.0, -4.0)),
+            (78, "boss_khalys_spawner_andermight_wave", position),
+        ),
+        position,
+        radius=1.5,
+    )
+    assert existing == (77,)
+
+
+def test_event_spawn_registers_a_live_co_located_boss_variant(monkeypatch):
+    map_id = "pw015_khalys_boss_01"
+    position = (92.0436, 0.0, -4.0128)
+    row = GatedSpawnRow(2, 131, "boss_khalys", position)
+    runtime = SimpleNamespace(
+        map_id=map_id,
+        scaling_difficulty=0,
+        event_set_actor_ids={},
+        lock=threading.RLock(),
+        catalog=SimpleNamespace(),
+        content=SimpleNamespace(
+            a_mighty_threat_candidate_templates=lambda _catalog: (),
+            a_mighty_threat_spawn_event_set_rows=lambda _catalog: (),
+        ),
+        gated_spawn_rows=lambda _event_sets: (row,),
+        running_events=lambda: frozenset(),
+    )
+    boss = SimpleNamespace(
+        template_id="boss_khalys_illusion_stationary",
+        position=position,
+    )
+    combat = SimpleNamespace(
+        encounter=SimpleNamespace(
+            static_database_path=DATABASE,
+            map_id=map_id,
+        ),
+        lock=threading.RLock(),
+        alive_actor_ids=(77,),
+        monsters={77: boss},
+        monster_positions={77: position},
+        find_monsters=lambda *_args, **_kwargs: (),
+        group_for_actor=lambda _actor_id: None,
+        allocate_runtime_actor_ids=lambda count: (
+            () if count == 0 else pytest.fail(
+                "a co-located live boss should prevent a second allocation"
+            )
+        ),
+    )
+    viewer = SimpleNamespace(
+        gameplay_presence_ready=False,
+        gameplay_combat_state=combat,
+        flow_lock=threading.RLock(),
+    )
+    service = map_event_service.MapEventService()
+    service.static_database_path = DATABASE
+    monkeypatch.setattr(
+        service, "_map_event_combat_state", lambda _sessions: combat,
+    )
+    monkeypatch.setattr(
+        map_event_service, "event_area_spawn_rows", lambda *_a, **_kw: (),
+    )
+
+    service._spawn_event_monsters(runtime, (viewer,), {131})
+
+    assert runtime.event_set_actor_ids == {131: {77}}
+
+
+@pytest.mark.parametrize("difficulty", [0, 3, 8])
+@pytest.mark.parametrize("map_id,template", PARALLEL_WORLD_BOSSES)
+def test_parallel_world_boss_entry_and_gate_select_exactly_one_boss(
+    map_id, template, difficulty,
+):
+    encounter = population.load_local_monster_encounter(
+        DATABASE,
+        map_id,
+        include_spawn_areas=False,
+        scaling_difficulty=difficulty,
+        active_event_flags=frozenset({"boss_spawn"}),
+    )
+    monsters = (
+        () if encounter is None else tuple(
+            command.value for command in encounter.spawn_batch.commands
+            if isinstance(command, NewMonsterServerCommand)
+        )
+    )
+    bosses = [
+        actor for actor in monsters
+        if is_boss_rank(actor.rank)
+    ]
+    assert [actor.template_id for actor in bosses] == [template]
+    position = authored_boss_position(map_id, template)
+    assert bosses[0].position[0] == pytest.approx(position[0], abs=2.0)
+    assert bosses[0].position[2] == pytest.approx(position[2], abs=2.0)
 
 
 @pytest.mark.parametrize(

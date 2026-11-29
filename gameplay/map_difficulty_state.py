@@ -16,12 +16,14 @@ import sqlite3
 from dso_server.persistence import static_schema_compat as compat
 from dso_server.protocol.command_ids import is_release225
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
+from dso_server.gameplay.parallel_world_rewards import is_parallel_world_map
 
 
-# R225's localized travel difficulty index is zero-based: 3 is Fatal,
-# 4 is Infernal I, 5 Infernal II, and 6 Infernal III. R261 adds Infernal
-# IV–VII at indexes 7–10, which must not leak into the R225 ruleset.
+# Non-Parallel-World R225 selectors stop at difficulty 6. The extracted R225
+# MapConfig already authors Parallel World accesses through difficulty 10
+# (Infernal VII), and DifficultyFactors contains matching rows 0–10.
 RELEASE225_MAX_MAP_DIFFICULTY = 6
+RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY = 10
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,7 @@ def _resolve_map_config_access(
     wanted = (
         "Id", "MapTemplate", "AccessGroup", "Difficulty", "MapType",
         "MonsterScaleLevel", "LevelRangeMin", "LevelRangeMax",
+        "Region", "ItemDropLevelContext",
     )
     selected = compat.projection(database, compat.MAP_CONFIG_TABLE, wanted)
     row = database.execute(
@@ -168,16 +171,24 @@ def _resolve_map_config_access(
     (
         access_id, physical_map_id, authored_access_group, raw_difficulty,
         raw_map_type, raw_scale_level, raw_level_min, raw_level_max,
+        raw_region, raw_item_drop_level_context,
     ) = row
     difficulty = int(raw_difficulty or 0)
     map_type = str(raw_map_type or "").casefold()
+    parallel_world = is_parallel_world_map(
+        str(access_id), str(physical_map_id), str(authored_access_group),
+    )
+    max_difficulty = (
+        RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY
+        if parallel_world else RELEASE225_MAX_MAP_DIFFICULTY
+    )
     if (
         map_type in {"standard", "heroic"}
-        and difficulty > RELEASE225_MAX_MAP_DIFFICULTY
+        and difficulty > max_difficulty
     ):
         raise ValueError(
-            f"R225 supports map difficulties through "
-            f"{RELEASE225_MAX_MAP_DIFFICULTY}; access {access_id!r} "
+            f"R225 supports map difficulties through {max_difficulty} "
+            f"for this route; access {access_id!r} "
             f"requests difficulty {difficulty}"
         )
 
@@ -191,9 +202,27 @@ def _resolve_map_config_access(
 
     level = None
     if int(raw_scale_level or 0):
-        level_min = max(1, int(raw_level_min or 1))
-        level_max = int(raw_level_max or player_level)
-        level = max(level_min, min(level_max, int(player_level)))
+        region = str(raw_region or "").casefold()
+        item_drop_level_context = str(
+            raw_item_drop_level_context or ""
+        ).casefold()
+        is_secret_lair = region.startswith("secretlair")
+        if is_secret_lair:
+            # Secret-lair MapConfig rows use 1..1 as a placeholder range.
+            # Their actual monster level is described by
+            # ItemDropLevelContext/MonsterScaleLevel: Player entries scale
+            # with this character, while boss-specific base entries use the
+            # authored fixed MonsterScaleLevel.
+            if item_drop_level_context == "player" or int(raw_scale_level) == 1:
+                level = min(
+                    PLAYER_LEVEL_CAP, max(1, int(player_level)),
+                )
+            else:
+                level = max(1, int(raw_scale_level))
+        else:
+            level_min = max(1, int(raw_level_min or 1))
+            level_max = int(raw_level_max or player_level)
+            level = max(level_min, min(level_max, int(player_level)))
 
     physical_map_id = str(physical_map_id or access_id)
     access_group_id = str(authored_access_group or physical_map_id)
@@ -246,10 +275,25 @@ def resolve_map_access(
     scaling_difficulty = int(scaling_difficulty)
     if scaling_difficulty < 0:
         raise ValueError("scaling difficulty cannot be negative")
-    if is_release225() and scaling_difficulty > RELEASE225_MAX_MAP_DIFFICULTY:
+    parallel_world = is_parallel_world_map(request_map_id)
+    if (
+        is_release225()
+        and scaling_difficulty > RELEASE225_MAX_MAP_DIFFICULTY
+        and not parallel_world
+    ):
         raise ValueError(
             f"R225 supports scaling difficulties through "
             f"{RELEASE225_MAX_MAP_DIFFICULTY}; received {scaling_difficulty}"
+        )
+    if (
+        is_release225()
+        and parallel_world
+        and scaling_difficulty > RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY
+    ):
+        raise ValueError(
+            f"R225 Parallel World supports scaling difficulties through "
+            f"{RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY}; "
+            f"received {scaling_difficulty}"
         )
 
     with _open_read_only(static_database_path) as database:

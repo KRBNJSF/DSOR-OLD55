@@ -1624,12 +1624,10 @@ def _load_map_event_content(
         # ClientPropManager::HandlePropInfoCommand only creates a prop
         # entity when the entry carries a zero GUID; a non-zero GUID goes
         # through LookupPropEntity and the whole entry is dropped when the
-        # scene has no entity with that GUID.  The authored chest GUIDs are
-        # quest-controlled, so they never exist for a player without the
-        # reward quest and both the initial snapshot and the map-entry
-        # replay were silently ignored.  Publish the chests under fresh
-        # prop ids with a zero GUID so the client instantiates them from
-        # the non-quest templates instead.
+        # scene has no entity with that GUID. The authored chest entities
+        # are absent for characters who do not have the reward task. Publish
+        # fresh prop ids with zero GUIDs so eligible characters can receive
+        # the authored quest templates and their localized names.
         base_slot = prop_index(prop_actor_base)
         max_used = max((prop_index(prop.prop_id) for prop in props), default=base_slot)
         next_index = max_used + 1
@@ -1641,14 +1639,9 @@ def _load_map_event_content(
             replacements[prop.prop_id] = replace(
                 prop,
                 prop_id=(int(prop_actor_base) & ~0xFFFF) + next_index + offset,
-                # These visual twins use the same chest graphics and state
-                # files as pw_run_lootchest, but are not QuestControlled in
-                # the client data.
-                template_id=(
-                    "t000_state_chest_loot_05"
-                    if prop.instance_id.casefold() == "pw_run_lootchest_gold"
-                    else "t000_state_chest_loot_04"
-                ),
+                # Keep the authored templates: their localization keys and
+                # quest-controlled interaction match this reward objective.
+                template_id=prop.instance_id,
                 instance_guid=ZERO_GUID,
                 variation_group=variations.get(
                     prop.parent_node_index, (0, 0),
@@ -1749,6 +1742,7 @@ class MapEventRuntime:
     parallel_world_gatekeepers_defeated: set[str] = field(default_factory=set)
     monster_level: int | None = None
     scaling_difficulty: int = 0
+    boss_player_count: int = 1
     lock: threading.Lock = field(default_factory=threading.Lock)
     # Serialize event transitions through publication without holding the
     # short-lived state lock during packet construction or network delivery.
@@ -1789,8 +1783,8 @@ class MapEventRuntime:
     props: dict[int, PropRuntimeState] = field(default_factory=dict)
     # StateObject IndividualUsage is scoped to a player and this map instance.
     individual_prop_usage: set[tuple[int, int]] = field(default_factory=set)
-    # Parallel-world arena reward chest props are visible on entry but must
-    # reject interaction until the arena boss dies.
+    # Parallel-world reward chest EventSets may be active on entry, but the
+    # quest filter and boss-kill flag jointly gate each character's use.
     boss_reward_chests_unlocked: set[str] = field(default_factory=set)
     event_set_actor_ids: dict[int, set[int]] = field(default_factory=dict)
     # Monotonic animation anchors for rotating tower beams, shared by every
@@ -1814,6 +1808,9 @@ class MapEventRuntime:
     )
 
     def __post_init__(self) -> None:
+        self.boss_player_count = max(
+            1, min(5, int(self.boss_player_count or 1))
+        )
         self.initial_flags = frozenset(
             str(value).casefold() for value in self.initial_flags
         )

@@ -109,6 +109,135 @@ def complete_active_quests_locked(server, session, character_id):
     return {"ok": True, "completed": len(completed), "failed": failed}
 
 
+def complete_main_quests_locked(server, session, character_id, quest_ids, stamp):
+    """Close the CMS main-story selection and refresh the live client state.
+
+    Caller must hold ``session.gameplay_mutation_lock``. The selection is made
+    and class-filtered by the authenticated CMS request before crossing IPC.
+    """
+    if not server.is_session_current(session):
+        raise ValueError("character session changed; refresh and retry")
+    if not isinstance(quest_ids, (list, tuple)) or not all(
+        isinstance(quest_id, str) for quest_id in quest_ids
+    ):
+        raise ValueError("invalid main quest selection")
+    if not isinstance(stamp, str) or not stamp:
+        raise ValueError("invalid quest completion timestamp")
+    catalog = server._quest_catalog()
+    selected = {quest_id.casefold() for quest_id in quest_ids}
+    quests = tuple(
+        quest for quest in catalog.quests.values()
+        if quest.key in selected and not quest.repeatable
+    )
+    if not quests:
+        raise ValueError("no main story quests are available")
+
+    newly_completed = 0
+    newly_closed = []
+    with session.flow_lock:
+        if not ready(session, character_id):
+            raise ValueError("character must remain fully loaded in a map")
+        log = _quest_log(session)
+        commands = []
+        for quest in quests:
+            progress = log.get(quest.quest_id)
+            if progress is None or progress.state != QUEST_STATE_CLOSED:
+                newly_completed += 1
+                newly_closed.append(quest)
+            finished_mask = sum(1 << task.index for task in quest.tasks)
+            if progress is None:
+                progress = QuestProgress(quest.quest_id)
+                log[quest.quest_id] = progress
+            progress.state = QUEST_STATE_CLOSED
+            progress.finished_mask = finished_mask
+            progress.completed_at = stamp
+            progress.tokens.clear()
+            commands.append(ServerCommand(
+                QUEST_UPDATE_COMMAND,
+                QuestUpdate.quest_state(quest.quest_id, QUEST_STATE_CLOSED, stamp),
+                1,
+            ))
+        commands.extend(server._quest_npc_info_commands(session))
+        commands.append(ServerCommand(
+            CHAPTER_PROGRESS_COMMAND, server._quest_chapter_progress(session), 1,
+        ))
+    for quest in quests:
+        server._quest_unlock_maps(session, quest.quest_id)
+    # Main-story doors opened while taking a quest stay open after its
+    # turn-in; start the authored exits this grant satisfies right away.
+    runtime = getattr(session, "gameplay_map_event_runtime", None)
+    if runtime is not None:
+        server._reveal_durable_exit_events(session, runtime)
+    PlayerPersistenceService._persist_gameplay_session(
+        server, session, reason="CMS main quests completed", flush=True,
+    )
+    server._send_quest_commands(
+        session, commands, label="admin-main-quests-completed",
+    )
+    for quest in newly_closed:
+        server._quest_fire_signal(session, "PlayerClosedQuest", (quest.quest_id,))
+    server._quest_spawn_revealed_npcs(session)
+    server._quest_refresh_map_phases(session)
+    server._quest_sync_props(session)
+    return {
+        "ok": True,
+        "quest_count": len(quests),
+        "newly_completed": newly_completed,
+        "online": True,
+    }
+
+
+def undo_main_quests_locked(server, session, character_id, quest_ids):
+    """Remove completed main-story records so the story can be replayed.
+
+    Caller must hold ``session.gameplay_mutation_lock``. Rewards and permanent
+    map unlocks are left untouched.
+    """
+    if not server.is_session_current(session):
+        raise ValueError("character session changed; refresh and retry")
+    if not isinstance(quest_ids, (list, tuple)) or not all(
+        isinstance(quest_id, str) for quest_id in quest_ids
+    ):
+        raise ValueError("invalid main quest selection")
+    selected = {quest_id.casefold() for quest_id in quest_ids}
+    with session.flow_lock:
+        if not ready(session, character_id):
+            raise ValueError("character must remain fully loaded in a map")
+        log = _quest_log(session)
+        undone = []
+        for quest_id, progress in tuple(log.items()):
+            if quest_id.casefold() not in selected:
+                continue
+            if progress.state != QUEST_STATE_CLOSED:
+                continue
+            del log[quest_id]
+            undone.append(quest_id)
+        if not undone:
+            raise ValueError("character has no completed main quests to undo")
+        tracking = getattr(session, "gameplay_quest_tracking", None)
+        if tracking and str(tracking[0]).casefold() in {
+            quest_id.casefold() for quest_id in undone
+        }:
+            session.gameplay_quest_tracking = None
+        commands = [ServerCommand(
+            QUEST_UPDATE_COMMAND,
+            QuestUpdate.quest_state(quest_id, QUEST_STATE_CANCELLED, NO_TIMESTAMP),
+            1,
+        ) for quest_id in undone]
+        commands.extend(server._quest_npc_info_commands(session))
+        commands.append(ServerCommand(
+            CHAPTER_PROGRESS_COMMAND, server._quest_chapter_progress(session), 1,
+        ))
+    PlayerPersistenceService._persist_gameplay_session(
+        server, session, reason="CMS main quests undone", flush=True,
+    )
+    server._send_quest_commands(session, commands, label="admin-main-quests-undone")
+    server._quest_spawn_revealed_npcs(session)
+    server._quest_refresh_map_phases(session)
+    server._quest_sync_props(session)
+    return {"ok": True, "undone": len(undone), "online": True}
+
+
 def complete_ammon_parallel_world_quests_locked(
     server, session, character_id, quest_ids, stamp,
 ):
@@ -163,6 +292,11 @@ def complete_ammon_parallel_world_quests_locked(
         ))
     for quest in quests:
         server._quest_unlock_maps(session, quest.quest_id)
+    # Hub portals opened by taking an unlock quest stay open after its
+    # turn-in; start them now so the current instance reflects the grant.
+    runtime = getattr(session, "gameplay_map_event_runtime", None)
+    if runtime is not None:
+        server._reveal_durable_exit_events(session, runtime)
     server._quest_spawn_revealed_npcs(session)
     server._quest_refresh_map_phases(session)
     server._quest_sync_props(session)

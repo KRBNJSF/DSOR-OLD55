@@ -24,6 +24,7 @@ from typing import Iterable, Iterator, Mapping
 
 from dso_server.runtime import resident_content
 from dso_server.persistence import static_schema_compat as compat
+from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.gameplay_protocol import StatusEffectEntry
 from dso_server.protocol.player_init_protocol import (
     EventParticipation,
@@ -341,11 +342,13 @@ class EventCatalog:
             entries.append(EventUpdateEntry(
                 event_id=event.event_id,
                 event_name=event.template.resource_id,
-                # R225's EventUpdate handler uses flag 0 for the active state
-                # and flag 3 for scheduled/visible state. Keep upcoming
-                # entries scheduled so the client can display their timer;
-                # it applies the active state separately from the schedule.
-                flags=(is_active, event.template.map_local, False, True),
+                # R225's EventUpdate handler maps flag 0 to SetGameEventActive
+                # (event+0x11) and flag 3 to SetGameEventScheduled
+                # (event+0x358). The events window builds one tab strip from
+                # the active flags and then appends time-sorted tabs for the
+                # scheduled ones, so setting both on the same event renders
+                # it twice. Scheduled is only for not-yet-started events.
+                flags=(is_active, event.template.map_local, False, state == "upcoming"),
                 starts_at=_wire_time(event.starts_at),
                 ends_at=_wire_time(event.ends_at),
                 tags=event.tags,
@@ -364,15 +367,16 @@ class EventCatalog:
             if event.template.progress_bar(player_level) is None:
                 continue
             state = progress.get(str(event.event_id), {})
-            result.append(EventProgressInfoEntry(
-                event.event_id,
-                (
-                    max(0, int(state.get("amount", 0))),
-                    int(state.get("level", UINT32_MAX)) & UINT32_MAX,
-                    int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX,
-                    max(0, int(state.get("group", 0))),
-                ),
-            ))
+            # R225's EventProgressInfoEntry stores id, amount, level and
+            # currency level; the later build appends the reward group.
+            values = (
+                max(0, int(state.get("amount", 0))),
+                int(state.get("level", UINT32_MAX)) & UINT32_MAX,
+                int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX,
+            )
+            if not is_release225():
+                values += (max(0, int(state.get("group", 0))),)
+            result.append(EventProgressInfoEntry(event.event_id, values))
         return EventProgressInfo(tuple(result))
 
     def participation_info(

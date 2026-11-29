@@ -1456,6 +1456,31 @@ class InventoryMapService:
         # ordinary use operation still points to the same authored
         # cast_mount_* -> ride_mount_* status-effect flow.
         if action.operation == 0x13 and inventory is not None:
+            inventory_item = next(
+                (
+                    candidate
+                    for candidate in inventory.items
+                    if candidate.item_id == action.item_id
+                ),
+                None,
+            )
+            match = getattr(s, "gameplay_match", None)
+            if inventory_item is not None and match is not None:
+                from dso_server.gameplay.pvp_objectives import (
+                    battleground_bans_item_category,
+                )
+                if battleground_bans_item_category(
+                    self.static_database_path,
+                    match.battleground_id,
+                    inventory_item.template_id,
+                ):
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] rejected arena item use "
+                        f"{inventory_item.template_id!r}: item category is "
+                        "banned by battleground settings"
+                    )
+                    return
+
             from dso_server.services.rune_progression import handle_rune_extension_use
             from dso_server.services.recipe_progression import handle_recipe_item_use
 
@@ -1466,14 +1491,6 @@ class InventoryMapService:
             from dso_server.services.membership_items import handle_membership_item_use
             if handle_membership_item_use(self, s, action.item_id):
                 return
-            inventory_item = next(
-                (
-                    candidate
-                    for candidate in inventory.items
-                    if candidate.item_id == action.item_id
-                ),
-                None,
-            )
             if CharacterService._arm_travel_item(
                 self, s, inventory_item
             ):

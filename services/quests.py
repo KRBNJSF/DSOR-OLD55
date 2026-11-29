@@ -48,7 +48,7 @@ from dso_server.gameplay.map_event_state import (
     map_key,
     prop_visible_to_player,
 )
-from dso_server.gameplay.map_unlocks import map_unlock_catalog
+from dso_server.gameplay.map_unlocks import gate_unlocked_maps, map_unlock_catalog
 from dso_server.gameplay.quest_content import (
     KHALYS_DESK_DIALOG_ID,
     KHALYS_DESK_MAP_ANCHORS,
@@ -165,10 +165,7 @@ from dso_server.gameplay.status_modifier_runtime import (
     load_status_modifier_catalog,
     snapshot_player_modifier_sources,
 )
-from dso_server.services.map_events import (
-    _PARALLEL_WORLD_BOSS_REWARD_CHESTS,
-    _send_prop_info_entries,
-)
+from dso_server.services.map_events import _send_prop_info_entries
 
 
 QUEST_LOG_PREFIX = f"[{GAMEPLAY_SERVICE_NAME}] quest:"
@@ -400,7 +397,10 @@ class QuestService:
         normalized_map = map_key(map_id)
         accepted, solved, tasks_done = self._quest_signal_facts(s)
         with s.flow_lock:
-            unlocked_maps = frozenset(s.gameplay_unlocked_maps)
+            unlocked_maps = gate_unlocked_maps(
+                self.static_database_path, s.gameplay_unlocked_maps,
+                admin_all_maps=getattr(s, "gameplay_admin_all_maps", False),
+            )
         discovered_maps = {map_key(value) for value in unlocked_maps}
         discovered_maps.update(
             group for access, group in access_groups.items()
@@ -434,12 +434,14 @@ class QuestService:
 
             # A closed quest is no longer "accepted", but a completed task
             # token is permanent. Relax that condition only when the same
-            # signal also names a completed task from that closed quest.
+            # signal also names a completed task from that closed quest, or
+            # when the signal asked for nothing but the acceptance itself: a
+            # door opened by taking a quest stays open after turn-in.
             closed_requirements = set(rule.quest_accepted) & set(solved)
             if not closed_requirements:
                 return False
             for quest_id in closed_requirements:
-                if not any(
+                if rule.quest_task_done and not any(
                     task in tasks_done
                     and task.partition(":")[0] == quest_id
                     for task in rule.quest_task_done
@@ -673,8 +675,10 @@ class QuestService:
         accepted, solved, tasks_done = self._quest_signal_facts(s)
         known_quests = accepted | solved
         with s.flow_lock:
-            unlocked_maps = frozenset(
-                getattr(s, "gameplay_unlocked_maps", ())
+            unlocked_maps = gate_unlocked_maps(
+                self.static_database_path,
+                getattr(s, "gameplay_unlocked_maps", ()),
+                admin_all_maps=getattr(s, "gameplay_admin_all_maps", False),
             )
 
         facts = dict(
@@ -1075,7 +1079,10 @@ class QuestService:
             map_id=runtime.map_id, running_events=running, player_level=level,
             class_name=class_name, player_count=max(1, len(self._map_event_sessions(runtime))),
             quests_accepted=accepted, quests_solved=solved, tasks_done=tasks,
-            unlocked_maps=frozenset(s.gameplay_unlocked_maps))
+            unlocked_maps=gate_unlocked_maps(
+                self.static_database_path, s.gameplay_unlocked_maps,
+                admin_all_maps=getattr(s, "gameplay_admin_all_maps", False),
+            ))
 
     def _quest_ensure_mortis_trial_mirror(self, s: Session) -> None:
         """Spawn the missing mirror enemy for the active final-trial stage."""
@@ -1810,6 +1817,10 @@ class QuestService:
         switch_id = str(getattr(definition, "quest_switch_id", "") or "")
         if not switch_id:
             return ""
+        parallel_world_chest = (
+            str(getattr(definition, "instance_id", "")).casefold()
+            in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
+        )
         for binding in _quest_prop_bindings(catalog, definition):
             progress = log.get(binding.quest_id)
             if progress is None or progress.state != QUEST_STATE_ACCEPTED:
@@ -1819,6 +1830,11 @@ class QuestService:
                 continue
             for task, switch in active_prop_switches(quest, progress):
                 if task.index == binding.task_index and switch == binding.switch:
+                    # Chest instance ids are reused across all Q1-Q27 boss
+                    # maps. Require the active reward task to belong to this
+                    # arena so another chain cannot authorize this chest.
+                    if parallel_world_chest and current_map not in task.maps:
+                        continue
                     if (
                         (definition.one_shot or definition.individual_usage)
                         and _quest_prop_usage_key(s, definition)
@@ -1826,21 +1842,6 @@ class QuestService:
                     ):
                         continue
                     return switch.switch_id
-        # The parallel-world boss arena chests are also named by the
-        # repeatable quest's final task. That task only becomes active after
-        # the boss dies. Each arena publishes a visually identical,
-        # non-QuestControlled template so players without the quest can still
-        # see the locked chest; leave its operation empty for them.
-        # MapEventService enforces the boss-death lock before consuming
-        # IndividualUsage or awarding loot.
-        runtime = getattr(s, "gameplay_map_event_runtime", None)
-        runtime_map = str(getattr(runtime, "map_id", "")).strip().casefold()
-        if (
-            runtime_map in _PARALLEL_WORLD_BOSS_REWARD_CHESTS
-            and definition.instance_id.casefold()
-            in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
-        ):
-            return ""
         return None
 
     @staticmethod

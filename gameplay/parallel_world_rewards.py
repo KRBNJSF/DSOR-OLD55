@@ -6,7 +6,7 @@ import random
 
 
 CORE_AMOUNT_BY_DIFFICULTY = {
-    difficulty: difficulty + 2 for difficulty in range(7)
+    difficulty: difficulty + 2 for difficulty in range(11)
 }
 
 WORLD_BOSS_CORE_TEMPLATES = (
@@ -25,6 +25,10 @@ _PW_FRAGMENT_DROPS = {
     4: {"normal": ((6, 12), (15, 25)), "elite": ((20, 35), (50, 75)), "boss": (60, 90)},
     5: {"normal": ((8, 16), (15, 25)), "elite": ((30, 50), (50, 75)), "boss": (85, 120)},
     6: {"normal": ((12, 22), (15, 25)), "elite": ((40, 65), (50, 75)), "boss": (110, 160)},
+    7: {"normal": ((16, 29), (15, 25)), "elite": ((55, 90), (50, 75)), "boss": (140, 200)},
+    8: {"normal": ((20, 37), (15, 25)), "elite": ((70, 115), (50, 75)), "boss": (175, 250)},
+    9: {"normal": ((24, 45), (15, 25)), "elite": ((90, 145), (50, 75)), "boss": (215, 300)},
+    10: {"normal": ((28, 55), (15, 25)), "elite": ((115, 180), (50, 75)), "boss": (260, 360)},
 }
 
 # The PW boss reward chest has no separate quantity table. Its fragment reward
@@ -79,7 +83,7 @@ def guaranteed_boss_core(
     rank_kind = _normalized_rank(rank)
     if rank_kind not in _BOSS_RANKS:
         return None
-    count = CORE_AMOUNT_BY_DIFFICULTY[max(0, min(6, int(difficulty)))]
+    count = CORE_AMOUNT_BY_DIFFICULTY[max(0, min(10, int(difficulty)))]
     if is_parallel_world_map(*map_ids):
         return "crafting_core_pw", count
     if is_event_map(*map_ids):
@@ -96,7 +100,7 @@ def roll_parallel_world_fragment(
     """Roll one PW Materi Fragment drop using rank and difficulty policy."""
     if not is_parallel_world_map(*map_ids):
         return None
-    tier = max(0, min(6, int(difficulty)))
+    tier = max(0, min(10, int(difficulty)))
     table = _PW_FRAGMENT_DROPS.get(tier)
     if table is None:
         return None
@@ -115,7 +119,7 @@ def parallel_world_chest_rewards(
     *, difficulty: int, player_level: int, rng: random.Random,
 ) -> tuple[tuple[str, int], ...]:
     """Guaranteed currency, PW fragment and one difficulty-sized core stack."""
-    tier = max(0, min(6, int(difficulty)))
+    tier = max(0, min(10, int(difficulty)))
     core_count = CORE_AMOUNT_BY_DIFFICULTY[tier]
     core_template = rng.choice(WORLD_BOSS_CORE_TEMPLATES)
     fragment_count = rng.randint(*_PW_CHEST_FRAGMENT_DROPS[tier])

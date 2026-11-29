@@ -838,6 +838,61 @@ def encode_match_description(value: MatchDescription) -> tuple[bytes, int]:
     return _finish_server_command(writer, PVP_MATCH_DESCRIPTION_COMMAND)
 
 
+def encode_battleground_announcement(
+        battleground_id: str) -> tuple[bytes, int]:
+    """Send the battleground id and active-match marker in retail order.
+
+    The client needs both commands to initialize its match manager before
+    player initialization. Retail sends them in one command batch, so keeping
+    them together also ensures the J-key scorecard sees an active match.
+    """
+
+    battleground_id = str(battleground_id or "").strip()
+    if not battleground_id:
+        raise PVPMatchProtocolError("battleground id cannot be empty")
+    if PVP_MATCH_DESCRIPTION_COMMAND == UNAVAILABLE_COMMAND_ID:
+        raise PVPMatchProtocolError(
+            "PVP match description is unavailable for the selected client build"
+        )
+
+    writer = BitWriter()
+    _begin_server_command(writer, SET_BATTLEGROUND_ID_COMMAND)
+    writer.write_string(battleground_id)
+    writer.write_uint8(BATCH_TERMINATOR)
+    # A batch starts with 0x85 only once. The second command follows the first
+    # command's terminator directly, just as in the captured retail packet.
+    writer.write_bytes(PVP_MATCH_DESCRIPTION_COMMAND.to_bytes(2, "little"))
+    writer.write_bool(True)
+    writer.write_uint32_le(0)
+    writer.write_uint8(BATCH_TERMINATOR)
+    return writer.finish()
+
+
+def decode_battleground_announcement(
+        payload: bytes, bit_length: int | None = None
+        ) -> tuple[SetBattlegroundId, MatchDescription]:
+    """Decode the two-command initial battleground batch."""
+
+    reader = BitReader(payload, bit_length)
+    _start_server_command(reader, SET_BATTLEGROUND_ID_COMMAND)
+    battleground_id = reader.read_string()
+    if reader.read_uint8() != BATCH_TERMINATOR:
+        raise PVPMatchProtocolError("missing battleground-id terminator")
+    actual = int.from_bytes(reader.read_bytes(2), "little")
+    if actual != PVP_MATCH_DESCRIPTION_COMMAND:
+        raise PVPMatchProtocolError(
+            "battleground announcement is missing PVPMatchDescription"
+        )
+    description = MatchDescription(
+        reader.read_bool(), reader.read_uint32_le(),
+    )
+    if reader.read_uint8() != BATCH_TERMINATOR or reader.remaining:
+        raise PVPMatchProtocolError(
+            "invalid battleground-announcement terminator"
+        )
+    return SetBattlegroundId(battleground_id), description
+
+
 def decode_match_description(
         payload: bytes, bit_length: int | None = None) -> MatchDescription:
     reader = BitReader(payload, bit_length)

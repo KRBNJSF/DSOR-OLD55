@@ -12,10 +12,14 @@ from dso_server.runtime import resident_content
 from dso_server.gameplay.local_map_state import map_database_path
 
 MAP_ID = "pw214_mortis_boss"
+LEGACY_MAP_ID = "pw102_mortis_01_boss"
+MORTIS_MAP_IDS = frozenset({MAP_ID, LEGACY_MAP_ID})
 DRAGON = "boss_mortis_bone_dragon"
 ADD_DRAGON = "boss_mortis_add_bone_dragon"
 MOUNTED = "boss_mortis_mounted"
 UNBOUND = "boss_mortis_unbound"
+LEGACY_PHASE1 = "boss_mortis_phase1"
+LEGACY_PHASE2 = "boss_mortis_phase2"
 FINAL_GEM_REWARDS = tuple(
     f"gem_{family}_n" for family in (
         "ruby", "onyx", "amethyst", "cyanit", "diamond",
@@ -31,6 +35,7 @@ CONTROLLERS = frozenset({
 FREEZES = {
     DRAGON: "Boss_Mortis_Bone_Dragon_Initial_Freeze",
     ADD_DRAGON: "Boss_Mortis_Add_Initial_Freeze",
+    LEGACY_PHASE1: "boss05_initial_freeze",
 }
 
 
@@ -111,7 +116,7 @@ def freeze_effect_ids(static_path):
 
 def released_spawn_batch(combat, batch):
     """Late viewers must not reapply a statue's already removed freeze."""
-    if combat.encounter.map_id.casefold() != MAP_ID:
+    if combat.encounter.map_id.casefold() not in MORTIS_MAP_IDS:
         return batch
     from dso_server.protocol.gameplay_protocol import StatusEffectServerCommand
 

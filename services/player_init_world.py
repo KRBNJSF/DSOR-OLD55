@@ -65,6 +65,7 @@ class PlayerInitializationWorld:
     monster_encounter: Any
     skill_book_ids: tuple
     combat_state: Any
+    event_bound_exit_guids: frozenset[bytes]
 
 
 class PlayerInitializationWorldService:
@@ -150,18 +151,24 @@ class PlayerInitializationWorldService:
             inventory = s.gameplay_inventory or state.inventory
         if combat is not None:
             with combat.lock:
-                health_pool = combat.player_health.get(actor_id)
-                resource_pool = combat.player_resource.get(actor_id)
-                if health_pool is not None:
-                    maximum_health = max(1, int(health_pool[1]))
-                if resource_pool is not None:
-                    maximum_resource = max(1, int(resource_pool[1]))
-                if health_pool is not None:
-                    health_pool[0] = maximum_health
-                    if int(combat.player_actor_id) == actor_id:
-                        combat.player_current_health = maximum_health
-                if resource_pool is not None:
-                    resource_pool[0] = float(maximum_resource)
+                # The initialization snapshot has just recalculated these
+                # maxima from the current equipment and effects. A combat
+                # pool carried across a map handoff can still have the old
+                # maximum, so town rest must replace both halves of each pool.
+                health_pool = combat.player_health.setdefault(
+                    actor_id, [maximum_health, maximum_health]
+                )
+                health_pool[0] = maximum_health
+                health_pool[1] = maximum_health
+                if int(combat.player_actor_id) == actor_id:
+                    combat.player_current_health = maximum_health
+                    combat.player_maximum_health = maximum_health
+                resource_pool = combat.player_resource.setdefault(
+                    actor_id,
+                    [float(maximum_resource), float(maximum_resource)],
+                )
+                resource_pool[0] = float(maximum_resource)
+                resource_pool[1] = float(maximum_resource)
         with s.flow_lock:
             if inventory is not None:
                 inventory.health_points = float(maximum_health)
@@ -241,6 +248,15 @@ class PlayerInitializationWorldService:
             selected_map_difficulty=map_access.map_difficulty,
             selected_map_access_id=map_access.request_map_id,
         )
+        event_bound_exit_guids = frozenset(
+            bytes(definition.instance_guid)
+            for definition in load_local_map_exits(
+                self.static_database_path,
+                gameplay_map,
+                include_inactive_event_sets=True,
+            )
+            if int(getattr(definition, "event_set_row", -1)) >= 0
+        )
         # Quest state is restored by this phase. Rebuild the authoritative
         # exits from the same reveal flags as the scene snapshot, rather than
         # retaining the earlier snapshot built before quest restoration.
@@ -268,6 +284,9 @@ class PlayerInitializationWorldService:
                 f"{gameplay_map}: access={map_access.request_map_id!r}, "
                 f"entities={sum(len(c.value.entries) for c in native_exit_commands)}"
             )
+        boss_player_count = CharacterService._boss_encounter_player_count(
+            self, s,
+        )
         monster_encounter = load_local_monster_encounter(
             self.static_database_path,
             gameplay_map,
@@ -275,6 +294,7 @@ class PlayerInitializationWorldService:
             scaling_difficulty=map_access.monster_scaling_difficulty,
             player_position=state.spawn_position,
             active_event_flags=active_event_flags,
+            boss_player_count=boss_player_count,
         )
         if monster_encounter is None:
             # Some maps spawn every monster from a map-local event (arena
@@ -284,6 +304,7 @@ class PlayerInitializationWorldService:
                 CharacterService._map_event_encounter_fallback(
                     self.static_database_path, gameplay_map,
                     scaling_difficulty=map_access.monster_scaling_difficulty,
+                    boss_player_count=boss_player_count,
                 )
             )
         if monster_encounter is None and CharacterService._entering_battleground(
@@ -488,6 +509,10 @@ class PlayerInitializationWorldService:
             initial_flags=active_event_flags,
             monster_level=map_access.monster_level,
             scaling_difficulty=map_access.monster_scaling_difficulty,
+            boss_player_count=(
+                monster_encounter.boss_player_count
+                if monster_encounter is not None else boss_player_count
+            ),
             # Match entrants initialize concurrently, before either is a
             # presence-ready peer. Their instance key is the match's own
             # (pvp-match-<id>), so they always join one runtime -- like the
@@ -521,6 +546,15 @@ class PlayerInitializationWorldService:
                 include_inactive_event_sets=True,
                 selected_map_difficulty=map_access.map_difficulty,
                 selected_map_access_id=map_access.request_map_id,
+            )
+            event_bound_exit_guids = frozenset(
+                bytes(definition.instance_guid)
+                for definition in load_local_map_exits(
+                    self.static_database_path,
+                    gameplay_map,
+                    include_inactive_event_sets=True,
+                )
+                if int(getattr(definition, "event_set_row", -1)) >= 0
             )
             with s.flow_lock:
                 late_join_exits = tuple(
@@ -565,8 +599,7 @@ class PlayerInitializationWorldService:
             s.gameplay_chase_generation += 1
             s.gameplay_chase_timer = None
             s.gameplay_chase_last_at = None
-            s.gameplay_chase_server_tick = 0
-            s.gameplay_chase_clock_anchor = None
+            s.gameplay_chase_server_tick = server_clock_tick()
             s.gameplay_monster_encounter = monster_encounter
             s.gameplay_combat_state = combat_state
             # A session can survive map transfers. Never validate the first
@@ -612,6 +645,7 @@ class PlayerInitializationWorldService:
             monster_encounter=monster_encounter,
             skill_book_ids=skill_book_ids,
             combat_state=combat_state,
+            event_bound_exit_guids=event_bound_exit_guids,
         )
 
     def _build_initialization_commands(
@@ -794,6 +828,7 @@ class PlayerInitializationWorldService:
                 self, s, world.map_commands,
             ),
             exit_info=world.exit_info,
+            event_bound_exit_guids=world.event_bound_exit_guids,
             actor_id=actor_id,
             player_level=max(1, int(character.level)),
             quest_log=CharacterService._quest_log_info(self, s),
@@ -1120,30 +1155,49 @@ class PlayerInitializationWorldService:
         )
         if is_release225():
             # Replay currency, inventory and bar-lock state after the map UI
-            # settles. This slower refresh excludes the skill/action bars.
-            town_rest_vitals = None
+            # settles. The map transition also needs a current/max HP pair:
+            # InventoryInfo and ActorStatsUpdate carry current HP only, while
+            # R225's HUD learns the maximum from HitCommand.
+            restore_to_full = False
             try:
-                if (
+                restore_to_full = (
                     int(self.static_database.gameplay_map_ruleset(
                         state.gameplay_map
                     )) == 5
                     or str(state.gameplay_map) in LEGACY_HUB_MAPS
-                ):
-                    town_rest_vitals = (
-                        max(1, int(state.maximum_health)),
-                        max(1, int(state.maximum_resource)),
-                        max(0, int(round(getattr(
-                            getattr(state.persisted_state, "inventory", None),
-                            "health_points", state.maximum_health,
-                        )))),
-                    )
+                )
             except (AttributeError, KeyError, OSError, ValueError):
-                pass
+                restore_to_full = (
+                    str(state.gameplay_map) in LEGACY_HUB_MAPS
+                    or str(state.gameplay_map) in {
+                        "a0200_kingscity", "b1200_hub"
+                    }
+                )
+            persisted_inventory = getattr(
+                state.persisted_state, "inventory", None
+            )
+            previous_health = max(
+                0,
+                int(round(getattr(
+                    persisted_inventory,
+                    "health_points",
+                    state.inventory.health_points,
+                ))),
+            )
+            player_vitals = (
+                max(0, int(round(state.inventory.health_points))),
+                max(1, int(state.maximum_health)),
+                max(0.0, float(state.inventory.secondary_resource)),
+                max(1, int(state.maximum_resource)),
+                previous_health,
+                bool(restore_to_full),
+            )
             with s.flow_lock:
                 old_ui_timer = getattr(
                     s, "gameplay_player_ui_refresh_timer", None
                 )
                 s.gameplay_player_ui_refresh_timer = None
+                s.gameplay_player_ui_refresh_vitals = player_vitals
             if old_ui_timer is not None:
                 old_ui_timer.cancel()
             ui_timer = threading.Timer(
@@ -1155,7 +1209,7 @@ class PlayerInitializationWorldService:
                     int(state.local_actor_id),
                     str(state.gameplay_map),
                     equipment_allocation_snapshot(state.inventory),
-                    town_rest_vitals,
+                    player_vitals,
                 ),
             )
             ui_timer.daemon = True
@@ -1289,10 +1343,31 @@ class PlayerInitializationWorldService:
                     self, s, definition, source="map transition restore"
                 )
 
+        if is_release225():
+            # R225's initialization batch omits SkillBookInfo while its
+            # SkillBook manager is being rebuilt. Restore the authoritative
+            # class/level snapshot after PlayerReady and the active talent
+            # layout so a map or party handoff cannot leave the skill list
+            # empty or stale.
+            CharacterService._send_stickerbook_commands(
+                s,
+                (ServerCommand(
+                    SKILL_BOOK_INFO_COMMAND,
+                    skill_book_snapshot(
+                        self.static_database_path,
+                        state.character.class_id,
+                        state.character.level,
+                        quick_slots=quick_slots,
+                    ),
+                    state.local_actor_id,
+                ),),
+                label="restore-skill-book-after-map-handoff",
+            )
+
     def _restore_initial_player_ui_after_load(
             self, s: Session, actor_id: int, map_id: str,
             inventory_snapshot: InventoryInfo,
-            town_rest_vitals: tuple[int, ...] | None = None) -> None:
+            player_vitals: tuple[float | int | bool, ...] | None = None) -> None:
         """Restore currency and inventory after the map UI finishes loading."""
 
         if not self.is_session_current(s):
@@ -1305,6 +1380,11 @@ class PlayerInitializationWorldService:
                 or int(s.gameplay_remote_actor_id or 0) != actor_id
             ):
                 return
+            if player_vitals is None:
+                player_vitals = getattr(
+                    s, "gameplay_player_ui_refresh_vitals", None
+                )
+            s.gameplay_player_ui_refresh_vitals = None
         character = s.gameplay_character
         if character is None:
             return
@@ -1340,14 +1420,15 @@ class PlayerInitializationWorldService:
         CharacterService._send_stickerbook_commands(
             s, tuple(commands), label="late-restore-player-ui-state"
         )
-        if town_rest_vitals is not None:
-            fallback_health, fallback_resource = map(
-                int, town_rest_vitals[:2]
-            )
-            previous_health = (
-                int(town_rest_vitals[2])
-                if len(town_rest_vitals) > 2 else fallback_health
-            )
+        if player_vitals is not None:
+            (
+                fallback_current_health,
+                fallback_maximum_health,
+                fallback_current_resource,
+                fallback_maximum_resource,
+                previous_health,
+                restore_to_full,
+            ) = player_vitals
             with s.flow_lock:
                 if (
                     not s.connected
@@ -1359,56 +1440,85 @@ class PlayerInitializationWorldService:
                     return
                 combat = s.gameplay_combat_state
                 inventory = s.gameplay_inventory
-                maximum_health = fallback_health
-                maximum_resource = fallback_resource
+                current_health = max(0, int(fallback_current_health))
+                maximum_health = max(1, int(fallback_maximum_health))
+                current_resource = max(0.0, float(fallback_current_resource))
+                maximum_resource = max(1, int(fallback_maximum_resource))
             if combat is not None:
                 with combat.lock:
                     pool = combat.player_health.get(actor_id)
                     if pool is None:
-                        pool = [fallback_health, fallback_health]
+                        pool = [current_health, maximum_health]
                         combat.player_health[actor_id] = pool
-                    maximum_health = max(1, int(pool[1]))
-                    pool[0] = maximum_health
+                    if restore_to_full:
+                        pool[1] = maximum_health
+                    else:
+                        maximum_health = max(1, int(pool[1]))
+                    current_health = (
+                        maximum_health if restore_to_full
+                        else min(maximum_health, max(0, int(pool[0])))
+                    )
+                    pool[0] = current_health
                     if int(combat.player_actor_id) == actor_id:
-                        combat.player_current_health = maximum_health
+                        combat.player_current_health = current_health
+                        if restore_to_full:
+                            combat.player_maximum_health = maximum_health
                     resource_pool = combat.player_resource.get(actor_id)
                     if resource_pool is None:
                         resource_pool = [
-                            float(fallback_resource), float(fallback_resource)
+                            float(current_resource), float(maximum_resource)
                         ]
                         combat.player_resource[actor_id] = resource_pool
-                    maximum_resource = max(1, int(resource_pool[1]))
-                    resource_pool[0] = float(maximum_resource)
+                    if restore_to_full:
+                        resource_pool[1] = float(maximum_resource)
+                    else:
+                        maximum_resource = max(1, int(resource_pool[1]))
+                    current_resource = (
+                        float(maximum_resource) if restore_to_full
+                        else min(
+                            float(maximum_resource),
+                            max(0.0, float(resource_pool[0])),
+                        )
+                    )
+                    resource_pool[0] = float(current_resource)
             with s.flow_lock:
                 if s.gameplay_inventory is not inventory:
                     return
-                inventory.health_points = float(maximum_health)
-                inventory.secondary_resource = float(maximum_resource)
+                inventory.health_points = float(current_health)
+                inventory.secondary_resource = float(current_resource)
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
-                    ActorStatsUpdate(maximum_health, float(maximum_resource)),
+                    ActorStatsUpdate(current_health, float(current_resource)),
                     actor_id=actor_id,
                 ),
                 track=True,
-                label="late-town-rest-vitals",
+                label="late-player-vitals",
             )
-            update_tick = max(
-                int(s.gameplay_chase_server_tick),
-                int(s.gameplay_last_heal_server_tick) + 1,
-            ) & 0xFFFFFFFF
-            with s.flow_lock:
-                s.gameplay_last_heal_server_tick = update_tick
-            CharacterService._send_player_heal_transition(
-                s,
-                current_health=maximum_health,
-                maximum_health=maximum_health,
-                recovered=max(1, maximum_health - min(
-                    maximum_health, previous_health
-                )),
-                server_tick=update_tick,
-                label="late-town-rest-health",
-                show_combat_text=False,
-            )
+            if restore_to_full:
+                update_tick = max(
+                    int(s.gameplay_chase_server_tick),
+                    int(s.gameplay_last_heal_server_tick) + 1,
+                ) & 0xFFFFFFFF
+                with s.flow_lock:
+                    s.gameplay_last_heal_server_tick = update_tick
+                CharacterService._send_player_heal_transition(
+                    s,
+                    current_health=current_health,
+                    maximum_health=maximum_health,
+                    recovered=max(1, maximum_health - min(
+                        maximum_health, int(previous_health)
+                    )),
+                    server_tick=update_tick,
+                    label="late-town-rest-health",
+                    show_combat_text=False,
+                )
+            else:
+                CharacterService._send_player_vitals_snapshot(
+                    s,
+                    current_health=current_health,
+                    maximum_health=maximum_health,
+                    label="late-map-vitals-sync",
+                )
 
     def _refresh_local_equipment_skins_after_model_load(
             self, s: Session, actor_id: int, map_id: str,

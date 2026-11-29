@@ -70,8 +70,8 @@ collapses to one or zero runtime attacks. All 74 direct/status summon targets
 load as monsters; following their nested summon links reaches 96 additional
 summon templates, which also load. Forty-two boss templates author phase-two
 transitions. The phase resources block armor and resistance
-debuffs in `boss_phase_01`, allow them in `boss_phase_02` while applying 30%
-resistance, then restore the break immunity and add 15% damage in
+debuffs in `boss_phase_01`, allow them in `boss_phase_02` while adding 30% to
+resistance ratings, then restore the break immunity and add 15% damage in
 `boss_phase_03`. The Heredur runtime regression exercises these gates.
 Hidden skills remain gated when static data defines an
 `UnlockHiddenSkills` source; hidden skills with no such resource can run from
@@ -185,3 +185,6 @@ The map data separately references `boss_khalys_cooldown`, which has no
 corresponding status-effect row in the local database or extracted client
 tables; its intended modifier cannot be verified from the shipped content.
 Restart the server to replace previously cached encounter populations.
+
+Boss health, group scaling, server-side armor/resistance mitigation, and the
+phase interactions are specified in [BOSS_BALANCE.md](BOSS_BALANCE.md).

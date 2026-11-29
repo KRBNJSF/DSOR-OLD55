@@ -824,6 +824,8 @@ class Session:
         # The queue has its own narrow lock: no gameplay handler, network send,
         # or scheduler lifecycle call runs while it is held.
         self.gameplay_skill_dispatch_lock = threading.Lock()
+        self.gameplay_remote_skill_batch_lock = threading.Lock()
+        self.gameplay_remote_skill_batch = None
         self.gameplay_skill_dispatch_queue = deque()
         self.gameplay_skill_dispatch_context = None
         self.gameplay_skill_dispatch_generation = 0
@@ -1023,7 +1025,6 @@ class Session:
         self.gameplay_chase_generation = 0
         self.gameplay_chase_last_at = None
         self.gameplay_chase_server_tick = 0
-        self.gameplay_chase_clock_anchor = None
         self.gameplay_last_heal_server_tick = 0
         self.gameplay_last_monster_attack_log_at = 0.0
         self.gameplay_projectile_timers = {}

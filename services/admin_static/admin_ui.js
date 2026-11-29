@@ -29,8 +29,18 @@ export async function api(path, data) {
     options.headers = {"Content-Type": "application/json", "X-CSRF-Token": csrf};
     options.body = JSON.stringify(data);
   }
-  const response = await fetch(path, options);
-  const body = await response.json();
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error(`Could not reach the CMS API at ${path}. Check that the admin/game server is reachable and reload this page.`);
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`The CMS API at ${path} returned an unreadable response (HTTP ${response.status}).`);
+  }
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") window.dispatchEvent(new Event("signed-out"));
     throw new Error(body.error || "Request failed");

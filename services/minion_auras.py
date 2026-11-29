@@ -48,10 +48,12 @@ def _database_path(s):
 
 def _named_item_set_resources(evaluation) -> frozenset[str]:
     names = set()
+    from dso_server.gameplay.item_set_procs import skill_status_parts
     for rule in getattr(evaluation, "skill_effect_rules", ()) or ():
         arguments = tuple(getattr(rule, "arguments", ()))
-        if len(arguments) >= 3:
-            names.add(str(arguments[2]).strip().casefold())
+        parsed = skill_status_parts(arguments)
+        if parsed is not None:
+            names.add(str(parsed[2]).strip().casefold())
     for rule in getattr(evaluation, "actor_effect_rules", ()) or ():
         resource = str(getattr(rule, "actor_effect_id", "") or "").strip()
         if resource:

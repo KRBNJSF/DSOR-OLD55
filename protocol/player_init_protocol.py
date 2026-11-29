@@ -1925,11 +1925,14 @@ def _write_update_progress_tier_spender_challenges_body(
 
 
 def _read_event_progress_info_body(reader: BitReader) -> EventProgressInfo:
+    # R225 EventProgressInfoCommand::Decode (0x14083e718) reads event id then
+    # three values through 0x14095bb68; the later build adds a fourth.
+    count = 3 if is_release225() else 4
     return EventProgressInfo(
         tuple(
             EventProgressInfoEntry(
                 reader.read_uint32_le(),
-                tuple(reader.read_uint32_le() for _ in range(4)),
+                tuple(reader.read_uint32_le() for _ in range(count)),
             )
             for _ in range(reader.read_uint32_le())
         )
@@ -1939,10 +1942,15 @@ def _read_event_progress_info_body(reader: BitReader) -> EventProgressInfo:
 def _write_event_progress_info_body(
     writer: BitWriter, value: EventProgressInfo
 ) -> None:
+    # Matches EventProgressInfoCommand::Encode (0x140841260) and its record
+    # writer 0x14095bbb4, which emit three values per entry on release225_13.
+    count = 3 if is_release225() else 4
     writer.write_uint32_le(len(value.events))
     for event in value.events:
-        if len(event.values) != 4:
-            raise ValueError("EventProgressInfoEntry requires four values")
+        if len(event.values) != count:
+            raise ValueError(
+                f"EventProgressInfoEntry requires {count} values"
+            )
         writer.write_uint32_le(event.event_id)
         for number in event.values:
             writer.write_uint32_le(number)
@@ -2560,6 +2568,7 @@ def build_local_player_init_commands(
     map_entity_commands: tuple[ServerCommand, ...],
     *,
     exit_info: ExitInfo,
+    event_bound_exit_guids: frozenset[bytes] = frozenset(),
     actor_id: int,
     skill_book_ids: tuple[int, ...] = (),
     quickbar_skill_slots: tuple[str | None, ...] = (),
@@ -2645,9 +2654,17 @@ def build_local_player_init_commands(
         if command.command_id == VARIATION_INFO_COMMAND
         for entry in command.value.entries
     }
+    deferred_exit_guids = native_exit_guids | {
+        bytes(guid) for guid in event_bound_exit_guids
+    }
+    deferred_exit_info = tuple(
+        entry for entry in exit_info.exits
+        if bytes(entry.instance_guid) in deferred_exit_guids
+    )
+    has_deferred_exit_refresh = has_variation_info or bool(deferred_exit_info)
     initial_exit_info = ExitInfo(tuple(
         entry for entry in exit_info.exits
-        if bytes(entry.instance_guid) not in native_exit_guids
+        if bytes(entry.instance_guid) not in deferred_exit_guids
     ))
     # Maps without an NPC catalog still carry destroyable props, and their
     # count is unrelated to the actor pairing.  Validate only the NPC
@@ -3015,14 +3032,15 @@ def build_local_player_init_commands(
             # must remain empty locally; repeating the login entry in each
             # one produces duplicate login-reward icons.
             login_notification,
-            # Native exits in ``native_exit_guids`` do not exist in the scene
-            # yet. Sending them before EventUpdate makes UpdateExitState log a
-            # missing-entity warning. They are refreshed below after
-            # VariationInfo has created them.
+            # Native exits and exits behind map EventSets do not exist in the
+            # scene yet. Sending them before EventUpdate makes UpdateExitState
+            # log a missing-entity warning. They are refreshed below after
+            # EventUpdate and VariationInfo have created them.
             ServerCommand(EXIT_INFO_COMMAND, initial_exit_info, 0),
         )
     )
     event_bound_variations = []
+    emitted_variation_command_count = 0
     deferred_destroyables = []
     for command in map_entity_commands:
         if command.command_id in {NEW_NPC_COMMAND, NPC_INFO_COMMAND}:
@@ -3048,10 +3066,12 @@ def build_local_player_init_commands(
             commands.append(ServerCommand(
                 VARIATION_INFO_COMMAND, VariationInfo(unconditional), command.actor_id,
             ))
+            emitted_variation_command_count += 1
         if event_bound:
             event_bound_variations.append(ServerCommand(
                 VARIATION_INFO_COMMAND, VariationInfo(event_bound), command.actor_id,
             ))
+            emitted_variation_command_count += 1
     # The client materializes map-scene entities when it processes the map's
     # EventUpdate. Publish ExitInfo first so variation-specific exits are in
     # the client's Name/GUID cache, and register map NPCs before the event can
@@ -3064,9 +3084,11 @@ def build_local_player_init_commands(
     commands.extend(event_bound_variations)
     commands.extend(actor_commands)
     commands.extend(deferred_destroyables)
-    if has_variation_info:
+    if has_deferred_exit_refresh:
         # VariationInfo creates missing native entities. Refresh their exit
-        # labels/state after creation, using the cache primed above.
+        # labels/state after creation, using the cache primed above. Event-set
+        # exits are also absent until EventUpdate has materialized their scene
+        # entities, so their first ExitInfo belongs after that update.
         commands.append(ServerCommand(EXIT_INFO_COMMAND, exit_info, 0))
     commands.extend(
         (
@@ -3107,9 +3129,18 @@ def build_local_player_init_commands(
     expected_command_count = (
         91 + len(map_entity_commands)
         + int(membership_update is not None)
-        + int(has_variation_info)
+        + int(has_deferred_exit_refresh)
         - int(not include_skill_book_info)
         + len(ingredient_commands)
+    )
+    input_variation_command_count = sum(
+        command.command_id == VARIATION_INFO_COMMAND
+        for command in map_entity_commands
+    )
+    # A source VariationInfo can become two commands when it contains both
+    # unconditional and event-bound entries, or zero when it is empty.
+    expected_command_count += (
+        emitted_variation_command_count - input_variation_command_count
     )
     # Empty StatusEffect snapshots are rejected by this client. Omit them
     # instead of putting malformed commands on the reliable initialization

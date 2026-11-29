@@ -256,14 +256,20 @@ def main() -> int:
                     from dso_server.services.admin_quest_actions import (
                         complete_active_quests_locked,
                         complete_ammon_parallel_world_quests_locked,
+                        complete_main_quests_locked,
                         replay_completed_quest_locked,
+                        undo_main_quests_locked,
                     )
 
                     try:
                         character_id = int(request["character_id"])
                         action = request.get("action")
                         payload = request.get("payload")
-                        if action not in {"complete_active", "complete_ammon_pw", "replay_quest"}:
+                        if action not in {
+                            "complete_active", "complete_ammon_pw",
+                            "complete_main_quests", "replay_quest",
+                            "undo_main_quests",
+                        }:
                             raise ValueError("unknown live quest action")
                         if not isinstance(payload, dict):
                             raise ValueError("invalid live quest action")
@@ -308,6 +314,17 @@ def main() -> int:
                                             result = replay_completed_quest_locked(
                                                 server, target, character_id,
                                                 payload.get("quest_id"),
+                                            )
+                                        elif action == "complete_main_quests":
+                                            result = complete_main_quests_locked(
+                                                server, target, character_id,
+                                                payload.get("quest_ids"),
+                                                payload.get("stamp"),
+                                            )
+                                        elif action == "undo_main_quests":
+                                            result = undo_main_quests_locked(
+                                                server, target, character_id,
+                                                payload.get("quest_ids"),
                                             )
                                         else:
                                             result = complete_ammon_parallel_world_quests_locked(

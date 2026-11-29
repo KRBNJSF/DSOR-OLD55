@@ -20,6 +20,7 @@ from dso_server.gameplay.player_skill_timing import (
     apply_skill_cooldown_effect, apply_skill_cooldown_effect_locked,
 )
 from dso_server.gameplay.status_modifier_runtime import load_status_modifier_catalog
+from dso_server.gameplay.pvp_objectives import battleground_bans_item_category
 from dso_server.services.player_progression import load_player_progression_catalog
 
 
@@ -1018,6 +1019,25 @@ class ConsumableService:
         )
         if definition is None:
             return False
+        match = getattr(s, "gameplay_match", None)
+        if match is not None:
+            banned_effect_ids = (
+                CharacterService._battleground_banned_status_effect_ids(s)
+            )
+            category_banned = battleground_bans_item_category(
+                self.static_database_path, match.battleground_id,
+                item.template_id,
+            )
+            if category_banned or int(definition.effect_id) in banned_effect_ids:
+                reason = (
+                    "banned item category" if category_banned
+                    else "banned status-effect group"
+                )
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected arena consumable "
+                    f"{item.template_id!r}: {reason}"
+                )
+                return True
         if STATUS_EFFECTS_DISABLED:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] rejected consumable "

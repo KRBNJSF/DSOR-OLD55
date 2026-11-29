@@ -12,8 +12,8 @@ import os
 import time
 
 from dso_server.gameplay.status_modifier_runtime import (
-    load_status_modifier_catalog, resolve_modifier_value,
-    snapshot_active_status_entries,
+    cooldown_modifier_phase, load_status_modifier_catalog,
+    resolve_modifier_value, snapshot_active_status_entries,
 )
 
 TICKS_PER_SECOND = 25.0
@@ -122,9 +122,15 @@ def reserve_player_skill_timing(session, geometry, speed=1.0, *, now=None):
         previous_ready = state.cast_ready_at
         previous_category = state.cast_category
         force = geometry.force_execution and category != previous_category
-        if previous_cooldown > now + CAST_GRACE_SECONDS + 1e-6 or (
-            not force
-            and previous_ready > now + CAST_GRACE_SECONDS + 1e-6
+        ignore_active_cooldown = bool(
+            getattr(geometry, "ignore_active_cooldown", False)
+        )
+        if (
+            (not ignore_active_cooldown and previous_cooldown > now + CAST_GRACE_SECONDS + 1e-6)
+            or (
+                not force
+                and previous_ready > now + CAST_GRACE_SECONDS + 1e-6
+            )
         ):
             return None
         scale = max(0.01, _finite(speed, 1.0)) if geometry.scale_skill_timing else 1.0
@@ -141,9 +147,12 @@ def reserve_player_skill_timing(session, geometry, speed=1.0, *, now=None):
             now if force else min(now + CAST_GRACE_SECONDS, max(now, previous_ready))
         )
         ready = base_ready + frames / TICKS_PER_SECOND
-        cooldown = max(now, previous_cooldown) + max(
-            0.0, _finite(geometry.cooldown_seconds)
-        )
+        if ignore_active_cooldown and _finite(geometry.cooldown_seconds) <= 0.0:
+            cooldown = 0.0
+        else:
+            cooldown = max(now, previous_cooldown) + max(
+                0.0, _finite(geometry.cooldown_seconds)
+            )
         state.cast_ready_at = ready
         state.cast_category = category
         state.cooldowns = {
@@ -191,17 +200,23 @@ def timing_actor_variables(initial_values, instructions):
     return variables
 
 
-def apply_skill_cooldown_effect(session, definition, database_path, *, now=None, tick=False):
+def apply_skill_cooldown_effect(
+    session, definition, database_path, *, now=None, tick=False, phase=None,
+):
     """Apply an accepted cooldown effect, acquiring the session flow lock."""
     catalog = load_status_modifier_catalog(database_path)
     with session.flow_lock:
         return apply_skill_cooldown_effect_locked(
-            session, definition, database_path, now=now, tick=tick, catalog=catalog,
+            session, definition, database_path, now=now, tick=tick,
+            phase=phase, catalog=catalog,
         )
 
 
-def apply_skill_cooldown_effect_locked(session, definition, database_path, *, now=None, tick=False, catalog=None):
-    """Apply an accepted start/tick's ActiveCoolDown/ActorCoolDownReset.
+def apply_skill_cooldown_effect_locked(
+    session, definition, database_path, *, now=None, tick=False, phase=None,
+    catalog=None,
+):
+    """Apply an accepted status lifecycle cooldown modifier.
 
     The caller owns flow_lock. Passing a preloaded catalog avoids I/O while
     that lock is held.
@@ -213,7 +228,8 @@ def apply_skill_cooldown_effect_locked(session, definition, database_path, *, no
     program = catalog.definitions.get(int(definition.effect_id))
     if program is None:
         return False
-    modifiers = program.tick_modifiers if tick else program.start_modifiers
+    phase = str(phase or ("tick" if tick else "start")).casefold()
+    modifiers = getattr(program, f"{phase}_modifiers", ())
     if not any(m.kind in {"activecooldown", "actorcooldownreset"} for m in modifiers):
         return False
     sources = snapshot_active_status_entries(
@@ -222,6 +238,7 @@ def apply_skill_cooldown_effect_locked(session, definition, database_path, *, no
         getattr(session, "gameplay_runtime_status_effects", {}),
         getattr(session, "gameplay_item_set_effects", {}),
         getattr(session, "gameplay_socket_effects", {}),
+        getattr(session, "gameplay_group_aura_modifier_sources", ()),
         now_monotonic=now,
     )
     instructions = []

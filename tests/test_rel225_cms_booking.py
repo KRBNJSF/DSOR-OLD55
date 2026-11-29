@@ -63,6 +63,39 @@ def test_cms_http_catalog_and_currency_validation_use_legacy_content(cms):
     assert cms.store.get(42).currency.gold == previous + 17
 
 
+def test_account_currency_editor_limits_wallets_to_release225_content(cms):
+    cookie, csrf = login(cms)
+    status, document, _ = request(
+        cms, 'GET', f'/api/accounts/{cms.player.account_id}', cookie=cookie)
+    assert status == 200
+    character = next(c for c in document['characters']
+                     if c['character_id'] == 42)
+    assert character['currencies']['andermant'] == 100
+    assert character['additional_currencies']['materi_fragment'] == 15931
+    assert 'season_coin' not in character['additional_currencies']
+
+    path = f'/api/accounts/{cms.player.account_id}/currencies'
+    status, document, _ = request(cms, 'POST', path, dict(
+        character_id=42,
+        changes={'andermant': 125, 'gold': '18446744073709551615',
+                 'additional_currencies': {'season_coin': '1'}},
+        reason='R225 wallet edit'), cookie, csrf)
+    assert status == 400 and 'unavailable' in document['error']
+    assert cms.store.get(42).currency.andermant == 100
+
+    status, document, _ = request(cms, 'POST', path, dict(
+        character_id=42,
+        changes={'andermant': 125, 'gold': '18446744073709551615',
+                 'additional_currencies': {'materi_fragment': '42'}},
+        reason='R225 wallet edit'), cookie, csrf)
+    assert status == 200
+    saved = cms.store.get(42)
+    assert saved.currency.andermant == 125
+    assert saved.currency.gold == 2**64 - 1
+    assert saved.game_currencies['materi_fragment_01'] == 42
+    assert 'season_coin' not in saved.game_currencies
+
+
 def test_r225_rejects_later_unregistered_request_opcodes():
     from dso_server.protocol.reward_protocol import (
         SHUFFLE_TIER_SPENDER_DEALS_COMMAND, ACTIVITY_SIGNIN_PROTOCOL_COMMAND,

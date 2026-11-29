@@ -149,6 +149,113 @@ def test_low_health_enters_once_and_ends_authored_parent_on_recovery(sets, weare
     assert not end.call_args.args[1](load_effect("ce2025_instinct_awakening"))
 
 
+@pytest.mark.parametrize("class_name,set_id", [
+    ("warrior", "set_warrior_01_worlddrop"),
+    ("mage", "set_mage_01_worlddrop"),
+    ("ranger", "set_ranger_01_worlddrop"),
+    ("dwarf", "set_dwarf_01_worlddrop"),
+])
+def test_skill_hit_blocked_worlddrop_set_procs_on_the_authoritative_block(
+        sets, wearer, class_name, set_id):
+    definition = next(item for item in sets.definitions if item.set_id == set_id)
+    wearer.gameplay_character.class_id = {
+        "warrior": 0, "mage": 1, "ranger": 2, "dwarf": 3,
+    }[class_name]
+    wearer.gameplay_item_set_evaluation = sets.evaluate(
+        tuple(part.split("|")[0] for part in definition.parts),
+        class_name=class_name,
+    )
+
+    with patch.object(CharacterService, "_send_player_skill_status_effects") as apply:
+        CharacterService._dispatch_socket_event(
+            wearer, "hitblocked", server_tick=200,
+        )
+
+    (effect,) = apply.call_args.args[1]
+    assert effect.resource_id == "item_speedboost"
+    assert effect.duration_ticks == 50
+
+
+@pytest.mark.parametrize("set_id,resource", [
+    ("set_ranger_dragonweapons_01", "item_unique_ranger_dragon_set_01_bonus"),
+    ("set_warrior_dragonweapons_01", "item_unique_warrior_dragon_set_01_bonus"),
+    ("set_mage_dragonweapons_01", "item_unique_mage_dragon_set_01_bonus"),
+    ("set_dwarf_dragonweapons_01", "item_unique_dwarf_dragon_set_01_bonus"),
+])
+def test_dragon_weapon_offense_bonus_starts_and_stops_at_low_health(
+        sets, wearer, set_id, resource):
+    definition = next(item for item in sets.definitions if item.set_id == set_id)
+    wearer.gameplay_item_set_evaluation = sets.evaluate(
+        tuple(part.split("|")[0] for part in definition.parts),
+    )
+
+    with patch.object(CharacterService, "_send_player_skill_status_effects") as apply, \
+         patch.object(CharacterService, "_end_player_runtime_effects") as end:
+        for health in (1000, 300, 200, 500):
+            CharacterService._update_low_health_socket_state(
+                wearer, current_health=health, maximum_health=1000,
+                server_tick=200,
+            )
+
+    assert apply.call_count == 1
+    assert apply.call_args.args[1][0].resource_id == resource
+    assert end.call_count == 1
+    assert end.call_args.args[1](load_effect(resource))
+
+
+@pytest.mark.parametrize("class_name,set_id,resource,skill", [
+    ("ranger", "set_ranger_dragonweapons_01", "item_unique_ranger_dragon_set_01_bonus", "mightystab"),
+    ("warrior", "set_warrior_dragonweapons_01", "item_unique_warrior_dragon_set_01_bonus", "angrystrike"),
+    ("mage", "set_mage_dragonweapons_01", "item_unique_mage_dragon_set_01_bonus", "magicmissile"),
+    ("dwarf", "set_dwarf_dragonweapons_01", "item_unique_dwarf_dragon_set_01_bonus", "HeavyShot"),
+])
+def test_dragon_weapon_low_health_conversion_is_a_live_until_off_status(
+        sets, wearer, class_name, set_id, resource, skill):
+    definition = next(item for item in sets.definitions if item.set_id == set_id)
+    wearer.gameplay_character.class_id = {
+        "warrior": 0, "mage": 1, "ranger": 2, "dwarf": 3,
+    }[class_name]
+    wearer.gameplay_item_set_evaluation = sets.evaluate(
+        tuple(part.split("|")[0] for part in definition.parts),
+        class_name=class_name,
+    )
+
+    CharacterService._update_low_health_socket_state(
+        wearer, current_health=300, maximum_health=1000, server_tick=200,
+    )
+    effect = load_effect(resource)
+    active = [
+        entry for entry, _expiry in wearer.gameplay_runtime_status_effects.values()
+        if entry.effect_id == effect.effect_id
+    ]
+    assert len(active) == 1
+    assert any(
+        current.resource_id == resource and current.persistent
+        for current in wearer.gameplay_item_set_programs.values()
+    )
+
+    row = readonly_db.connect(DEFAULT_STATIC_DB_PATH).execute(
+        "SELECT rowid-1 FROM _Template_Skill WHERE Id=? OR Id=?",
+        (skill, f"{class_name}_{skill}_default"),
+    ).fetchone()
+    assert row is not None
+    index = int(row[0])
+    combat = wearer.gameplay_combat_state
+    base = combat._load_player_skill_geometry(index)
+    modified = combat._modified_player_skill_geometry(
+        base, tuple(CharacterService._active_skill_modifier_sources(wearer)),
+    )
+    assert "fire" in str(modified.damage_type).casefold()
+
+    CharacterService._update_low_health_socket_state(
+        wearer, current_health=500, maximum_health=1000, server_tick=210,
+    )
+    assert not any(
+        entry.effect_id == effect.effect_id
+        for entry, _expiry in wearer.gameplay_runtime_status_effects.values()
+    )
+
+
 def test_low_health_parent_enables_only_the_equipped_temple_torso_guardian(sets, wearer):
     evaluation = evaluate(sets, "set_warrior_temple_01")
     assert resolved(evaluation, "hit") == ()

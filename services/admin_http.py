@@ -118,7 +118,7 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
                          "admin_live.js", "admin_events.js", "admin_shops.js",
                          "admin_loot.js", "admin_elites.js",
                          "admin_mystic_cube.js", "admin_bonus_codes.js", "admin_control.js",
-                         "admin_starter_grants.js", "admin_monster_drops.js"):
+                         "admin_starter_grants.js"):
                 assets["/" + name] = (name, "text/javascript")
             if self.service.client_features().get("season_pass"):
                 assets["/admin_season_pass.js"] = ("admin_season_pass.js", "text/javascript")

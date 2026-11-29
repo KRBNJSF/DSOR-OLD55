@@ -260,6 +260,7 @@ class PlayerResourceService:
                     track=True,
                     label_prefix="fighting-capability-update",
                 )
+        health_maximum_changed = False
         if combat is None:
             previous_current = max(1, int(round(inventory.health_points)))
             previous_resource = max(
@@ -280,7 +281,12 @@ class PlayerResourceService:
                 or abs(float(current_resource) - previous_resource) > 1e-6
             )
         else:
+            background_work_started = False
             with combat.lock:
+                had_background_work = bool(
+                    getattr(combat, "player_summons", ())
+                    or getattr(combat, "has_regenerating_players", False)
+                )
                 old_health = combat.player_health.get(
                     int(actor_id),
                     [int(stats.maximum_health), int(stats.maximum_health)],
@@ -333,6 +339,13 @@ class PlayerResourceService:
                         stats.resource_regeneration_delay
                     ),
                 )
+                background_work_started = (
+                    not had_background_work
+                    and bool(
+                        getattr(combat, "player_summons", ())
+                        or getattr(combat, "has_regenerating_players", False)
+                    )
+                )
                 current, maximum = combat.player_health[int(actor_id)]
                 current_resource, maximum_resource = (
                     combat.player_resource[int(actor_id)]
@@ -343,6 +356,7 @@ class PlayerResourceService:
                 float(current_resource),
                 float(maximum_resource),
             )
+            health_maximum_changed = int(previous[1]) != int(maximum)
         with s.flow_lock:
             if s.gameplay_inventory is not inventory:
                 return
@@ -357,6 +371,26 @@ class PlayerResourceService:
                 track=True,
                 label="player-vitals-reconciled",
             )
+        if health_maximum_changed and is_release225():
+            # ActorStatsUpdate carries current HP but no maximum. R225 keeps
+            # the local HUD's current/max pair from HitCommand, so a max-stat
+            # change must refresh that pair as well.
+            CharacterService._send_player_vitals_snapshot(
+                s,
+                current_health=int(current),
+                maximum_health=int(maximum),
+                label="player-vitals-max-reconciled",
+            )
+        if (
+            combat is not None
+            and background_work_started
+            and getattr(s, "gameplay_presence_ready", False)
+        ):
+            # Equipping a regeneration jewel can turn an idle, already
+            # wounded player into background work without any monster or cast
+            # event to restart the map worker. Re-arm it after the stat update
+            # so the newly registered recovery rate starts ticking.
+            CharacterService._start_monster_chase(s)
 
     @staticmethod
     def _apply_player_skill_resource(
@@ -565,8 +599,34 @@ class PlayerResourceService:
         return True
 
     @staticmethod
-    def _apply_player_status_resource(s: Session, definitions) -> None:
-        """Apply immediate CurrSkillResource programs from user effects."""
+    def _resource_combat_text_type(
+            character, *, deadly_blow_restore: bool) -> str:
+        """Return the R225 combat text template matching the character's class."""
+
+        class_id = getattr(character, "class_id", None)
+        class_name = (
+            CLASS_NAMES.get(
+                int(class_id), str(getattr(character, "class_name", "") or "")
+            )
+            if class_id is not None
+            else str(getattr(character, "class_name", "") or "")
+        ).casefold()
+        by_class = {
+            "ranger": "ResourceRanger",
+            "warrior": "ResourceWarrior",
+            "mage": "ResourceMage",
+            "dwarf": "ResourceDwarf",
+        }
+        return by_class.get(
+            class_name,
+            "ResourceRanger" if deadly_blow_restore else "ResourceOther",
+        )
+
+    @staticmethod
+    def _apply_player_status_resource(
+            s: Session, definitions, *, ticks: bool = False,
+            show_combat_text: bool = True) -> None:
+        """Apply start or periodic ``CurrSkillResource`` status programs."""
 
         definitions = tuple(
             definition for definition in definitions
@@ -574,6 +634,11 @@ class PlayerResourceService:
         )
         if not definitions:
             return
+        deadly_blow_restore = any(
+            str(getattr(definition, "resource_id", "")).casefold()
+            == "ranger_mightystab_kill"
+            for definition in definitions
+        )
         with s.flow_lock:
             combat = s.gameplay_combat_state
             character = s.gameplay_character
@@ -584,38 +649,98 @@ class PlayerResourceService:
                 s.gameplay_remote_actor_id
                 or CharacterService._remote_actor_id(character.character_id)
             )
+            combat_text_type = PlayerResourceService._resource_combat_text_type(
+                character, deadly_blow_restore=deadly_blow_restore,
+            )
         with combat.lock:
             resource = combat.player_resource.get(int(actor_id))
             if resource is None:
                 return
             current, maximum = resource
-            delta = combat.player_status_resource_delta(
-                definitions, maximum_resource=maximum
+            previous_current = float(current)
+            if ticks:
+                delta = combat.player_status_resource_delta(
+                    definitions, maximum_resource=maximum, ticks=True
+                )
+            else:
+                # Keep compatibility with small protocol harnesses and other
+                # callers whose combat adapter only implements start grants.
+                delta = combat.player_status_resource_delta(
+                    definitions, maximum_resource=maximum
+                )
+            next_current = min(
+                float(maximum), max(0.0, float(current) + float(delta))
             )
-            if abs(delta) <= 1e-6:
+            resource_changed = abs(next_current - float(current)) > 1e-6
+            if not resource_changed and not deadly_blow_restore:
                 return
-            current = min(float(maximum), max(0.0, float(current) + delta))
-            resource[0] = current
-            resource_now = time.perf_counter()
-            combat.last_player_resource_change_at[int(actor_id)] = resource_now
-            combat.last_player_resource_regeneration_at[
-                int(actor_id)
-            ] = resource_now
-            current_health = combat.player_health.get(
-                int(actor_id), [max(1, int(round(inventory.health_points)))]
-            )[0]
-        with s.flow_lock:
-            if s.gameplay_inventory is not inventory:
-                return
-            inventory.secondary_resource = float(current)
-        s.send_reliable_ordered(
-            encode_actor_stats_update_batch(
-                ActorStatsUpdate(current_health, current),
-                actor_id=_player_stats_actor_id(actor_id),
-            ),
-            track=True,
-            label="player-status-resource",
-        )
+            current = next_current
+            recovered = max(0.0, float(current) - previous_current)
+            health = combat.player_health.get(
+                int(actor_id),
+                [max(1, int(round(inventory.health_points)))] * 2,
+            )
+            current_health = health[0]
+            maximum_health = health[1] if len(health) > 1 else health[0]
+            if resource_changed:
+                resource[0] = current
+                resource_now = time.perf_counter()
+                combat.last_player_resource_change_at[int(actor_id)] = resource_now
+                combat.last_player_resource_regeneration_at[
+                    int(actor_id)
+                ] = resource_now
+        if resource_changed:
+            with s.flow_lock:
+                if s.gameplay_inventory is not inventory:
+                    return
+                inventory.secondary_resource = float(current)
+            s.send_reliable_ordered(
+                encode_actor_stats_update_batch(
+                    ActorStatsUpdate(current_health, current),
+                    actor_id=_player_stats_actor_id(actor_id),
+                ),
+                track=True,
+                label="player-status-resource",
+            )
+        popup_amount = (
+            recovered
+            if recovered > 0.0
+            else (max(0.0, float(delta)) if deadly_blow_restore else 0.0)
+        ) if show_combat_text else 0.0
+        if popup_amount > 0.0:
+            hit_actor_id = int(actor_id or LOCAL_PLAYER_ACTOR_ID)
+            resource_hit = Hit(
+                server_tick=int(s.gameplay_chase_server_tick) & 0xFFFFFFFF,
+                hit_tags=(0,),
+                field_48=False,
+                field_49=False,
+                current_health=max(1, int(current_health)),
+                maximum_health=max(1, int(maximum_health)),
+                absorbed_damage=0,
+                shield_damage=0,
+                damage=max(1, int(round(popup_amount))),
+                damage_type=0,
+                # R225 HandleHitCommand skips AddCombatText whenever
+                # target_actor_id == attacker_actor_id for the local player.
+                attacker_actor_id=0,
+                source_actor_id=0,
+                skill_id=0,
+                impact_strength=0.0,
+                field_80=False,
+                field_81=False,
+                combat_text_type=combat_text_type,
+            )
+            s.send_reliable_ordered(
+                encode_combat_batch(CombatBatch((
+                    HitServerCommand(resource_hit, hit_actor_id),
+                ))),
+                track=True,
+                label=(
+                    "deadly-blow-concentration-popup"
+                    if deadly_blow_restore
+                    else "player-status-resource-popup"
+                ),
+            )
 
     @staticmethod
     def _apply_base_resource_regeneration(

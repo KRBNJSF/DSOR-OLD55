@@ -28,6 +28,10 @@ DEFAULT_DIFFICULTY_RARITY_WEIGHTS: dict[int, dict[str, float]] = {
     4: {"common": 0.0, "uncommon": 32.0, "magic": 53.0, "rare": 13.0, "epic": 2.0},
     5: {"common": 0.0, "uncommon": 20.0, "magic": 55.0, "rare": 20.0, "epic": 5.0},
     6: {"common": 0.0, "uncommon": 15.0, "magic": 50.0, "rare": 25.0, "epic": 10.0},
+    7: {"common": 0.0, "uncommon": 10.0, "magic": 47.0, "rare": 29.0, "epic": 14.0},
+    8: {"common": 0.0, "uncommon": 7.0, "magic": 43.0, "rare": 32.0, "epic": 18.0},
+    9: {"common": 0.0, "uncommon": 4.0, "magic": 38.0, "rare": 35.0, "epic": 23.0},
+    10: {"common": 0.0, "uncommon": 0.0, "magic": 33.0, "rare": 40.0, "epic": 27.0},
 }
 
 
@@ -149,10 +153,12 @@ def _default_config() -> dict:
         "difficulty": {
             str(tier): {
                 "item_find_bonus_percent": 0.0,
-                "currency_stack_multiplier": (5.0 if tier == 6 else None),
+                "currency_stack_multiplier": (
+                    5.0 + 0.5 * (tier - 6) if tier >= 6 else None
+                ),
                 "rarity_weights": dict(DEFAULT_DIFFICULTY_RARITY_WEIGHTS.get(tier, DEFAULT_DIFFICULTY_RARITY_WEIGHTS[0])),
             }
-            for tier in range(7)
+            for tier in range(11)
         },
         "boss_drops": dict(DEFAULT_BOSS_DROPS_CONFIG),
         "rank_guaranteed_drops": _parse_rank_guaranteed_drops(None),
@@ -176,8 +182,8 @@ def read_monster_loot_config(path: str | Path = DEFAULT_MONSTER_LOOT_CONFIG_PATH
     if isinstance(difficulty, dict):
         for key, entry in difficulty.items():
             tier = int(key)
-            if not 0 <= tier <= 6 or not isinstance(entry, dict):
-                raise ValueError("difficulty entries must use tiers 0 through 6")
+            if not 0 <= tier <= 10 or not isinstance(entry, dict):
+                raise ValueError("difficulty entries must use tiers 0 through 10")
             bonus = float(entry.get("item_find_bonus_percent", 0))
             raw_multiplier = entry.get("currency_stack_multiplier")
             multiplier = None if raw_multiplier is None else float(raw_multiplier)
@@ -234,8 +240,8 @@ def read_monster_loot_config_from_value(raw: dict) -> dict:
     defaults = _default_config()
     for key, entry in raw.get("difficulty", {}).items():
         tier = int(key)
-        if not 0 <= tier <= 6 or not isinstance(entry, dict):
-            raise ValueError("difficulty entries must use tiers 0 through 6")
+        if not 0 <= tier <= 10 or not isinstance(entry, dict):
+            raise ValueError("difficulty entries must use tiers 0 through 10")
         bonus = float(entry.get("item_find_bonus_percent", 0))
         raw_multiplier = entry.get("currency_stack_multiplier")
         multiplier = None if raw_multiplier is None else float(raw_multiplier)
@@ -291,7 +297,7 @@ def read_monster_loot_config_from_value(raw: dict) -> dict:
 
 
 def difficulty_loot_settings(difficulty: int, path: str | Path = DEFAULT_MONSTER_LOOT_CONFIG_PATH) -> dict:
-    tier = max(0, min(6, int(difficulty)))
+    tier = max(0, min(10, int(difficulty)))
     return read_monster_loot_config(path)["difficulty"][str(tier)]
 
 
@@ -462,6 +468,7 @@ def configured_boss_drops(static_database_path: str | Path, map_id: str,
                 entries = config_region_drops.get(alias, None)
     if entries is None and map_id:
         entries = config_region_drops.get(map_id, None)
+    use_pool_default = entries is None
 
     candidates_dict = {}
     if region:
@@ -504,8 +511,22 @@ def configured_boss_drops(static_database_path: str | Path, map_id: str,
         if int(item.get("MinDropLevel") or 1) > int(item_level):
             continue
         eligible.append(entry)
+
+    # The global default is one chance for the boss's eligible pool. Split
+    # that chance across its items so adding more eligible uniques does not
+    # make an unchecked "Guaranteed unique" rule effectively guaranteed.
+    default_item_chance = None
+    if use_pool_default and eligible:
+        pool_chance = max(0.0, min(1.0, default_chance / 100.0))
+        default_item_chance = 1.0 - (1.0 - pool_chance) ** (1.0 / len(eligible))
     return tuple(
-        (str(entry["template_id"]), max(0.0, min(1.0, float(entry.get("chance_percent", 0)) / 100.0)))
+        (
+            str(entry["template_id"]),
+            default_item_chance if default_item_chance is not None else max(
+                0.0,
+                min(1.0, float(entry.get("chance_percent", 0)) / 100.0),
+            ),
+        )
         for entry in eligible
     )
 

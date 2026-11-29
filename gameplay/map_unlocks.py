@@ -68,6 +68,30 @@ def restored_map_unlocks(saved, current_maps=()):
     ) if value}
 
 
+@lru_cache(maxsize=4)
+def all_map_access_ids(path):
+    """Every authored access ID and group, the discovery set of all-maps."""
+
+    _travel, accesses = map_unlock_catalog(str(path))
+    return frozenset(
+        value for access, group, _quest in accesses for value in (access, group)
+        if value
+    )
+
+
+def gate_unlocked_maps(path, unlocked_maps, *, admin_all_maps=False):
+    """Return the discovery set map gates evaluate for this character.
+
+    Admin all-maps access is an operator grant, not a set of visited maps.
+    Expanding it here (rather than persisting every catalog ID as a visit)
+    keeps saved discoveries real while still opening quest-gated doors.
+    """
+
+    if admin_all_maps:
+        return all_map_access_ids(str(path))
+    return frozenset(unlocked_maps)
+
+
 def quest_map_unlocks(path, closed_quests):
     closed = {str(q).casefold() for q in closed_quests}
     return {map_key(value) for access, group, quest in map_unlock_catalog(str(path))[1]

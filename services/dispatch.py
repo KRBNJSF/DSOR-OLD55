@@ -391,6 +391,9 @@ class DispatchService:
         """Execute an ordered, bounded slice and isolate command failures."""
 
         processed = 0
+        batch_combat = s.gameplay_combat_state
+        with s.gameplay_remote_skill_batch_lock:
+            s.gameplay_remote_skill_batch = []
         try:
             while processed < _GAMEPLAY_SKILL_DISPATCH_BATCH_LIMIT:
                 with s.gameplay_skill_dispatch_lock:
@@ -415,6 +418,8 @@ class DispatchService:
                 ):
                     processed += 1
                     continue
+                if command_id not in _GAMEPLAY_BULLET_SKILL_COMMANDS:
+                    CharacterService._flush_remote_player_skill_batch(s)
                 self._wait_for_prior_progression(s, command_id)
                 previous_bit_length = s.current_message_bit_length
                 s.current_message_bit_length = bit_length
@@ -482,6 +487,20 @@ class DispatchService:
                             )
                 processed += 1
         finally:
+            with s.gameplay_remote_skill_batch_lock:
+                queued_remote_skills = tuple(
+                    s.gameplay_remote_skill_batch or ()
+                )
+                s.gameplay_remote_skill_batch = None
+            if (
+                queued_remote_skills
+                and s.connected
+                and s.gameplay_combat_state is batch_combat
+                and not s.gameplay_presence_departed
+            ):
+                CharacterService._send_remote_player_skill_batch(
+                    s, queued_remote_skills,
+                )
             self._finish_gameplay_skill_dispatch_slice(s, token)
 
     @staticmethod

@@ -343,7 +343,8 @@ def _spawn_wave(server, run, now):
         used_spawn_positions.append(spawn_position)
         monster = _load_monster(server.static_database_path, template, actor_id,
             spawn_position, monster_level=run.runtime.monster_level,
-            scaling_difficulty=run.runtime.scaling_difficulty)
+            scaling_difficulty=run.runtime.scaling_difficulty,
+            boss_player_count=combat.encounter.boss_player_count)
         monsters.append(monster)
         definitions.append(definition)
     group = _spawn_group(server.static_database_path, tuple(monsters))

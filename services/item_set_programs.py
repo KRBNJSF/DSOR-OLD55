@@ -136,7 +136,7 @@ def run_instant_item_set_programs(s, definitions, *, server_tick):
         _terminal_programs(s, (definition,), server_tick=server_tick, reason="done")
 
 
-def accepted_item_set_programs(s, applied, *, server_tick):
+def accepted_item_set_programs(s, applied, *, server_tick, effect_position=None, effect_yaw: float | None = None):
     """Run children and schedule terminal programs after releasing flow_lock."""
     path = database_path(s)
     accepted = []
@@ -199,8 +199,15 @@ def accepted_item_set_programs(s, applied, *, server_tick):
                 followups.append(child)
         if followups and generation == s.gameplay_chase_generation:
             try:
+                followup_kwargs = {}
+                if effect_position is not None:
+                    followup_kwargs["effect_position"] = effect_position
+                if effect_yaw is not None:
+                    followup_kwargs["effect_yaw"] = effect_yaw
                 CharacterService._send_player_skill_status_effects(
-                    s, followups, server_tick=server_tick, label="item-set-managed-effects")
+                    s, followups, server_tick=server_tick, label="item-set-managed-effects",
+                    **followup_kwargs,
+                )
             except OSError as error:
                 output_error = output_error or error
     if accepted:
@@ -495,8 +502,12 @@ def cleanse_unequipped_items(s, previous_inventory, inventory):
 def reconcile_item_set_programs(s):
     """A removed set/tier cannot leave its triggered programs running."""
     evaluation = getattr(s, "gameplay_item_set_evaluation", None)
-    skill_roots = {str(rule.arguments[2]) for rule in getattr(evaluation, "skill_effect_rules", ())
-                   if len(rule.arguments) >= 3}
+    from dso_server.gameplay.item_set_procs import skill_status_parts
+    skill_roots = {
+        parsed[2]
+        for rule in getattr(evaluation, "skill_effect_rules", ())
+        if (parsed := skill_status_parts(tuple(rule.arguments))) is not None
+    }
     from dso_server.services.item_set_events import active_item_set_evaluation
     evaluation = active_item_set_evaluation(s, evaluation, database_path(s))
     roots = skill_roots | {str(rule.actor_effect_id) for rule in getattr(evaluation, "actor_effect_rules", ())}
@@ -520,6 +531,27 @@ def reconcile_item_set_programs(s):
               and origin(d) not in folded}
     if remove:
         stop_item_set_effects(s, remove, server_tick=s.gameplay_chase_server_tick)
+    # If a low-health gear swap activates a set while the character is already
+    # below one third health, there is no new health transition to emit the
+    # conditional root. Start only missing EquippedOffenseLH roots; the
+    # ordinary LowHealth event remains transition-driven.
+    if CharacterService._player_is_low_health(s):
+        from dso_server.gameplay.item_set_procs import collect_trigger_rules
+        conditional_roots = {
+            rule.resource_id for rule in collect_trigger_rules(evaluation)
+            if rule.trigger == "equippedoffenselh"
+        }
+        tracked_roots = {
+            str(getattr(definition, "resource_id", "")).casefold()
+            for definition in getattr(s, "gameplay_item_set_programs", {}).values()
+        }
+        if any(root.casefold() not in tracked_roots for root in conditional_roots):
+            from dso_server.services.item_set_events import dispatch_item_set_event
+            dispatch_item_set_event(
+                s, "equippedoffenselh",
+                server_tick=int(s.gameplay_chase_server_tick),
+                event_seed=int(s.gameplay_chase_server_tick),
+            )
     # Equipping or removing a tier changes its ImmediateManaged Minion auras
     # even when no triggered program ends.
     _sync_minion_auras(s)

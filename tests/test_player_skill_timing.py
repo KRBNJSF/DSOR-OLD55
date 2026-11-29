@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from dataclasses import replace
 import sqlite3
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -148,6 +149,62 @@ def test_remaining_cooldown_start_tick_and_reset_preserve_cast_recovery():
     assert apply_skill_cooldown_effect(s, effect("pvp_cooldown_reset"), DEFAULT_STATIC_DB_PATH, now=100)
     assert s.gameplay_player_skill_timing.cooldowns == {}
     assert s.gameplay_player_skill_timing.cast_ready_at == 101
+
+
+def test_incite_critical_causer_effect_reduces_every_active_skill_cooldown(combat):
+    s = session()
+    s.gameplay_character = SimpleNamespace(character_id=23, class_id=0, level=55)
+    s.gameplay_remote_actor_id = 123
+    s.gameplay_combat_state = combat
+
+    _, angrystrike = skill(combat, "angrystrike")
+    incite_talent_id = effect("warrior_angrystrike_talent3").effect_id
+    geometry = combat._modified_player_skill_geometry(
+        angrystrike, (incite_talent_id,),
+    )
+    incite = next(
+        definition for definition in geometry.victim_status_effects
+        if definition.resource_id == "warrior_all_cdreset"
+    )
+    assert incite.trigger == "hitcritical"
+    assert incite.effect_hosts.casefold() == "causer"
+    assert incite.duration_ticks == 0
+    assert "activecooldown" in incite.modifier_kinds
+    assert not combat._effect_applies(
+        incite, cast_id=77, killed=False, critical_hit=False,
+    )
+    assert combat._effect_applies(
+        incite, cast_id=77, killed=False, critical_hit=True,
+    )
+
+    now = time.perf_counter()
+    cooldowns = {
+        f"skill{index:02d}".casefold(): now + 5.0
+        for index in range(1, 12)
+    }
+    s.gameplay_player_skill_timing = PlayerSkillTimingState(
+        cooldowns, cast_ready_at=now + 0.25, cast_category="skill01",
+    )
+    cast_recovery = s.gameplay_player_skill_timing.cast_ready_at
+    resolution = SimpleNamespace(
+        source_actor_id=123,
+        attacker_actor_id=123,
+        target_actor_id=456,
+        damage_immune=False,
+        victim_status_effects=(incite,),
+        server_tick=200,
+    )
+
+    with patch.object(s, "send_reliable_ordered"):
+        CharacterService._apply_caster_hosted_hit_effects(s, (resolution,))
+
+    after = time.perf_counter()
+    assert set(s.gameplay_player_skill_timing.cooldowns) == set(cooldowns)
+    for category in cooldowns:
+        assert s.gameplay_player_skill_timing.cooldowns[category] - after == pytest.approx(
+            4.0, abs=0.05,
+        )
+    assert s.gameplay_player_skill_timing.cast_ready_at == cast_recovery
 
 
 def test_failed_resource_payment_rolls_back_and_premature_cast_never_pays(combat):

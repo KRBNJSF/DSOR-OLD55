@@ -243,6 +243,7 @@ class MonsterSummonService:
                         position,
                         monster_level=request.level,
                         scaling_difficulty=difficulty,
+                        boss_player_count=encounter.boss_player_count,
                     )
                 except ValueError as exc:
                     print(f"[{GAMEPLAY_SERVICE_NAME}] cannot summon "

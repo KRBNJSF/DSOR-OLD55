@@ -42,6 +42,9 @@ Every future spell change must satisfy the separate [spell implementation contra
 
 - Dragonknight `frenzyshout` (Dragon Hide): implemented the authored `skill_frenzyshout_buff_lifeleech` program. While active, 20% of damage caused by the listed Dragonknight damage skills is restored as health. Healing is capped at maximum health and is synchronized through the normal health transition path.
 - Dragonknight `spikedShield`: implemented the authored `DamageReflection` modifier (80% with the current database value) for monster hits. Reflected damage uses the ordinary combat-resolution path, including death/loot handling.
+- Warrior `angrystrike` (Rage Attack) and `laceratingstrike` (Iron Brow) now use the same forward melee-contact fallback as Ranger Deadly Blow when the client sends a targetless actor-skill packet, with a 1.5 m vertical contact limit. This lets a valid nearby PvE or hostile PvP target receive the authored hit instead of dropping the cast solely because the target actor id was absent.
+- PvP skill hits now recheck the hostile actor's impact-time position against the same authored targeting geometry used by PvE. Straight direct projectiles must intersect the current target on their current path, stop at map collision, and cannot hit after passing; if the target moved farther along the lane, the hit waits until contact. Delayed melee, cones, ground impacts, and splash recipients are also range/area checked when damage resolves.
+- Gameplay now uses the same shared monotonic 25 Hz server tick across map workers. Map entry synchronizes the session to that clock, movement packets cannot replace it with a client tick, and monster simulation advances it without moving it backward. Tick-stamped combat, status, and impact updates share one timeline; skill cooldown gates continue to use server-side monotonic deadlines.
 - Monster-to-player damage now resolves the monster skill's damage-type weights against the target character's complete physical armor and per-element resistance values. Equipment, gems, enchantments, item sets, talents, pets, and active status effects are included.
 - Base regeneration remains authoritative and sends a live health transition with an empty combat-text id, so the HUD stays synchronized without displaying passive-heal numbers. Spell, item, pet, and item-set healing still sends the appropriate healing indication.
 - The native player-template base regeneration is 1% of maximum health per second. This avoids the character sheet rounding the previous 0.83% value to `0`; the synchronized client and server database copies carry the same value.
@@ -92,6 +95,14 @@ Every future spell change must satisfy the separate [spell implementation contra
 | `icecharge` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 | `firetorrent` | **Unavailable:** no live player-skill row in the current `static.db4`. |
 | `balllightning` | **Unavailable:** no live player-skill row in the current `static.db4`. |
+
+Mage runtime integration notes:
+
+- The live database contains 14 Mage skill rows and 42 skill-talent nodes. All 42 nodes resolve to a Mage skill group and a status-effect program; the node modifiers are applied through the same geometry/effect path as the authored skill and are active only when selected in the character's active talent preset.
+- Cast acceptance resolves effective cooldown and resource cost at cast time from that active preset plus equipped-item, item-set, socket, and active-status modifiers. The base `CoolDown`/`ResourceCost` values are inputs, not hardcoded runtime values, so an item or talent reduction is respected for both the cast gate and the resource debit.
+- PvE monster hits and hostile PvP player/summon hits use the resolved skill geometry and effects. PvP uses the character's PvP damage range and the target's armor/resistance/block stats; PvE-only damage factors are excluded, and status duration, crowd-control, and resistance-shred limits are applied on the PvP status path.
+- The 14 live skills cover projectile, chained/repeated-impact, point-targeted, cone/area, teleport, summon, and actor-targeted control paths. Location effects, summoned Arcane Manifestation, and status-only Frostwind/Mind Control casts are handled by their respective server lifecycle paths rather than requiring direct damage on every skill.
+- Mage Singularity (`arcanevortex`) creates its ground aura even when no enemy is struck. Its `LocationStatusEffects` previously inherited the receiver's default `hit` trigger, so the location-spawn path treated the aura shell as hit-only and omitted it from the shared PvE/PvP location snapshot. Location shells now default to cast-start timing; an explicit authored `ON` trigger still takes precedence.
 
 ## Ranger / steam mechanic ranger (14 present; 2 absent)
 

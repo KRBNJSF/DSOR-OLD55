@@ -11,10 +11,59 @@ class PlayerSummonService:
     """Materialize, synchronize, expire, and despawn player summons."""
 
     LOCATION_VISUAL_REFRESH_SECONDS = 1.0
+    # The shortest authored despawn clip is 0.8 s (docs/SEQUENCES.md). A
+    # summon retired by time or by a killing blow gets at least that long to
+    # run the clip the client started, instead of vanishing in the same
+    # transaction that started it.
+    SUMMON_TEARDOWN_MIN_SECONDS = 0.8
+
+    @staticmethod
+    def _activate_triggered_location_effects(
+            s: Session, combat, resolution, *,
+            player_damage_range: tuple[float, float]) -> None:
+        """Spawn server-authored ground effects caused by a lethal event."""
+
+        definitions = tuple(
+            getattr(resolution, "triggered_location_effects", ())
+        )
+        if not definitions:
+            return
+        owner_actor_id = int(
+            resolution.triggered_location_owner_actor_id
+            if resolution.triggered_location_owner_actor_id is not None
+            else (
+                resolution.source_actor_id
+                if resolution.source_actor_id is not None
+                else resolution.attacker_actor_id
+            )
+        )
+        cast_id = int(
+            resolution.cast_id
+            or (int(resolution.server_tick) * 257 + int(resolution.target_actor_id))
+        )
+        by_delay = {}
+        for definition in definitions:
+            delay_ticks = max(0, int(definition.delay_ticks))
+            by_delay.setdefault(delay_ticks, []).append(
+                replace(definition, delay_ticks=0)
+            )
+        for delay_ticks, delayed_definitions in by_delay.items():
+            CharacterService._schedule_player_location_visuals(
+                s, combat, tuple(delayed_definitions),
+                position=tuple(resolution.position), yaw=0.0,
+                server_tick=int(resolution.server_tick),
+                owner_actor_id=owner_actor_id, cast_id=cast_id,
+                delay_seconds=(
+                    delay_ticks / float(SERVER_TICKS_PER_SECOND)
+                ),
+                source_skill_index=int(resolution.skill_index),
+                player_damage_range=tuple(player_damage_range),
+            )
 
     @staticmethod
     def _activate_player_user_effect_children(
-            s: Session, applied, *, server_tick: int, effect_position=None) -> None:
+            s: Session, applied, *, server_tick: int, effect_position=None,
+            effect_yaw: float | None = None) -> None:
         """Materialize immediate AE/LE children after the user effect is accepted."""
         with s.flow_lock:
             combat = s.gameplay_combat_state
@@ -29,14 +78,17 @@ class PlayerSummonService:
                     combat.encounter.coordinate_frame.wire_to_world(move.relative_position)
                     if move is not None else s.gameplay_spawn_position
                 )
-            yaw = float(getattr(move, "yaw", 0.0))
+            yaw = float(effect_yaw) if effect_yaw is not None else float(getattr(move, "yaw", 0.0))
             inventory = s.gameplay_inventory
         if position is None:
             return
         children = tuple(
-            (instance_id, aura, receivers, delay, aura == definition)
+            (
+                instance_id, aura, receivers, delay, follows_owner,
+            )
             for instance_id, definition in applied
-            for aura, receivers, delay in combat.player_user_effect_location_auras((definition,))
+            for aura, receivers, delay, follows_owner in
+            combat.player_user_effect_location_auras((definition,))
         )
         if not children:
             return
@@ -50,7 +102,9 @@ class PlayerSummonService:
             if follows_owner:
                 # The accepted actor status already renders this aura. Keep
                 # its authoritative receiver area attached to the moving
-                # caster instead of creating a second stationary VFX.
+                # caster instead of creating a second stationary VFX. This
+                # applies to AddAE shells targeting enemies too: AuraTargets
+                # selects victims, while the user status owns the center.
                 with combat.lock:
                     combat.player_location_visuals = {
                         key: visual for key, visual in combat.player_location_visuals.items()
@@ -322,6 +376,9 @@ class PlayerSummonService:
             server_tick: int, owner_actor_id: int, cast_id: int,
             receiver_status_effects=(), source_skill_index: int = 0,
             player_damage_range: tuple[float, float] = (1.0, 1.0),
+            player_pvp_damage_range: tuple[float, float] | None = None,
+            critical_hit_chance: float = 0.0,
+            critical_damage_multiplier: float = 2.0,
             round_token=None) -> None:
         """Publish a ground effect only when its cast reaches HitFrame."""
 
@@ -348,6 +405,9 @@ class PlayerSummonService:
             receiver_status_effects=receiver_status_effects,
             source_skill_index=source_skill_index,
             player_damage_range=player_damage_range,
+            player_pvp_damage_range=player_pvp_damage_range,
+            critical_hit_chance=critical_hit_chance,
+            critical_damage_multiplier=critical_damage_multiplier,
             round_token=round_token,
         )
 
@@ -359,6 +419,9 @@ class PlayerSummonService:
             delay_seconds: float, receiver_status_effects=(),
             source_skill_index: int = 0,
             player_damage_range: tuple[float, float] = (1.0, 1.0),
+            player_pvp_damage_range: tuple[float, float] | None = None,
+            critical_hit_chance: float = 0.0,
+            critical_damage_multiplier: float = 2.0,
             cast_started_at: float | None = None) -> None:
         """Align generated world VFX with the database-authored impact."""
 
@@ -376,6 +439,9 @@ class PlayerSummonService:
                 receiver_status_effects=receiver_status_effects,
                 source_skill_index=source_skill_index,
                 player_damage_range=player_damage_range,
+                player_pvp_damage_range=player_pvp_damage_range,
+                critical_hit_chance=critical_hit_chance,
+                critical_damage_multiplier=critical_damage_multiplier,
             )
             return
         timer_key = (
@@ -403,6 +469,11 @@ class PlayerSummonService:
                     "receiver_status_effects": tuple(receiver_status_effects),
                     "source_skill_index": int(source_skill_index),
                     "player_damage_range": tuple(player_damage_range),
+                    "player_pvp_damage_range": player_pvp_damage_range,
+                    "critical_hit_chance": float(critical_hit_chance),
+                    "critical_damage_multiplier": float(
+                        critical_damage_multiplier
+                    ),
                     "round_token": CharacterService._pvp_round_token(s),
                 },
             )
@@ -422,6 +493,9 @@ class PlayerSummonService:
             owner_actor_id: int, cast_id: int = 0,
             receiver_status_effects=(), source_skill_index: int = 0,
             player_damage_range: tuple[float, float] = (1.0, 1.0),
+            player_pvp_damage_range: tuple[float, float] | None = None,
+            critical_hit_chance: float = 0.0,
+            critical_damage_multiplier: float = 2.0,
             round_token=None, managed_aura: bool = False,
             source_actor_id: int | None = None) -> None:
         """Create and synchronize generated command 0x003e visuals."""
@@ -441,6 +515,9 @@ class PlayerSummonService:
                 receiver_status_effects=tuple(receiver_status_effects),
                 source_skill_index=source_skill_index,
                 player_damage_range=player_damage_range,
+                player_pvp_damage_range=player_pvp_damage_range,
+                critical_hit_chance=critical_hit_chance,
+                critical_damage_multiplier=critical_damage_multiplier,
                 managed_aura=managed_aura, source_actor_id=source_actor_id,
             )
         if not visuals:
@@ -491,6 +568,7 @@ class PlayerSummonService:
             )
         if expiry_timer is not None:
             expiry_timer.start()
+        CharacterService._start_monster_chase(s)
 
     @staticmethod
     def _expire_player_location_visuals(
@@ -581,9 +659,32 @@ class PlayerSummonService:
             if summon is None:
                 return
             client_actor_ids = summon.client_actor_ids
+            definition = summon.definition
             despawn_duration = max(
                 0.0,
-                float(summon.definition.despawn_duration_seconds),
+                float(definition.despawn_duration_seconds),
+            )
+            death_duration = max(
+                0.0,
+                float(getattr(definition, "death_duration_seconds", 0.0)),
+            )
+            lifetime_retire = timer_key == lifetime_key
+            combat_death = (
+                timer_key[0] in {"player-summon-slain", "pvp-summon-kill"}
+            )
+            if lifetime_retire or combat_death:
+                # The client is already playing an authored clip: the despawn
+                # sequence for a lifetime end, the death sequence for a kill.
+                # The actor may only be discarded after that clip; Discarding
+                # in the same transaction removed the model before the client
+                # could even start the animation.
+                despawn_duration = max(
+                    despawn_duration,
+                    death_duration,
+                    CharacterService.SUMMON_TEARDOWN_MIN_SECONDS,
+                )
+            retire_position = tuple(
+                float(value) for value in summon.position
             )
             location_visuals = (
                 combat.expire_player_location_visuals_matching(
@@ -648,6 +749,22 @@ class PlayerSummonService:
         # Owner feedback of a Minion aura ends with its last admitted minion.
         from dso_server.services.minion_auras import request_minion_aura_sync
         request_minion_aura_sync(s)
+        if lifetime_retire:
+            # Kill +0x78 (SetDespawn): the client bypasses the ordinary Death
+            # clip and plays despawn/<DespawnSequence>, which is how retail
+            # retires a companion whose authored lifetime ended.
+            CharacterService._publish_player_summon_set_despawn(
+                s,
+                client_actor_ids,
+                position=retire_position,
+                animation_ticks=max(
+                    1,
+                    round(
+                        despawn_duration
+                        * SERVER_TICKS_PER_SECOND,
+                    ),
+                ),
+            )
         if discard_timer is not None:
             # The already-published LocationEffectInfo expires now and runs
             # the actor's authored teardown.  DiscardMonster follows only
@@ -687,4 +804,26 @@ class PlayerSummonService:
         else:
             CharacterService._send_player_summon_despawn_to(
                 s, client_actor_ids
+            )
+
+    @staticmethod
+    def _publish_player_summon_set_despawn(
+            s: Session, client_actor_ids, *, position,
+            animation_ticks: int) -> None:
+        """Play a summon's authored despawn sequence before its discard."""
+
+        retirements = tuple(
+            (
+                int(actor_id),
+                tuple(float(value) for value in position),
+                max(1, int(animation_ticks)),
+            )
+            for actor_id in client_actor_ids
+        )
+        callback = s.gameplay_presence_callback
+        if callback is not None:
+            callback(s, ("player_summon_set_despawn", retirements))
+        else:
+            CharacterService._send_player_summon_set_despawn_to(
+                s, retirements
             )

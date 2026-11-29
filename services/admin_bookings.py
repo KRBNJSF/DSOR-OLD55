@@ -18,7 +18,6 @@ from dso_server.protocol.command_ids import is_release225
 
 
 LEGACY_CURRENCIES = ("andermant", "gold", "badge_of_honor", "draken", "glyph_of_power")
-CURRENCIES = (*LEGACY_CURRENCIES, *GAME_CURRENCY_BY_NAME)
 
 
 class BookingDelivery:
@@ -28,16 +27,26 @@ class BookingDelivery:
         self.static_database_path = static_database_path
         self.lock = threading.RLock()
 
-    def available_currencies(self):
-        """Offer only keyed wallets whose resources exist in legacy content."""
+    def available_game_currencies(self):
+        """Supported keyed wallets as ``name -> wire_id`` for the client content."""
         if not is_release225():
-            return CURRENCIES
+            return {
+                name: definition.wire_id
+                for name, definition in GAME_CURRENCY_BY_NAME.items()
+            }
         with closing(sqlite3.connect(Path(self.static_database_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
             resources = {str(row[0]) for row in db.execute(
                 "SELECT Id FROM _Template_Item WHERE ItemCategory='ItemCurrency'"
             )}
-        return (*LEGACY_CURRENCIES, *(name for name, definition in GAME_CURRENCY_BY_NAME.items()
-                                     if definition.wire_id in resources))
+        return {
+            name: definition.wire_id
+            for name, definition in GAME_CURRENCY_BY_NAME.items()
+            if definition.wire_id in resources
+        }
+
+    def available_currencies(self):
+        """Offer only keyed wallets whose resources exist in legacy content."""
+        return (*LEGACY_CURRENCIES, *self.available_game_currencies())
 
     def validate(self, kind, resource, amount, options=None, *, level=1, class_id=1):
         if type(amount) is not int or not 1 <= amount <= 1_000_000_000:

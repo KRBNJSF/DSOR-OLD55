@@ -84,6 +84,7 @@
     "default_chance_percent": 15.0
   },
   "rank_guaranteed_drops": {
+    "monster": [],
     "guardian": [],
     "leader": [],
     "champion": [],

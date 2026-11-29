@@ -1369,10 +1369,8 @@ class RemotePlayer:
     animation_set: str = ""
     additional_sequences: tuple[str, ...] = ()
     # GamePlayer::armamentState written straight from the wire: 5 = two-handed,
-    # 4 = paired one-hand loadout, 3 = right hand only, 0 = unarmed. 0x1401eb1a4
-    # reads RemotePlayerInfo +0xf0 into GamePlayer +0x3c0 without deriving it,
-    # and 0x1401e9aa1 does the same for NewRemotePlayer +0x130, so the value has
-    # to describe the remote player's own equipment.
+    # 4 = paired one-hand loadout, 3 = right hand only, 0 = default. Ranger
+    # stays at 0 and gets its small/large bow pose from animation_set.
     armament_state: int = 4
     fighting_power: int = 0
     title_type: int = 0
@@ -1549,8 +1547,9 @@ def encode_remote_player_info(value: RemotePlayer) -> tuple[bytes, int]:
     writer.write_uint32_le(max(1, value.level))  # attribute type 5
     # RemotePlayerInfo +0xf0 is another -1..5 validated enum, and the client
     # handler 0x1401eb1a4 copies it into GamePlayer +0x3c0 verbatim. GetAnimSet
-    # then picks the one-hand, paired or two-hand pose from it, so a fixed 4
-    # showed every remote two-handed weapon held in one hand.
+    # then picks the one-hand, paired or two-hand pose from it. Ranger is the
+    # exception: its small/large bow pose comes from animation_set, and the
+    # class expects this state to stay at 0.
     writer.write_uint8(
         max(0, min(5, int(value.armament_state))) if is_release225() else 4
     )

@@ -5,14 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import lru_cache
 import math
-from pathlib import Path
 import sqlite3
 import threading
 import time
 
 from dso_server.runtime import resident_content
 from dso_server.gameplay.mortis_arena import (
-    MAP_ID, DRAGON, ADD_DRAGON, MOUNTED, UNBOUND, freeze_effect_ids,
+    LEGACY_MAP_ID, MORTIS_MAP_IDS, DRAGON, ADD_DRAGON, MOUNTED,
+    UNBOUND, LEGACY_PHASE1, LEGACY_PHASE2, freeze_effect_ids,
 )
 from dso_server.gameplay.map_event_state import GatedSpawnRow
 from dso_server.gameplay.local_monster_state import load_monster_permanent_status_effects
@@ -26,6 +26,16 @@ def _lifetime(static_path, template):
     with sqlite3.connect(resident_content.resolved(static_path).as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute("SELECT LifeTime, DespawnDuration FROM _Template_Monster WHERE Id=?", (template,)).fetchone()
     return tuple(max(0.0, float(v or 0.0)) for v in row) if row else (0.0, 0.0)
+
+
+@lru_cache(maxsize=128)
+def _death_duration(static_path, template):
+    with sqlite3.connect(resident_content.resolved(static_path).as_uri() + "?mode=ro", uri=True) as db:
+        row = db.execute(
+            "SELECT DeathDuration FROM _Template_Monster WHERE Id=?",
+            (template,),
+        ).fetchone()
+    return max(0.0, float(row[0] or 0.0)) if row else 0.0
 
 
 @lru_cache(maxsize=8)
@@ -47,7 +57,7 @@ def _healing_aura(static_path):
 
 
 def arena(server, runtime):
-    if runtime is None or runtime.map_id.casefold() != MAP_ID:
+    if runtime is None or runtime.map_id.casefold() not in MORTIS_MAP_IDS:
         return None
     with runtime.lock:
         controller = getattr(runtime, "mortis_arena", None)
@@ -60,6 +70,7 @@ def arena(server, runtime):
 class MortisArena:
     def __init__(self, server, runtime):
         self.server, self.runtime = server, runtime
+        self.is_legacy = runtime.map_id.casefold() == LEGACY_MAP_ID
         self.lock = threading.RLock()
         self.phase = "waiting"
         self.started = False
@@ -71,6 +82,10 @@ class MortisArena:
         self.timer_pending = False
         self.mounted_death_at = None
         self.unbound_due_at = None
+        self.legacy_phase_event = None
+        self.phase2_due_at = None
+        self.phase1_death_position = None
+        self.phase1_death_yaw = 0.0
         self.lifetimes = {}
         self.transforms = {}
         self.waking = set()
@@ -84,6 +99,12 @@ class MortisArena:
         if not transition.active or self.completed:
             return
         event = transition.event.key
+        if self.is_legacy:
+            if event in {"boss_start", "boss_spawn"}:
+                self._start_legacy_boss()
+            elif event == "boss_death":
+                self._complete_legacy_boss()
+            return
         if event in {"boss_start", "boss_spawn"}:
             with self.lock:
                 if self.started:
@@ -116,6 +137,8 @@ class MortisArena:
 
     def _schedule(self):
         scheduler = getattr(self.runtime, "scheduler", None)
+        if self.is_legacy and self.phase != "phase2_pending" and not self.awakening:
+            return
         if scheduler is not None and not self.completed and self.server._map_event_sessions(self.runtime):
             with self.lock:
                 if self.timer_pending:
@@ -124,10 +147,77 @@ class MortisArena:
             scheduler.timer(0.25, self._tick).start()
 
     def resume(self):
+        if self.is_legacy:
+            if not self.started and not self.completed and self.legacy_phase_event is None:
+                self._set_legacy_phase(0)
+            if self.started and not self.completed and self.phase == "phase1":
+                self._wake(LEGACY_PHASE1)
+            self._schedule()
+            return
         if self.started and not self.completed:
             if self.phase == "dragon":
                 self._wake(DRAGON)
             self._schedule()
+
+    def _set_legacy_phase(self, phase):
+        next_event = f"boss05_phase_{int(phase)}"
+        if self.legacy_phase_event == next_event:
+            return
+        previous = (
+            self.runtime.catalog.event(self.legacy_phase_event)
+            if self.legacy_phase_event else None
+        )
+        if previous is not None:
+            self.server._stop_map_local_event(self.runtime, previous)
+        self.legacy_phase_event = next_event
+        definition = self.runtime.catalog.event(next_event)
+        if definition is not None:
+            self.server._start_map_local_event(self.runtime, definition)
+
+    def _start_legacy_boss(self):
+        if self.started or self.completed:
+            return
+        self.started = True
+        self.phase = "phase1"
+        self._set_legacy_phase(1)
+        self._wake(LEGACY_PHASE1)
+        self._schedule()
+
+    def _spawn_legacy_phase2(self, *, force=False):
+        with self.lock:
+            if self.phase != "phase2_pending" or self.completed:
+                return
+            if (
+                not force and self.phase2_due_at is not None
+                and time.perf_counter() < self.phase2_due_at
+            ):
+                return
+            position = self.phase1_death_position
+            rotation = self.phase1_death_yaw
+            self.phase = "phase2"
+            self.phase2_due_at = None
+        if position is None:
+            return
+        self._set_legacy_phase(2)
+        self._spawn(((LEGACY_PHASE2, position, rotation),))
+
+    def _complete_legacy_boss(self):
+        if self.completed:
+            return
+        self.completed = True
+        self.phase = "completed"
+        self.phase2_due_at = None
+        self._set_legacy_phase(3)
+        sessions, combat = self._context()
+        if combat is None:
+            return
+        with combat.lock:
+            remaining = set(combat.alive_actor_ids)
+        if not remaining:
+            return
+        with self.runtime.lock:
+            self.runtime.event_set_actor_ids.setdefault(-214, set()).update(remaining)
+        self.server._retire_event_monsters(self.runtime, sessions, (-214,))
 
     def _spawn_unbound(self):
         with self.lock:
@@ -145,6 +235,20 @@ class MortisArena:
             return
         try:
             sessions, combat = self._context()
+            if self.is_legacy:
+                if combat is not None:
+                    now = time.perf_counter()
+                    with combat.lock:
+                        for actor, deadline in tuple(self.awakening.items()):
+                            if now >= deadline:
+                                if actor in combat.monsters:
+                                    combat.monsters[actor] = replace(
+                                        combat.monsters[actor], invulnerable=False,
+                                    )
+                                del self.awakening[actor]
+                    if self.phase == "phase2_pending":
+                        self._spawn_legacy_phase2()
+                return
             if combat is not None:
                 now = time.perf_counter()
                 self._expire_minions(combat, now)
@@ -223,9 +327,14 @@ class MortisArena:
             return
         rows = []
         with self.lock:
-            for template, position in entries:
+            for entry in entries:
+                template, position = entry[:2]
+                rotation = float(entry[2]) if len(entry) > 2 else 0.0
                 self.serial += 1
-                rows.append(GatedSpawnRow(-2_140_000 - self.serial, -214, template, tuple(position)))
+                rows.append(GatedSpawnRow(
+                    -2_140_000 - self.serial, -214, template,
+                    tuple(position), rotation,
+                ))
         self.server._spawn_event_monsters(self.runtime, sessions, (), extra_rows=tuple(rows))
 
     def _incident_once(self, monster, trigger):
@@ -362,6 +471,28 @@ class MortisArena:
             return
         sessions, combat = self._context()
         if combat is None:
+            return
+        if self.is_legacy:
+            for monster in monsters:
+                template = str(monster.template_id).casefold()
+                if template == LEGACY_PHASE1 and self.phase == "phase1":
+                    with combat.lock:
+                        self.phase1_death_position = combat.monster_positions.get(
+                            monster.actor_id, monster.position,
+                        )
+                        self.phase1_death_yaw = float(combat.monster_yaws.get(
+                            monster.actor_id, 0.0,
+                        ))
+                    self.phase = "phase2_pending"
+                    self.phase2_due_at = time.perf_counter() + _death_duration(
+                        str(combat.encounter.static_database_path), monster.template_id,
+                    )
+                    if getattr(self.runtime, "scheduler", None) is None:
+                        self._spawn_legacy_phase2(force=True)
+                    else:
+                        self._schedule()
+                elif template == LEGACY_PHASE2:
+                    self._complete_legacy_boss()
             return
         for monster in monsters:
             self.lifetimes.pop(monster.actor_id, None)

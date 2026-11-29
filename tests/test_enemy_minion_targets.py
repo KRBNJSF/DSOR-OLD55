@@ -86,6 +86,21 @@ class EnemyMinionTargetTests(unittest.TestCase):
         group = CharacterService._summon_group_for_session(self.source, summon, summon.spawn_group)
         self.assertEqual(group.spawn_batch.commands[0].value.placement.field_00, 0x10004)
 
+    def test_mobile_summon_registers_new_monster_before_vicinity(self):
+        # ActorsEnterVicinity creates the client's placeholder for the id;
+        # a NewMonster arriving afterwards is dropped as a duplicate and the
+        # placeholder stays a non-combat actor.
+        for viewer in (self.source, self.target):
+            viewer.recorder.messages.clear()
+        spawn = self.spawn()
+        for viewer in (self.source, self.target):
+            order = [label for *_packet, label in viewer.recorder.messages]
+            for summon in spawn.actors:
+                self.assertLess(
+                    order.index(f"player-summon-spawn-{summon.actor_id}"),
+                    order.index(f"player-summon-vicinity-{summon.actor_id}"),
+                )
+
     def test_targeted_damage_and_stun_affect_minion_on_both_clients(self):
         summon = self.spawn().actors[0]
         effect = self.effect()

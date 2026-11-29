@@ -51,6 +51,10 @@ class SetProcRule:
     # duration and the parser's default trigger, so an ``ON:Kill`` bonus was
     # indistinguishable from an on-cast one.
     options: tuple[str, ...] = ()
+    # Most content names one skill family. A few legacy class weapon sets
+    # scope a single proc to two skills, followed by its status resource.
+    # Keep skill_group as the first scope for older consumers.
+    skill_groups: tuple[str, ...] = ()
 
     @property
     def target(self) -> str:
@@ -84,7 +88,7 @@ def with_socket_overrides(evaluation, socket_rules=()):
     already merges the two (``_modified_player_skill_geometry``), so the
     effect is delivered; the set bookkeeping (program marking, Creator
     payloads) must see the same enabled rule, or the delivered effect runs as
-    an inert shell. Only a ``mod`` of the same target, skill group and
+    an inert shell. Only a ``mod`` of the same target, all skill scopes and
     resource changes a rule, exactly as it changes the skill column.
     """
 
@@ -96,7 +100,10 @@ def with_socket_overrides(evaluation, socket_rules=()):
         body = str(getattr(rule, "raw", "")).partition("#")[0]
         _kind, colon, argument_text = body.partition(":")
         arguments = tuple(part.strip() for part in argument_text.split(",")) if colon else ()
-        if len(arguments) >= 3 and arguments[0].casefold().startswith("mod"):
+        if (
+            skill_status_parts(arguments) is not None
+            and arguments[0].casefold().startswith("mod")
+        ):
             overrides.append(arguments)
     if not modifiers or not overrides:
         return evaluation
@@ -105,22 +112,37 @@ def with_socket_overrides(evaluation, socket_rules=()):
         arguments = tuple(modifier.arguments)
         merged = None
         for override in overrides:
+            original_parts = skill_status_parts(arguments)
+            override_parts = skill_status_parts(override)
+            if original_parts is None or override_parts is None:
+                continue
+            original_operation, original_scopes, original_resource, original_options = original_parts
+            override_operation, override_scopes, override_resource, override_options = override_parts
             if (
-                len(arguments) < 3
-                or override[0].casefold()[3:] != arguments[0].casefold()[3:]
-                or override[1].casefold() != arguments[1].casefold()
-                or override[2].casefold() != arguments[2].casefold()
+                override_operation.casefold()[3:] != original_operation.casefold()[3:]
+                or tuple(scope.casefold() for scope in override_scopes)
+                != tuple(scope.casefold() for scope in original_scopes)
+                or override_resource.casefold() != original_resource.casefold()
             ):
                 continue
+            current_arguments = merged or arguments
+            current_parts = skill_status_parts(current_arguments)
+            if current_parts is None:
+                continue
+            _operation, _scopes, _resource, current_options = current_parts
             options = {
                 option.partition(":")[0].strip().casefold(): option.strip()
-                for option in (merged or arguments)[3:] if option.strip()
+                for option in current_options if option.strip()
             }
             options.update(
                 (option.partition(":")[0].strip().casefold(), option.strip())
-                for option in override[3:] if option.strip()
+                for option in override_options if option.strip()
             )
-            merged = (*arguments[:3], *options.values())
+            option_index = next(
+                (index for index, value in enumerate(arguments[1:], 1) if ":" in value),
+                len(arguments),
+            )
+            merged = (*arguments[:option_index], *options.values())
         changed.append(modifier if merged is None else replace(modifier, arguments=merged))
     try:
         return replace(evaluation, skill_effect_rules=tuple(changed))
@@ -136,22 +158,24 @@ def collect_rules(evaluation) -> tuple[SetProcRule, ...]:
     rules: list[SetProcRule] = []
     for modifier in getattr(evaluation, "skill_effect_rules", ()) or ():
         arguments = tuple(modifier.arguments)
-        if len(arguments) < 3:
+        parts = skill_status_parts(arguments)
+        if parts is None:
             continue
-        operation, skill_group, resource_id = arguments[0:3]
-        if not skill_group or not resource_id:
+        operation, skill_groups, resource_id, option_arguments = parts
+        if not skill_groups or not resource_id:
             continue
         if resource_id == "empty_effect":
             continue
         rule = SetProcRule(
             operation=operation.strip(),
-            skill_group=skill_group.strip(),
+            skill_group=skill_groups[0].strip(),
             resource_id=resource_id.strip(),
             chance=float(modifier.chance),
             label=modifier.label,
+            skill_groups=tuple(group.strip() for group in skill_groups),
             options=tuple(
                 argument.strip()
-                for argument in arguments[3:]
+                for argument in option_arguments
                 if argument.strip()
                 and argument.strip().partition(":")[0].casefold() != "c"
             ),
@@ -159,6 +183,32 @@ def collect_rules(evaluation) -> tuple[SetProcRule, ...]:
         if rule.target and rule.chance > 0.0:
             rules.append(rule)
     return tuple(rules)
+
+
+def skill_status_parts(arguments):
+    """Return operation, all scopes, status resource, and option tail.
+
+    The generated grammar normally has one scope, but Dragon Weapons uses
+    ``operation,scope1,scope2,statusId,options...``. The first key/value token
+    starts the option tail; the final bare token before it is the resource.
+    """
+
+    if len(arguments) < 3:
+        return None
+    option_index = next(
+        (index for index, value in enumerate(arguments[1:], 1) if ":" in value),
+        len(arguments),
+    )
+    positional = tuple(value.strip() for value in arguments[1:option_index])
+    if len(positional) < 2 or not positional[-1]:
+        return None
+    scopes = tuple(value for value in positional[:-1] if value)
+    if not scopes:
+        return None
+    return (
+        str(arguments[0]).strip(), scopes, positional[-1],
+        tuple(arguments[option_index:]),
+    )
 
 
 def rules_for_skill(
@@ -177,7 +227,9 @@ def rules_for_skill(
     haystack = {group.casefold() for group in skill_groups if group}
     haystack.add(str(skill_id or "").casefold())
     return tuple(
-        rule for rule in rules if rule.skill_group.casefold() in haystack
+        rule for rule in rules
+        if any(group.casefold() in haystack
+               for group in (rule.skill_groups or (rule.skill_group,)))
     )
 
 
@@ -320,6 +372,7 @@ class SetTriggerRule:
 SUPPORTED_TRIGGERS = {
     "kill", "hit", "pickuphealthglobe", "pickupingredientitem",
     "hitblocked", "lowhealth", "costskillresource",
+    "equippedoffenselh",
     "maxstacksizeearthquake", "maxstacksizesimpleshot10",
     "maxstacksizesimpleshot20", "maxstacksizesimpleshot30",
 }
@@ -349,6 +402,13 @@ def collect_trigger_rules(evaluation) -> tuple[SetTriggerRule, ...]:
             ):
                 metadata.update(upgrade.metadata)
         trigger = metadata.get("on", "").strip().casefold()
+        # The older database uses SkillHitBlocked for the same accepted
+        # defender block event currently emitted by PvE, PvP, and socket
+        # dispatch. EquippedOffenseLH is kept distinct from LowHealth because
+        # it has a matching OFF:EquippedNoOffenseLH lifecycle condition.
+        trigger = {
+            "skillhitblocked": "hitblocked",
+        }.get(trigger, trigger)
         if trigger not in SUPPORTED_TRIGGERS:
             continue
         resource_id = modifier.actor_effect_id
@@ -402,10 +462,22 @@ def resolve_for_trigger(
     definitions = []
     database = readonly_db.connect(database_path)
     for rule in passed:
-        definitions.extend(
-            replace(definition, item_set_program=True, item_set_target=rule.target)
-            for definition in loader(database, rule.encoded)
-        )
+        for definition in loader(database, rule.encoded):
+            # EquippedOffenseLH is an ON/OFF condition, not a timed proc. The
+            # legacy Dragon Weapons status has zero duration and carries the
+            # skill conversion itself, so hold it as a native persistent set
+            # program until OFF:EquippedNoOffenseLH removes it.
+            persistent_condition = bool(
+                rule.trigger == "equippedoffenselh"
+                and rule.off_trigger
+                and int(definition.duration_ticks) <= 0
+            )
+            definitions.append(replace(
+                definition,
+                item_set_program=True,
+                item_set_target=rule.target,
+                persistent=(definition.persistent or persistent_condition),
+            ))
     # Native persistent roots (Mortis's counted variable contributions) and
     # authored D/DP overrides have distinct lifetimes. The runtime owns both.
     return tuple(definitions)

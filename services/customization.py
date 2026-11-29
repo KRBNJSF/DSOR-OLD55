@@ -29,6 +29,97 @@ class CustomizationService:
     """Equipment appearance, mounts, costumes, pets, and sticker-book interactions."""
 
     @staticmethod
+    def _battleground_blocks_mount_pet(s: Session) -> bool:
+        """Whether this session belongs to a battleground, including setup/result."""
+
+        return getattr(s, "gameplay_match", None) is not None
+
+    @staticmethod
+    def _suppress_battleground_mount_pet(s: Session) -> None:
+        """Hide an entrant's pet and mount while preserving mount state for exit."""
+
+        removed_pet = None
+        with s.flow_lock:
+            pet_instance_id = getattr(
+                s, "gameplay_active_pet_effect_instance_id", None,
+            )
+            if pet_instance_id is not None:
+                removed_pet = s.gameplay_persistent_status_effects.pop(
+                    int(pet_instance_id), None,
+                )
+                s.gameplay_timed_status_effect_expiries.pop(
+                    int(pet_instance_id), None,
+                )
+
+            ride = getattr(s, "gameplay_mount_ride", None)
+            if ride is not None and not hasattr(
+                s, "gameplay_battleground_suppressed_mount"
+            ):
+                s.gameplay_battleground_suppressed_mount = (
+                    ride,
+                    s.gameplay_persistent_status_effects.get(
+                        int(ride.instance_id)
+                    ),
+                )
+
+        if removed_pet is not None:
+            removed = replace(
+                removed_pet,
+                has_details=False,
+                values=(),
+                field_25=False,
+                field_39=False,
+                field_38=False,
+                field_3c=0xFF,
+                shape_values=(),
+            )
+            effect = StatusEffect(False, (removed,))
+            actor_id = CharacterService._mount_actor_id(s)
+            packet = encode_monster_spawn_batch(MonsterSpawnBatch((
+                StatusEffectServerCommand(effect, actor_id),
+            )))
+            s.send_reliable_ordered(
+                packet, track=True, label="pvp-pet-suppressed",
+            )
+            if s.gameplay_presence_callback is not None:
+                s.gameplay_presence_callback(
+                    s, ("status_effects", (effect,))
+                )
+            CharacterService._refresh_player_combat_vitals(
+                s, inventory_changed=False,
+            )
+
+        CharacterService._cancel_mount_cast(s, "battleground")
+        CharacterService._remove_mount_ride(
+            s,
+            reason="battleground",
+            label="pvp-mount-suppressed",
+            persist=False,
+        )
+
+    @staticmethod
+    def _restore_battleground_mount(s: Session) -> None:
+        """Restore the saved ride into session state before leaving the arena."""
+
+        with s.flow_lock:
+            saved = getattr(s, "gameplay_battleground_suppressed_mount", None)
+            if saved is None:
+                return
+            ride, effect = saved
+            if s.gameplay_mount_ride is None:
+                s.gameplay_mount_ride = ride
+                if effect is None:
+                    effect = mount_status_effect(
+                        ride,
+                        causer_level=CharacterService._mount_causer_level(s),
+                        active=True,
+                    ).entries[0]
+                s.gameplay_persistent_status_effects[
+                    int(effect.field_04)
+                ] = effect
+            delattr(s, "gameplay_battleground_suppressed_mount")
+
+    @staticmethod
     def _mount_actor_id(s: Session) -> int:
         """Resolve this character's actor id for map-scoped mount effects."""
 
@@ -301,6 +392,8 @@ class CustomizationService:
         """
 
         if definition is None or definition.kind != "mercenary":
+            return False
+        if CharacterService._battleground_blocks_mount_pet(s):
             return False
         monster_id = ""
         for encoded in str(definition.start_modifiers or "").split(";"):
@@ -828,6 +921,9 @@ class CustomizationService:
             self, s: Session, generation: int) -> None:
         if not self.is_session_current(s):
             return
+        if CharacterService._battleground_blocks_mount_pet(s):
+            CharacterService._cancel_mount_cast(s, "battleground")
+            return
         actor_id = CharacterService._mount_actor_id(s)
         with s.flow_lock:
             cast = s.gameplay_mount_cast
@@ -1227,6 +1323,11 @@ class CustomizationService:
             raise ValueError(
                 f"unsupported switchable sticker kind {definition.kind!r}"
             )
+        if (
+            definition.kind == "pet"
+            and CharacterService._battleground_blocks_mount_pet(s)
+        ):
+            return
         resource_attribute = (
             "gameplay_active_costume"
             if definition.kind == "costume"
@@ -1364,6 +1465,9 @@ class CustomizationService:
     def _toggle_mount_definition(
             self, s: Session, definition, *, source: str) -> None:
         """Run the shared timed cast/ride flow for any authored mount source."""
+
+        if CharacterService._battleground_blocks_mount_pet(s):
+            return
 
         # Reusing the active mount is the normal unmount operation.
         with s.flow_lock:

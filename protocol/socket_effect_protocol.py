@@ -253,6 +253,9 @@ class SocketEffectRule:
     nested_user_definitions: tuple[SocketStatusDefinition, ...] = ()
     event_auras: tuple["SocketEventAura", ...] = ()
     cooldown_seconds: float = 0.0
+    # Legacy skill procs can name more than one skill before the status id.
+    # Preserve skill_group as the first scope for existing callers.
+    skill_groups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -385,6 +388,24 @@ def parse_socket_program(value: str) -> tuple[SocketModifier, ...]:
         for entry in str(value or "").split(";")
         if entry.strip()
     )
+
+
+def _skill_status_parts(arguments):
+    """Parse one skill rule, including rows with multiple skill scopes."""
+
+    if len(arguments) < 3:
+        return None
+    option_index = next(
+        (index for index, value in enumerate(arguments[1:], 1) if ":" in value),
+        len(arguments),
+    )
+    positional = tuple(value.strip() for value in arguments[1:option_index])
+    if len(positional) < 2 or not positional[-1]:
+        return None
+    scopes = tuple(value for value in positional[:-1] if value)
+    if not scopes:
+        return None
+    return str(arguments[0]).strip(), scopes, positional[-1]
 
 
 def _split_ids(value: str) -> tuple[str, ...]:
@@ -576,10 +597,13 @@ class SocketEffectDatabase:
                 else "user"
             )
             skill_group = ""
+            skill_groups = ()
         elif kind == "skillstatuseffect":
-            if len(arguments) < 3:
+            parsed = _skill_status_parts(arguments)
+            if parsed is None:
                 return None
-            operation, skill_group, resource_id = arguments[:3]
+            operation, skill_groups, resource_id = parsed
+            skill_group = skill_groups[0]
             target = {
                 "addve": "victim", "modve": "victim",
                 "addue": "user", "modue": "user",
@@ -624,6 +648,7 @@ class SocketEffectDatabase:
             nested_user_definitions=nested_user_definitions,
             event_auras=event_auras,
             cooldown_seconds=cooldown_seconds,
+            skill_groups=skill_groups,
         )
 
     def _nested_runtime_effects(
@@ -1092,8 +1117,9 @@ class SocketEffectDatabase:
                 kind = modifier.kind.casefold()
                 if kind == "actorstatuseffect" and len(modifier.arguments) >= 2:
                     resource_id = modifier.arguments[1]
-                elif kind == "skillstatuseffect" and len(modifier.arguments) >= 3:
-                    resource_id = modifier.arguments[2]
+                elif kind == "skillstatuseffect":
+                    parsed = _skill_status_parts(modifier.arguments)
+                    resource_id = parsed[2] if parsed is not None else ""
                 else:
                     continue
                 if resource_id and resource_id != "empty_effect" and resource_id not in self._status_rows:
@@ -1112,6 +1138,17 @@ class SocketEffectDatabase:
         """
 
         unsupported = []
+        with self._connect() as database:
+            skill_scopes = {"allplayerskills"}
+            for row in database.execute(
+                    "SELECT Id, Groups FROM _Template_Skill"):
+                skill_scopes.add(str(row["Id"]).casefold())
+                skill_scopes.update(
+                    token.strip().casefold()
+                    for token in str(row["Groups"] or "")
+                    .replace(",", ";").split(";")
+                    if token.strip()
+                )
         for program in self.programs.values():
             for modifier in program.modifiers:
                 kind = modifier.kind.casefold()
@@ -1134,6 +1171,18 @@ class SocketEffectDatabase:
                         unsupported.append(
                             (program.template_id, "trigger", trigger)
                         )
+                    if kind == "skillstatuseffect":
+                        parsed = _skill_status_parts(modifier.arguments)
+                        if parsed is None:
+                            unsupported.append(
+                                (program.template_id, "skill-rule", "malformed")
+                            )
+                        else:
+                            for scope in parsed[1]:
+                                if scope.casefold() not in skill_scopes:
+                                    unsupported.append(
+                                        (program.template_id, "skill-scope", scope)
+                                    )
         # Root item programs are only half of the contract. Unique socket
         # effects attach status programs which may attach further statuses;
         # audit that complete graph so new client content cannot silently add

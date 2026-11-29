@@ -15,6 +15,7 @@ from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.protocol.currency_protocol import (
     named_game_currency_balances,
     normalize_game_currency_balances,
+    purge_unsupported_game_currency_balances,
 )
 from dso_server.protocol.gameplay_protocol import StatusEffectEntry
 from dso_server.protocol.inventory_codec import (
@@ -27,6 +28,8 @@ from dso_server.paths import DEFAULT_STATIC_DB_PATH
 from dso_server.gameplay.local_mount_state import MountDefinition, MountEffectState, find_mount
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP,
+    NO_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
     default_deluxe_expiry,
     parse_membership_expiry,
 )
@@ -988,8 +991,8 @@ def _state_from_document(document: dict) -> AccountState:
         membership_premium_expires_at=str(
             membership_document.get("premium_expires_at", "")
         ),
-        game_currencies=normalize_game_currency_balances(
-            currencies.get("game", {})
+        game_currencies=purge_unsupported_game_currency_balances(
+            normalize_game_currency_balances(currencies.get("game", {}))
         ),
         recipe_book_resources=tuple(dict.fromkeys(
             str(value)
@@ -1143,6 +1146,7 @@ class AccountStateStore:
         self._migrate_rune_trinket_equipment_slots(static_database_path)
         self.account_registry = None
         self.account_wallets = self._database.load_wallets()
+        self.account_memberships = self._database.load_account_memberships()
         self.account_achievements = self._database.load_account_achievements()
 
     def _migrate_rune_trinket_equipment_slots(
@@ -1328,6 +1332,117 @@ class AccountStateStore:
             self._database.queue_wallet(account_id, self.account_wallets[account_id])
         return account_id
 
+    @staticmethod
+    def _latest_expiry(*values: str) -> str:
+        parsed = []
+        for value in values:
+            if not value:
+                continue
+            try:
+                parsed.append(parse_membership_expiry(str(value)))
+            except (TypeError, ValueError):
+                continue
+        return max(parsed).isoformat() if parsed else ""
+
+    @classmethod
+    def _membership_document_from_values(
+        cls, membership_type: int, expiry: str, premium_expiry: str,
+    ) -> dict[str, str]:
+        membership_type = int(membership_type)
+        expiry = str(expiry)
+        premium_expiry = str(premium_expiry)
+        if membership_type == PREMIUM_MEMBERSHIP:
+            premium_expiry = cls._latest_expiry(premium_expiry, expiry)
+        elif membership_type == DELUXE_MEMBERSHIP:
+            expiry = cls._latest_expiry(expiry, "")
+        return {
+            "premium_expires_at": cls._latest_expiry(premium_expiry),
+            "deluxe_expires_at": cls._latest_expiry(
+                expiry if membership_type == DELUXE_MEMBERSHIP else ""
+            ),
+        }
+
+    @classmethod
+    def _membership_document_from_state(cls, state) -> dict[str, str]:
+        return cls._membership_document_from_values(
+            getattr(state, "membership_type", NO_MEMBERSHIP),
+            getattr(state, "membership_expires_at", ""),
+            getattr(state, "membership_premium_expires_at", ""),
+        )
+
+    @classmethod
+    def _merge_membership_documents(cls, *documents: dict) -> dict[str, str]:
+        return {
+            "premium_expires_at": cls._latest_expiry(*(
+                str(document.get("premium_expires_at", ""))
+                for document in documents
+            )),
+            "deluxe_expires_at": cls._latest_expiry(*(
+                str(document.get("deluxe_expires_at", ""))
+                for document in documents
+            )),
+        }
+
+    def _membership_owner(self, character_id: int, fallback=None):
+        registry = self.account_registry
+        if registry is None:
+            return None
+        ownership = registry.wallet_owner(int(character_id))
+        if ownership is None:
+            return None
+        account_id, character_ids = ownership
+        if account_id not in self.account_memberships:
+            legacy = [
+                self._membership_document_from_state(self.states[cid])
+                for cid in character_ids if cid in self.states
+            ]
+            if not legacy and fallback is not None:
+                membership_type, expires_at, _active, premium_expires_at = fallback
+                legacy.append(self._membership_document_from_values(
+                    membership_type, expires_at, premium_expires_at,
+                ))
+            document = self._merge_membership_documents(*legacy)
+            self.account_memberships[account_id] = document
+            self._database.queue_membership(account_id, document)
+        return account_id
+
+    @staticmethod
+    def _membership_view(document: dict[str, str]) -> tuple[int, str, bool, str]:
+        premium_expiry = str(document.get("premium_expires_at", ""))
+        deluxe_expiry = str(document.get("deluxe_expires_at", ""))
+        now = datetime.now(timezone.utc)
+
+        def future(value: str) -> bool:
+            try:
+                return parse_membership_expiry(value) > now
+            except (TypeError, ValueError):
+                return False
+
+        if future(deluxe_expiry):
+            return DELUXE_MEMBERSHIP, deluxe_expiry, True, premium_expiry
+        if future(premium_expiry):
+            return PREMIUM_MEMBERSHIP, premium_expiry, True, ""
+        latest = AccountStateStore._latest_expiry(
+            premium_expiry, deluxe_expiry
+        ) or now.isoformat()
+        return NO_MEMBERSHIP, latest, False, ""
+
+    def membership_for_character(self, character_id: int, fallback=None):
+        """Return the account's shared Premium/Deluxe status for a character."""
+        with self.lock:
+            owner = self._membership_owner(character_id, fallback)
+            if owner is None:
+                return None
+            return self._membership_view(self.account_memberships[owner])
+
+    def set_account_membership(self, account_id: int, state) -> None:
+        """Replace the shared plan after an explicit account-level admin edit."""
+        account_id = int(account_id)
+        document = self._membership_document_from_state(state)
+        with self.lock:
+            self.account_memberships[account_id] = document
+            self._database.queue_membership(account_id, document)
+
     def currency_for_character(self, character_id: int, currency: CurrencyChanged) -> CurrencyChanged:
         with self.lock:
             owner = self._wallet_owner(character_id, currency.andermant)
@@ -1356,6 +1471,14 @@ class AccountStateStore:
             result = copy.deepcopy(state) if state is not None else None
             if result is not None:
                 result.currency = self.currency_for_character(character_id, result.currency)
+                owner = self._membership_owner(character_id)
+                if owner is not None:
+                    (
+                        result.membership_type,
+                        result.membership_expires_at,
+                        result.membership_active,
+                        result.membership_premium_expires_at,
+                    ) = self._membership_view(self.account_memberships[owner])
             return result
 
     def achievement_snapshot(self, character_id: int, catalog) -> dict[str, dict]:
@@ -1475,6 +1598,29 @@ class AccountStateStore:
                 # or its receipt after the achievement transaction commits.
                 return
             saved.currency = self.commit_currency(saved.character_id, saved.currency)
+            membership_owner = self._membership_owner(
+                saved.character_id,
+                (
+                    saved.membership_type,
+                    saved.membership_expires_at,
+                    saved.membership_active,
+                    saved.membership_premium_expires_at,
+                ),
+            )
+            membership = None
+            if membership_owner is not None:
+                document = self._merge_membership_documents(
+                    self.account_memberships[membership_owner],
+                    self._membership_document_from_state(saved),
+                )
+                self.account_memberships[membership_owner] = document
+                (
+                    saved.membership_type,
+                    saved.membership_expires_at,
+                    saved.membership_active,
+                    saved.membership_premium_expires_at,
+                ) = self._membership_view(document)
+                membership = (membership_owner, document)
             self.states[int(saved.character_id)] = saved
             owner = self._wallet_owner(saved.character_id)
             wallet = (owner, self.account_wallets[owner]) if owner is not None else None
@@ -1494,7 +1640,7 @@ class AccountStateStore:
                 self.character_profiles[saved.character_id] = saved_profile
             self._database.queue_state(
                 saved.character_id, saved, wallet=wallet, profile=saved_profile,
-                achievements=achievements,
+                achievements=achievements, membership=membership,
             )
         if flush:
             self.flush()

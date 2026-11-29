@@ -594,7 +594,10 @@ class InstanceManager:
 
     def admin_quest_action(self, character_id: int, action: str, payload: dict):
         """Run one allow-listed live quest action on its owning map worker."""
-        if action not in {"complete_active", "complete_ammon_pw", "replay_quest"}:
+        if action not in {
+            "complete_active", "complete_ammon_pw", "complete_main_quests",
+            "replay_quest", "undo_main_quests",
+        }:
             raise ValueError("unknown live quest action")
         with self._lock:
             records = tuple(

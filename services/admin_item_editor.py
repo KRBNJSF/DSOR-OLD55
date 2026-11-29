@@ -109,7 +109,7 @@ class ItemEditor:
         loot_definition = _loot_definition(self.row)
         compatible = _compatible_random_enchantments(
             loot, loot_definition, class_name=str(class_name),
-            item_level=max(1, int(item.item_level)), rarity=max(0, min(7, int(item.rarity))))
+            item_level=max(1, int(item.item_level)), rarity=max(0, min(7, int(item.field_08))))
         fixed = [entry.split("|")[0].strip() for entry in _resource_ids(loot_definition.enchantment_specification)]
         current = [str(e.template_id) for e in item.enchantments]
         self.compatible = {e.template_id for e in compatible}
@@ -159,7 +159,7 @@ class ItemEditor:
         enchantment = self.combat.enchantments.get(str(record.template_id))
         if enchantment is None:
             return []
-        factor = lambda roll: self.combat.enchantment_power_factor(int(record.tier), int(record.kind), roll)
+        factor = lambda roll: self.combat.enchantment_power_factor(int(record.field_08), int(record.kind), roll)
         lines = []
         for modifier in enchantment.modifiers:
             if enchantment.use_tier_factor:
@@ -185,7 +185,7 @@ class ItemEditor:
     def _quality(self, item, enchantment, roll):
         if not enchantment.use_tier_factor:
             return roll
-        return self.combat.base_enchantment_power_factor(int(item.base_enchantment_tier), int(item.rarity), roll)
+        return self.combat.base_enchantment_power_factor(int(item.field_38), int(item.field_08), roll)
 
     def base_lines(self, item):
         rolls = deterministic_base_enchantment_rolls(int(item.field_18))
@@ -245,7 +245,7 @@ class ItemEditor:
             tier = changes["base_enchantment_tier"]
             if type(tier) is not int or tier not in self.combat.base_enchantment_power_factors:
                 raise ValueError("unknown base enchantment tier")
-            item.base_enchantment_tier = tier
+            item.field_38 = tier
         if "base_seed" in changes:
             seed = changes["base_seed"]
             if type(seed) is not int or not (seed == int(self.item.field_18) or 1 <= seed <= MAX_SEED_INDEX):
@@ -269,7 +269,7 @@ class ItemEditor:
                 raise ValueError(f"enchantment {position} is malformed")
             template_id, value = entry.get("template_id"), entry.get("value")
             tier = entry.get("tier", 0)
-            kind = entry.get("kind", int(self.item.rarity))
+            kind = entry.get("kind", int(self.item.field_08))
             origin = entry.get("origin_item_level", max(1, int(self.item.item_level)))
             if template_id not in self.choices:
                 raise ValueError(f"enchantment {position} cannot be placed on this item")
@@ -281,29 +281,30 @@ class ItemEditor:
                 raise ValueError(f"enchantment {position} has an unknown origin rarity")
             if type(origin) is not int or not 1 <= origin <= 10_000:
                 raise ValueError(f"enchantment {position} origin item level must be from 1 to 10000")
-            result.append(ItemEnchantmentInfo(value=float(value), kind=kind, tier=tier,
-                                              origin_item_level=origin, template_id=template_id))
+            result.append(ItemEnchantmentInfo(
+                value=float(value), kind=kind, field_08=tier,
+                field_0c=origin, template_id=template_id,
+            ))
         return result
 
     def finish(self, item):
         """Recompute the melt value the enchantments feed into.
 
-        Only glyph_value follows: stack_vc_value 11 marks old local loot.
+        ``field_34`` carries the client-visible Glyphs of Power value.
         """
-        item = clone_item_info(item)
-        item.glyph_value = refresh_item_economy_values(
-            self.path, clone_item_info(item), force_melt_value=True).glyph_value
-        return item
+        return refresh_item_economy_values(
+            self.path, clone_item_info(item), force_melt_value=True,
+        )
 
     # -- document ----------------------------------------------------------
 
     def document(self, item=None):
         item = self.item if item is None else item
         result = {"editable": self.editable, "item": {
-            "item_id": item.item_id, "template_id": item.template_id, "rarity": item.rarity,
-            "rarity_name": EQUIPMENT_RARITIES[max(0, min(7, int(item.rarity)))],
-            "item_level": item.item_level, "base_enchantment_tier": item.base_enchantment_tier,
-            "base_seed": item.field_18, "glyph_value": item.glyph_value,
+            "item_id": item.item_id, "template_id": item.template_id, "rarity": item.field_08,
+            "rarity_name": EQUIPMENT_RARITIES[max(0, min(7, int(item.field_08)))],
+            "item_level": item.item_level, "base_enchantment_tier": item.field_38,
+            "base_seed": item.field_18, "glyph_value": item.field_34,
         }}
         if not self.editable:
             return result
@@ -312,14 +313,14 @@ class ItemEditor:
         base = self.base_lines(item)
         if any(line["roll"] is not None for line in base):
             warm_base_roll_table()
-        result["base"] = {"tier": item.base_enchantment_tier, "seed": item.field_18, "stats": base}
+        result["base"] = {"tier": item.field_38, "seed": item.field_18, "stats": base}
         result["enchantments"] = [{
             "template_id": e.template_id, "name": self.names.get(e.template_id, e.template_id),
-            "value": e.value, "tier": e.tier, "kind": e.kind, "origin_item_level": e.origin_item_level,
+            "value": e.value, "tier": e.field_08, "kind": e.kind, "origin_item_level": e.field_0c,
             "tier_factor": bool(getattr(self.combat.enchantments.get(e.template_id), "use_tier_factor", False)),
             "lines": self.enchantment_lines(e),
         } for e in item.enchantments]
-        rarity = max(0, min(7, int(item.rarity)))
+        rarity = max(0, min(7, int(item.field_08)))
         tier_name = lambda tier: self.difficulties.get(tier, "")
         result["options"] = {
             "max_enchantments": MAX_ENCHANTMENTS, "max_seed": MAX_SEED_INDEX,

@@ -68,10 +68,90 @@ GOLD_ITEM_TEMPLATES = frozenset(("money_vc", "money_vc_gold"))
 ANDERMANT_ITEM_TEMPLATE = "money_rc"
 WISDOM_ITEM_TEMPLATE = "money_gc"
 REALM_FRAGMENT_ITEM_TEMPLATE = "e_item_teleport_change_01"
+MATERI_FRAGMENT_ITEM_TEMPLATE = "materi_fragment_01"
 ANDERMANT_BASE_DROP_MULTIPLIER = 50
 CUSTOM_ELITE_REWARD_RANKS = frozenset(("guardian", "champion", "leader"))
 GENERIC_BONUS_DROP_CHANCE = 0.01
 INFERNAL_III_BOSS_WISDOM_AMOUNT = 200
+# Main actors allowed to use the configured Parallel World boss loot pool.
+# Adds, illusions, phase props, and spawners can have "boss" in their template
+# name (and some are even authored as worldboss rank), so the map's encounter
+# actor must be identified explicitly.
+PW_BOSS_MAIN_TEMPLATES = {
+    "pw003": frozenset({
+        "boss_grimmag",
+        "pw003_01_boss_grimmag_heroic",
+        "pw003_02_boss_grimmag_heroic",
+        "pw003_03_boss_grimmag_heroic",
+    }),
+    "pw006": frozenset({
+        "boss_arachna",
+        "pw006_01_boss_arachnae_heroic",
+        "pw006_02_boss_arachnae_heroic",
+        "pw006_03_boss_arachnae_heroic",
+    }),
+    "pw009": frozenset({
+        "boss_heredur",
+        "pw009_01_boss_heredur_heroic",
+        "pw009_02_boss_heredur_heroic",
+        "pw009_03_boss_heredur_heroic",
+    }),
+    "pw012": frozenset({
+        "boss_bearach",
+        "pw012_01_boss_bearach_heroic",
+        "pw012_02_boss_bearach_heroic",
+        "pw012_03_boss_bearach_heroic",
+    }),
+    "pw015": frozenset({
+        "boss_khalys",
+        "pw015_01_boss_khalys_heroic",
+        "pw015_02_boss_khalys_heroic",
+        "pw015_03_boss_khalys_heroic",
+    }),
+    "pw018": frozenset({
+        "boss_herald",
+        "a0604_normal_g_herold",
+        "a0604_normal_g_herold_scale",
+        "pw018_01_boss_herald",
+        "pw018_02_boss_herald",
+        "pw018_03_boss_herald",
+    }),
+    "pw021": frozenset({
+        "boss_sigrismarr",
+        "pw021_01_boss_sigrismarr",
+        "pw021_02_boss_sigrismarr",
+        "pw021_03_boss_sigrismarr",
+    }),
+    "pw024": frozenset({"boss_medusa"}),
+    "pw102": frozenset({
+        "boss_mortis_phase2",
+        "pw102_01_boss_mortis_phase2",
+        "pw102_02_boss_mortis_phase2",
+        "pw102_03_boss_mortis_phase2",
+    }),
+}
+
+
+def _is_pw_boss_add_template(
+    map_access_id: str, map_id: str, template_id: str,
+) -> bool:
+    """Return whether a kill is a non-main actor in a PW boss arena."""
+
+    map_keys = tuple(
+        str(candidate).strip().casefold()
+        for candidate in (map_access_id, map_id)
+        if candidate
+    )
+    template_key = str(template_id).strip().casefold()
+    for family, main_templates in PW_BOSS_MAIN_TEMPLATES.items():
+        if any(
+            candidate.startswith(family + "_") and "boss" in candidate
+            for candidate in map_keys
+        ):
+            return template_key not in main_templates
+    return False
+
+
 # Minor healing spheres use a flat mob drop rate; full-heal spheres keep the
 # authored/rank-based floor below. Ranks without a health list (minions,
 # companions, group chests) still drop none.
@@ -1464,20 +1544,29 @@ def _fixed_enchantment_ids(
     database: StaticLootCache,
     definition: LootItemDefinition,
     rng: random.Random,
+    *,
+    class_name: str,
+    item_level: int,
+    rarity: int,
 ) -> tuple[str, ...]:
-    """Resolve the guaranteed/weighted Item.Enchantments expression.
+    """Resolve a fixed-rarity item's Item.Enchantments expression.
 
     Plain entries are the modern fixed composition and may intentionally
     repeat. Pipe-delimited entries are the legacy weighted pool used by
-    templates that do not carry a plain composition.
+    templates that do not carry a plain composition. ``random`` entries in
+    either format each request one compatible random enchantment.
     """
 
     guaranteed = []
     weighted = []
     weights = []
+    random_count = 0
     for entry in _resource_ids(definition.enchantment_specification):
         parts = tuple(part.strip() for part in entry.split("|"))
         template_id = parts[0]
+        if template_id.casefold() == "random":
+            random_count += 1
+            continue
         if template_id not in database.enchantments_by_id:
             continue
         if len(parts) == 1:
@@ -1490,11 +1579,42 @@ def _fixed_enchantment_ids(
         if weight > 0.0:
             weighted.append(template_id)
             weights.append(weight)
+
     if guaranteed:
-        return tuple(guaranteed[:4])
-    if not weighted:
-        return ()
-    return tuple(rng.choices(weighted, weights=weights, k=4))
+        resolved = list(guaranteed)
+    elif weighted:
+        resolved = list(rng.choices(weighted, weights=weights, k=4))
+    else:
+        resolved = []
+
+    if random_count:
+        candidates = _compatible_random_enchantments(
+            database,
+            definition,
+            class_name=class_name,
+            item_level=item_level,
+            rarity=rarity,
+        )
+        if not candidates:
+            if definition.item_category not in ENCHANTMENT_FREE_TRINKET_CATEGORIES:
+                raise ValueError(
+                    f"no random enchantments are compatible with "
+                    f"{definition.template_id!r} at level {item_level}, "
+                    f"rarity {EQUIPMENT_RARITIES[rarity]}"
+                )
+        else:
+            resolved.extend(
+                candidate.template_id
+                for candidate in rng.choices(
+                    candidates,
+                    weights=tuple(
+                        candidate.probability_weight
+                        for candidate in candidates
+                    ),
+                    k=random_count,
+                )
+            )
+    return tuple(resolved)
 
 
 def _is_equipment_row(row: Mapping[str, object] | None) -> bool:
@@ -1564,7 +1684,12 @@ def _roll_item_enchantments(
         )
     else:
         resolved_ids = _fixed_enchantment_ids(
-            database, definition, rng
+            database,
+            definition,
+            rng,
+            class_name=class_name,
+            item_level=item_level,
+            rarity=rarity,
         )
 
     tier = (
@@ -2164,6 +2289,9 @@ def generate_monster_loot(
             profile,
             monster_level=max(1, int(monster_level)),
         )
+    pw_boss_add_only = _is_pw_boss_add_template(
+        map_access_id, map_id, template_id,
+    )
     if monster_rank is not None:
         norm = str(monster_rank).removeprefix("Rank_").casefold()
         if norm.startswith("leader"):
@@ -2176,8 +2304,11 @@ def generate_monster_loot(
             profile = replace(profile, rank_kind="guardian")
         elif norm.startswith("sentinel"):
             profile = replace(profile, rank_kind="sentinel")
-    elif "boss" in str(template_id).casefold():
+    elif "boss" in str(template_id).casefold() and not pw_boss_add_only:
         profile = replace(profile, rank_kind="boss")
+    if pw_boss_add_only:
+        # The configured unique pool belongs only to the arena's main actor.
+        additional_boss_loot = ()
     equipment_item_level = profile.monster_level
     try:
         specifications: list[
@@ -2194,11 +2325,11 @@ def generate_monster_loot(
             if candidate
         )
         if any(candidate.startswith("pw018_") for candidate in map_ids):
-            arena_boss_prefixes = (
-                "pw018_01_boss_herald",
-                "pw018_02_boss_herald",
-                "pw018_03_boss_herald",
-            )
+            # The live Parallel World Herald actor is the shared
+            # ``boss_herald`` template. Keep this guard aligned with the
+            # main-actor catalog so the canonical actor is not mistaken for
+            # an add and stripped of all loot.
+            arena_boss_prefixes = tuple(PW_BOSS_MAIN_TEMPLATES["pw018"])
         elif any(candidate.startswith("f4203_boss") for candidate in map_ids):
             arena_boss_prefixes = ("f4203_boss_destruktor_",)
         if arena_boss_prefixes is not None and (
@@ -2726,7 +2857,7 @@ def generate_monster_loot(
 
                     diff_bonus = 1.0 + (max(0, int(map_difficulty)) * 0.10)
                     effective_chance = min(1.0, max(0.0, float(chance)) * item_find_multiplier * diff_bonus * reward_rates["unique_set"])
-                    if generator.random() <= effective_chance:
+                    if generator.random() < effective_chance:
                         selected_boss_templates.append(template_id_drop)
                         if len(selected_boss_templates) >= max_uniques:
                             break
@@ -2868,6 +2999,15 @@ def generate_monster_loot(
                     definition, stack_amount, item_level, appearance, rarity,
                 ))
                 remaining -= stack_amount
+
+        if pw_boss_add_only:
+            # Adds in PW boss rooms can leave only a Minor Healing Sphere.
+            # Keep the authored health-drop chance, while discarding their
+            # equipment, currencies, gems, event loot, and configured rewards.
+            specifications = [
+                specification for specification in specifications
+                if specification[0].template_id == "healthglobe_singleTarget"
+            ]
 
         positions = _scatter_positions(
             position,
@@ -3106,9 +3246,16 @@ def _loot_received_currency_type(drop: WorldLootDrop) -> int:
         # The client's loot-received case shows types 3 and 5 as GrindCurrency
         # (the violet text); its currency names put Ancient Wisdom at 3.
         return 3
+    if drop.item.template_id == MATERI_FRAGMENT_ITEM_TEMPLATE:
+        # The generic received-item toast names the fragment and its amount;
+        # the grind-currency toast is not displayed for this wallet item.
+        return 7
     if drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE:
-        # The client renders type 5 as GrindCurrency, the realm-fragment
-        # wallet category.
+        # The client renders type 5 as GrindCurrency for realm fragments.
+        return 5
+    if str(drop.item_category).strip().casefold() == "itemcurrency":
+        # Other currencies backed by the game-currency wallet use the same
+        # client toast as realm fragments.
         return 5
     raise ValueError(
         f"item {drop.item.template_id!r} is not a direct currency"
@@ -3116,14 +3263,22 @@ def _loot_received_currency_type(drop: WorldLootDrop) -> int:
 
 
 def inventory_loot_text_type(item_category: str) -> int | None:
-    """Loot-received text kind for a bag item retail announced on auto pickup.
+    """Known loot-received text kind for auto-picked items.
 
     The 2026-10-28 amphora capture showed 6 for the event's progress key and
-    7 for Draken (another session: 7 for an ore ingredient). Other bag items
-    keep the silent pickup.
+    7 for Draken (another session: 7 for an ore ingredient). ItemCurrency
+    drops that stay in inventory and instant consumables use the same generic
+    received-item text.
     """
 
-    return {"Key": 6, "NoAutoUseCurrency": 7, "IngredientItem": 7}.get(str(item_category))
+    category = str(item_category).strip().casefold()
+    return {
+        "key": 6,
+        "noautousecurrency": 7,
+        "ingredientitem": 7,
+        "itemcurrency": 7,
+        "instantconsumable": 7,
+    }.get(category)
 
 
 def _write_loot_received(
@@ -3181,14 +3336,16 @@ def encode_world_pickup_response(
     game_currency: GameCurrencyChanged | None = None,
     inventory: InventoryLootMutation | None = None,
     loot_text_type: int | None = None,
+    suppress_pickup_info: bool = False,
 ) -> tuple[bytes, int]:
     """Serialize the retail pickup transaction as one ordered command batch.
 
     Retail does not publish the discard, pickup notification, and destination
     state as independent application messages. Currency pickup additionally
     begins with ``MessageCommand`` type ``0x19`` so the still-registered world
-    item can anchor the loot text before ``DiscardItem`` removes it; a bag
-    item does too when ``loot_text_type`` names its text kind.
+    item can anchor the loot text before ``DiscardItem`` removes it. Automatic
+    bag pickups can also publish the matching loot-received text before the
+    world item is discarded.
     """
 
     if game_currency is not None:
@@ -3208,29 +3365,35 @@ def encode_world_pickup_response(
     writer.write_uint8(0x85)
     if currency is not None or game_currency is not None:
         _write_loot_received(writer, drop, actor_id)
-    elif inventory is not None and loot_text_type is not None and not is_equipment:
+    elif loot_text_type is not None and not is_equipment:
         _write_loot_received(writer, drop, actor_id, loot_text_type)
 
     writer.write_bytes(DISCARD_ITEM_COMMAND.to_bytes(2, "little"))
     writer.write_uint32_le(int(drop.item.item_id))
     writer.write_uint32_le(0)
     writer.write_uint8(0xFF)
-    # PickupInfo is what makes the client show the "new equipment acquired"
-    # notification. The inventory state below is still authoritative, so skip
-    # only that staging command for equipment categories.
-    include_pickup_info = not is_equipment
+    # PickupInfo stages the generic item notification. Equipment uses its
+    # inventory allocation, and Materi uses its loot-received text, so neither
+    # should also get this item-card notification.
+    include_pickup_info = (
+        not is_equipment
+        and drop.item.template_id != MATERI_FRAGMENT_ITEM_TEMPLATE
+        and not suppress_pickup_info
+    )
     if include_pickup_info:
         writer.write_bytes(PICKUP_INFO_COMMAND.to_bytes(2, "little"))
         writer.write_string(drop.item.template_id)
         writer.write_uint32_le(0)
 
     if currency is not None:
-        writer.write_uint8(0xFF)
+        if include_pickup_info:
+            writer.write_uint8(0xFF)
         writer.write_bytes(CURRENCY_CHANGED_COMMAND.to_bytes(2, "little"))
         _write_currency_changed_body(writer, currency)
         writer.write_uint32_le(int(actor_id))
     elif game_currency is not None:
-        writer.write_uint8(0xFF)
+        if include_pickup_info:
+            writer.write_uint8(0xFF)
         writer.write_bytes(GAME_CURRENCY_CHANGED_COMMAND.to_bytes(2, "little"))
         write_game_currency_changed_body(writer, game_currency)
         writer.write_uint32_le(int(actor_id))

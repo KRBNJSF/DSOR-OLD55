@@ -32,10 +32,7 @@ from dso_server.protocol.currency_protocol import (
     DEFAULT_BADGE_OF_HONOR_BALANCE,
     DEFAULT_DRAKEN_BALANCE,
     DEFAULT_GLYPH_OF_POWER_BALANCE,
-    DEFAULT_GAME_CURRENCY_BALANCES,
-    GAME_CURRENCY_DEFINITIONS,
-    GAME_CURRENCY_BY_NAME,
-    GAME_CURRENCY_BY_WIRE_ID,
+    active_game_currency_definitions,
 )
 from dso_server.protocol.inventory_codec import (
     _CLASS_CORE_EQUIPMENT,
@@ -275,7 +272,7 @@ def default_starter_config() -> dict[str, Any]:
             "glyph_of_power": DEFAULT_GLYPH_OF_POWER_BALANCE,
             "game_currencies": {
                 definition.name: definition.default_balance
-                for definition in GAME_CURRENCY_DEFINITIONS
+                for definition in active_game_currency_definitions()
             },
         },
         "starter_items": {
@@ -330,7 +327,7 @@ def normalize_starter_config(document: Any) -> dict[str, Any]:
 
         raw_gc = raw_c.get("game_currencies")
         if isinstance(raw_gc, dict):
-            for definition in GAME_CURRENCY_DEFINITIONS:
+            for definition in active_game_currency_definitions():
                 val = raw_gc.get(definition.name, raw_gc.get(definition.wire_id))
                 if val is not None:
                     try:

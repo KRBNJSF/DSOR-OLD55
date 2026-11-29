@@ -33,6 +33,7 @@ from dso_server.protocol.pvp_match_protocol import (
     MATCHMAKING_EVENT_JOINED_BY_GROUP_LEADER,
     QUEUE_KIND_GROUP,
     SUPPORTED_MATCH_MODES,
+    encode_battleground_announcement,
 )
 
 from dso_server.gameplay.pvp_match_state import (
@@ -153,19 +154,8 @@ class MatchmakingService:
             return
         self._send_pvp(
             s,
-            encode_set_battleground_id(
-                SetBattlegroundId(match.battleground_id)
-            ),
-            label="pvp-battleground-id",
-        )
-        # Retail batches this immediately behind the id. It is what tells the
-        # manager a match exists here; with only the id it holds a
-        # battleground and no match, and every later PvP command lands on
-        # something that is not running one.
-        self._send_pvp(
-            s,
-            encode_match_description(MatchDescription(active=True, value=0)),
-            label="pvp-match-description",
+            encode_battleground_announcement(match.battleground_id),
+            label="pvp-battleground-announcement",
         )
 
     def _entering_battleground(self, s: Session, map_id: str) -> bool:
@@ -932,6 +922,8 @@ class MatchmakingService:
         with s.flow_lock:
             s.gameplay_match = match
             s.gameplay_match_team = entry.team
+        CharacterService._suppress_battleground_mount_pet(s)
+        CharacterService._suppress_battleground_banned_effects(self, s)
         # The battleground id itself already went out ahead of the
         # initialization batch; see _announce_battleground.
         CharacterService._force_battleground_pvp(self, s)

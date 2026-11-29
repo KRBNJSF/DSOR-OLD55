@@ -40,6 +40,8 @@ class EntityImpact:
     travel_distance: float
     delay: float
     validate_trajectory: bool = False
+    contact_kind: str = "direct"
+    contact_center_actor_id: int | None = None
 
     def scheduling_tuple(self):
         return (self.target, self.projectile_index, self.distance,
@@ -62,8 +64,30 @@ def distance(a, b):
 # SkillUpdateTask's radius query (0x140a3d020) skips actors more than this far
 # above or below its centre (0x140e31624).
 CLIENT_AREA_HEIGHT_TOLERANCE = 10.0
-PLANAR_MELEE_TARGET_SKILLS = frozenset({"ranger_mightystab_default"})
+# Actor-targeted melee skills can arrive as a targetless TargetSkill when the
+# client loses its selected actor between input and send. Resolve that packet
+# against the forward melee contact area, as the client does for these skills.
+# This covers Ranger's Deadly Blow and the Warrior's Rage Attack / Iron Brow.
+PLANAR_MELEE_TARGET_SKILLS = frozenset({
+    "ranger_mightystab_default",
+    "warrior_angrystrike_default",
+    "warrior_laceratingstrike_default",
+})
 PLANAR_MELEE_TARGET_VERTICAL_REACH = CLIENT_AREA_HEIGHT_TOLERANCE
+_PLANAR_MELEE_TARGET_VERTICAL_REACH_BY_SKILL = {
+    # The Warrior attacks are true close-range melee. Keep their vertical
+    # allowance at the same 1.5 m tolerance used by monster melee contacts.
+    "warrior_angrystrike_default": 1.5,
+    "warrior_laceratingstrike_default": 1.5,
+}
+
+
+def planar_melee_target_vertical_reach(resource_id):
+    """Return the vertical contact tolerance for a planar melee skill."""
+
+    return _PLANAR_MELEE_TARGET_VERTICAL_REACH_BY_SKILL.get(
+        str(resource_id or "").casefold(), PLANAR_MELEE_TARGET_VERTICAL_REACH,
+    )
 
 
 def shape_radius(entity):
@@ -184,7 +208,14 @@ def shifted_skill_phases(geometry, attack_speed=1.0):
     release = max(1, round(geometry.loop_start_frame * geometry.skill_timing_multiplier / speed))
     # Long falling impacts retain their authored duration, independently of
     # casting speed. These are the two phases serialized by ShiftedSkill.
-    impact_speed = speed if geometry.hit_frame < 25 else 1.0
+    # Evaluate the threshold against the authored base hit frame so talents
+    # like Accelerated Discharge (-33% hit frame: 35 -> 23) shorten the
+    # falling bolt without suddenly turning it into an attack-speed-scaled hit.
+    authored_hit_frame = getattr(geometry, "base_hit_frame", None)
+    threshold_frame = (
+        geometry.hit_frame if authored_hit_frame is None else authored_hit_frame
+    )
+    impact_speed = speed if threshold_frame < 25 else 1.0
     impact = max(1, round(geometry.hit_frame * geometry.skill_timing_multiplier / impact_speed))
     return release, impact
 
@@ -262,6 +293,9 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
         and targeting == "actor"
         and geometry.resource_id.casefold() in PLANAR_MELEE_TARGET_SKILLS
     ):
+        vertical_reach = planar_melee_target_vertical_reach(
+            geometry.resource_id
+        )
         candidates = []
         for entity in entities:
             if explicit and entity.actor_id not in explicit:
@@ -269,7 +303,7 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             reach = None
             size = shape_radius(entity) + caster_radius
             for sample in (entity.observed_position, entity.position, *entity.recent_positions):
-                if abs(sample[1] - origin[1]) > PLANAR_MELEE_TARGET_VERTICAL_REACH:
+                if abs(sample[1] - origin[1]) > vertical_reach:
                     continue
                 dx, dz = sample[0] - origin[0], sample[2] - origin[2]
                 sample_reach = math.hypot(dx, dz)
@@ -388,6 +422,17 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             *geometry.bullet_death_effects,
         ) if effect.chance >= 1.0
     ), default=0.0))
+    # Explosive Arrow's location aura is a second hit that runs after the
+    # arrow strikes. Keep it out of the projectile's direct-impact batch;
+    # combat_resolution schedules the authored delayed aura at the impact
+    # centre. Point-targeted casts still use the aura as their point radius.
+    if (
+        point is None
+        and projectile
+        and str(getattr(geometry, "resource_id", "")).casefold()
+        == "ranger_explosiveshot_default"
+    ):
+        splash_radius = 0.0
     if (static_reach is None or point is not None
             or not getattr(geometry, "static_collision", False)
             or str(getattr(geometry, "motion_type", "Straight")).casefold()
@@ -413,7 +458,19 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
     if point is not None:
         # A point bullet (Frozen Orb, Grenade, Explosive Arrow) explodes
         # through its splash/impact radius query at the point.
-        point_reach = splash_radius if splash_radius > 0 else (geometry.impact_radius if geometry.impact_radius > 0 else radius)
+        death_aura_radius = max((
+            effect.aura_radius
+            for effect in getattr(
+                geometry, "bullet_death_visual_effects", ()
+            )
+            if effect.chance >= 1.0
+        ), default=0.0)
+        point_reach = max(
+            splash_radius,
+            death_aura_radius,
+            geometry.impact_radius,
+            0.0,
+        ) or radius
         direct = sorted((e for e in entities
                          if _area_reach(e, point, point_reach) is not None),
                         key=lambda e: (distance(point, e.observed_position), e.actor_id))
@@ -454,10 +511,6 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
     count = max(geometry.impact_count, direct[0].impact_count if direct else 1)
     direct = direct if point is not None else direct[:count]
     impacts = []
-    fireball_hits_at_center = (
-        str(getattr(geometry, "resource_id", "")).casefold()
-        == "mage_fireball_default"
-    )
     # Extra bullets leave BulletEmitDelay ticks apart along the same line.
     stagger = projectile_stagger(geometry)
     for projectile_index in range(geometry.bullet_count):
@@ -482,16 +535,16 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
                 distance(origin, point) if point is not None else
                 contacts.get(target.actor_id, reach) if validate else reach
             ) - offset - (
-                0.0
-                if fireball_hits_at_center
-                else (
-                    target.collision_radius if point is None else 0.0
-                ) + max(0.0, geometry.projectile_radius)
+                (shape_radius(target) if point is None else 0.0)
+                + max(0.0, geometry.projectile_radius)
             ))
             delay = emit + projectile_index * stagger + (
                 travel / velocity if velocity > 1e-6 else
                 geometry.hit_frame / 25 * geometry.skill_timing_multiplier / speed_scale)
-            impacts.append(EntityImpact(target, projectile_index, reach, travel, delay, validate))
+            impacts.append(EntityImpact(
+                target, projectile_index, reach, travel, delay, validate,
+                "direct", target.actor_id,
+            ))
             seen.add(target.actor_id)
             if point is not None or splash_radius <= 0:
                 continue
@@ -501,7 +554,10 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
                             key=lambda e: (distance(target_position, e.position), e.actor_id))
             for entity in splash:
                 seen.add(entity.actor_id)
-                impacts.append(EntityImpact(entity, projectile_index, distance(origin, entity.position), travel, delay))
+                impacts.append(EntityImpact(
+                    entity, projectile_index, distance(origin, entity.position),
+                    travel, delay, False, "splash", target.actor_id,
+                ))
     if geometry.reproduction_count and impacts:
         used = {e.actor_id for e in direct}
         parent, delay = direct[0], impacts[0].delay
@@ -515,9 +571,12 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             reach, _actor_id, target = min(candidates)
             used.add(target.actor_id)
             delay += reach / velocity if velocity > 1e-6 else 1 / 25
-            impacts.append(EntityImpact(target, geometry.bullet_count + index,
-                                        distance(origin, target.position),
-                                        max(0.0, (delay - emit) * velocity), delay))
+            travel = max(0.0, (delay - emit) * velocity)
+            impacts.append(EntityImpact(
+                target, geometry.bullet_count + index,
+                distance(origin, target.position), travel, delay, False,
+                "reproduction", parent.actor_id,
+            ))
             parent = target
     return EntitySkillPlan(geometry, tuple(impacts), emit, velocity, offset)
 

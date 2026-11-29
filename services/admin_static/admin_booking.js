@@ -1,6 +1,7 @@
 import { $, esc, human, classes, rarities, api, link, navigate, table, facts, section, searchAsYouType, requireSearchQuery, formError, notice, confirmAction, isLegacyInterface } from "./admin_ui.js";
 
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, "0")).join("");
+const itemTierLabel = tier => tier === 16 ? "16 · Mercenary" : `Tier ${tier}`;
 
 export async function newBookingPage(route) {
   const currencies = (await api("/api/currencies")).currencies;
@@ -115,6 +116,7 @@ export async function newBookingPage(route) {
       target.innerHTML = `<p class="help">One equipment item per booking. Unique, set and mythic templates keep their authored rarity.</p><div class="form-grid">
         <label>Item level<input name="item_level" type="number" min="${item.min_level}" max="${item.max_level}" step="1" value="${level}" required></label>
         <label>Rarity<select name="rarity">${item.rarities.map(r => `<option value="${r.value}" ${r.value === item.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
+        <label>Item tier<select name="item_tier">${item.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment only accepts tier 16.</small></label>
         <label>Open sockets<input name="socket_count" type="number" min="0" step="1" value="0" required><small id="socket-limit"></small></label>
         <label>Enchantment tier<select name="enchantment_tier">${item.enchantment_tiers.map(t => `<option value="${t}">${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
         <label>Enchantment roll quality<select name="quality_mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>
@@ -149,6 +151,7 @@ export async function newBookingPage(route) {
         const values = new FormData(form), kind = values.get("kind"), equipment = kind === "item" && item?.equipment;
         if (kind === "item" && !item?.bookable) throw new Error("Select a bookable item template.");
         const options = equipment ? {item_level: Number(values.get("item_level")), rarity: Number(values.get("rarity")),
+          item_tier: Number(values.get("item_tier")),
           socket_count: Number(values.get("socket_count")), enchantment_tier: Number(values.get("enchantment_tier")),
           roll_quality: values.get("quality_mode") === "fixed" ? Number(values.get("roll_quality")) : null} : {};
         prepared = {account_id: account.account.account_id, character_id: character.character_id, kind,
@@ -156,7 +159,7 @@ export async function newBookingPage(route) {
           options, request_id: requestId()};
         const rows = [["Account", esc(account.account.username)], ["Character", `${esc(character.name)} · ${character.character_id}`],
           ["Grant", esc(kind === "item" ? item.template_id : human(prepared.resource))], [equipment ? "Quantity" : kind === "item" ? "Stack size" : "Amount", prepared.amount]];
-        if (equipment) rows.push(["Item level", options.item_level], ["Rarity", esc(rarities[options.rarity])], ["Sockets", options.socket_count],
+        if (equipment) rows.push(["Item level", options.item_level], ["Rarity", esc(rarities[options.rarity])], ["Item tier", esc(itemTierLabel(options.item_tier))], ["Sockets", options.socket_count],
           ["Enchantment tier", options.enchantment_tier], ["Roll quality", options.roll_quality == null ? "Random" : options.roll_quality + "%"]);
         $("#booking-review").innerHTML = section("Review booking", facts(rows)) +
           '<p class="muted">This grant is delivered immediately when the character is ready online, or queued for their next game entry.</p><p id="review-error" class="error-text" role="alert"></p><div class="form-actions"><button id="edit-booking" class="secondary">Back to editing</button><button id="queue-booking">Create booking</button></div>';
@@ -228,7 +231,7 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
       esc(item.kind === "currency" ? human(item.resource) : item.template_name || item.resource),
       item.kind === "currency" ? esc(human(item.resource)) : "",
       item.amount,
-      item.options?.item_level ? `Rarity: ${esc(rarities[item.options.rarity])}, Level: ${item.options.item_level}` : ""
+      item.options?.item_level ? `Rarity: ${esc(rarities[item.options.rarity])}, Tier: ${item.options.item_tier}, Level: ${item.options.item_level}` : ""
     ]);
     $("#batch-items").innerHTML = table(["", "Name", "Type", "Amount", "Options"], rows);
     for (const btn of document.querySelectorAll(".remove-item")) btn.addEventListener("click", () => {
@@ -295,6 +298,7 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
     options.innerHTML = `<p class="help">One equipment item per batch entry. Unique, set and mythic templates keep their authored rarity.</p><div class="form-grid">
       <label>Item level<input name="batch_item_level" type="number" min="${pendingItem.min_level}" max="${pendingItem.max_level}" step="1" value="${level}" required></label>
       <label>Rarity<select name="batch_rarity">${pendingItem.rarities.map(r => `<option value="${r.value}" ${r.value === pendingItem.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
+      <label>Item tier<select name="batch_item_tier">${pendingItem.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment only accepts tier 16.</small></label>
       <label>Open sockets<input name="batch_socket_count" type="number" min="0" step="1" value="0" required><small id="batch-socket-limit"></small></label>
       <label>Enchantment tier<select name="batch_enchantment_tier">${pendingItem.enchantment_tiers.map(t => `<option value="${t}" ${t === 1 ? "selected" : ""}>${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
       <label>Enchantment roll quality<select name="batch-quality-mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>
@@ -353,6 +357,7 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
     if (pendingItem.equipment) {
       const itemLevel = Number(form.elements.namedItem("batch_item_level").value);
       const rarity = Number(form.elements.namedItem("batch_rarity").value);
+      const itemTier = Number(form.elements.namedItem("batch_item_tier").value);
       const socketCount = Number(form.elements.namedItem("batch_socket_count").value);
       const enchantmentTier = Number(form.elements.namedItem("batch_enchantment_tier").value);
       const qualityMode = form.elements.namedItem("batch-quality-mode").value;
@@ -360,13 +365,14 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
       const rollQuality = qualityMode === "fixed" ? Number(qualityField.value) : null;
       if (!Number.isInteger(itemLevel) || itemLevel < pendingItem.min_level || itemLevel > pendingItem.max_level ||
           !pendingItem.rarities.some(option => option.value === rarity) ||
+          !pendingItem.item_tiers.includes(itemTier) ||
           !Number.isInteger(socketCount) || socketCount < 0 || socketCount > (pendingItem.socket_limits[itemLevel] ?? 0) ||
           !Number.isInteger(enchantmentTier) || !pendingItem.enchantment_tiers.includes(enchantmentTier) ||
           (rollQuality !== null && (!qualityField.value.trim() || !Number.isInteger(rollQuality) || rollQuality < 0 || rollQuality > 100))) {
-        $("#batch-item-error").textContent = "Check the item level, sockets, enchantment tier, and roll percentage.";
+        $("#batch-item-error").textContent = "Check the item level, tier, sockets, enchantment tier, and roll percentage.";
         return;
       }
-      options = {item_level: itemLevel, rarity, socket_count: socketCount, enchantment_tier: enchantmentTier, roll_quality: rollQuality};
+      options = {item_level: itemLevel, rarity, item_tier: itemTier, socket_count: socketCount, enchantment_tier: enchantmentTier, roll_quality: rollQuality};
     }
     batchItems.push({kind: "item", resource: pendingItem.template_id, amount, options, template_name: pendingItem.name});
     pendingItem = null; itemGeneration++;

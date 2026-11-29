@@ -14,6 +14,7 @@ from dso_server.protocol.respawn_protocol import (
     encode_death_dialog,
     encode_revive,
 )
+from dso_server.gameplay.boss_encounter_policy import load_map_encounter_policy
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 
@@ -67,6 +68,11 @@ def respawn_map_allowed(
             (map_id,),
         ).fetchone()
     return row is not None and row[0] in {"OpenPVE", "ClosedPVE", "Boss"}
+
+
+@lru_cache(maxsize=512)
+def _is_boss_map(database_path: str, map_id: str) -> bool:
+    return load_map_encounter_policy(database_path, map_id).is_boss_room
 
 
 @lru_cache(maxsize=512)
@@ -392,9 +398,24 @@ class PlayerRespawnService:
     def _handle_respawn(self, s: Session, payload: bytes) -> None:
         try:
             request = decode_respawn(payload, getattr(s, "current_message_bit_length", None))
-            allowed = respawn_map_allowed(str(self.static_database_path), str(s.gameplay_map))
+            map_id = str(s.gameplay_map)
+            database_path = str(self.static_database_path)
+            allowed = respawn_map_allowed(database_path, map_id)
+            nearest_exit_allowed = (
+                not request.nearest_exit
+                or not _is_boss_map(database_path, map_id)
+            )
         except (ValueError, OSError, sqlite3.Error) as exc:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected RespawnCommand: {exc}")
+            return
+        # The middle death-screen choice respawns at the nearest exit on the
+        # same map. Boss rooms do not allow that destination; town and
+        # same-spot respawns remain available.
+        if not nearest_exit_allowed:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] rejected nearest-exit respawn "
+                f"on boss map={map_id!r}"
+            )
             return
         if (getattr(s, "gameplay_match", None) is not None
                 and getattr(s, "gameplay_match_callback", None) is not None):
@@ -406,6 +427,7 @@ class PlayerRespawnService:
         with s.flow_lock:
             combat = s.gameplay_combat_state
             if (not allowed or s.gameplay_match is not None or not s.connected
+                    or str(s.gameplay_map) != map_id
                     or not s.gameplay_presence_ready
                     or s.gameplay_exit_transition_started or s.gameplay_presence_departed
                     or s.gameplay_respawn_in_progress or combat is None

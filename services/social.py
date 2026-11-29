@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import replace as _replace_dataclass
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
+from dso_server.gameplay.guild_bonus import (
+    guild_activity_status_effect,
+    guild_activity_status_effect_id,
+)
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.persistence.readonly_db import connect as _readonly_connect
+from dso_server.protocol.gameplay_protocol import (
+    StatusEffect,
+    encode_status_effect_batch,
+)
 from dso_server.persistence.social_state import (
     InvitationMissingError,
     InvitationPendingError,
     SocialContactBlockedError,
+    SocialMember,
     SocialNameError,
     SocialNameTakenError,
     SocialNoChangeError,
@@ -362,6 +372,126 @@ class SocialService:
                 track=True,
                 label=f"{kind}-status-after-invitation",
             )
+            if kind == "guild":
+                SocialService._refresh_guild_activity_bonus(
+                    self, member_session
+                )
+
+    def _guild_member_last_active(
+            self, member: SocialMember, online_ids: set[int], *, now=None):
+        """Resolve one member's last activity for roster and guild bonus."""
+
+        current = now or datetime.now(timezone.utc)
+        if int(member.character_id) in online_ids:
+            return current
+        raw = SocialService._buddy_last_online(self, member.character_id)
+        try:
+            parsed = datetime.fromisoformat(str(raw))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def _guild_active_member_count(self, guild, *, now=None) -> int:
+        """Count guild members active in the 30-day bonus window."""
+
+        current = now or datetime.now(timezone.utc)
+        cutoff = current - timedelta(days=30)
+        online_ids = {
+            int(session.gameplay_character.character_id)
+            for session in SocialService._social_online_gameplay_sessions(self)
+        }
+        active = 0
+        for member in guild.members:
+            last_active = SocialService._guild_member_last_active(
+                self, member, online_ids, now=current
+            )
+            if last_active is not None and last_active >= cutoff:
+                active += 1
+        return min(50, active)
+
+    def _refresh_guild_activity_bonus(self, session: Session) -> None:
+        """Reconcile and publish the native Guild Activity buff/icon."""
+
+        character = getattr(session, "gameplay_character", None)
+        if character is None:
+            return
+        character_id = int(character.character_id)
+        guild = self.social_store.guild_for(character_id)
+        active_members = (
+            SocialService._guild_active_member_count(self, guild)
+            if guild is not None else 0
+        )
+        effect_id = guild_activity_status_effect_id(
+            self.static_database_path
+        )
+        if effect_id is None:
+            return
+
+        actor_id = CharacterService._inventory_actor_id(session)
+        with session.flow_lock:
+            effects = session.gameplay_persistent_status_effects
+            existing = sorted(
+                (
+                    entry for entry in effects.values()
+                    if int(entry.effect_id) == int(effect_id)
+                ),
+                key=lambda entry: int(entry.field_04),
+            )
+            desired = guild_activity_status_effect(
+                self.static_database_path,
+                active_members,
+                instance_id=(
+                    int(existing[0].field_04)
+                    if existing else int(session.gameplay_next_status_effect_instance_id)
+                ),
+                actor_id=actor_id,
+                causer_level=int(character.level),
+            )
+            changes = []
+            keep_instance_id = (
+                int(existing[0].field_04)
+                if desired is not None and existing else None
+            )
+            for entry in existing:
+                instance_id = int(entry.field_04)
+                if instance_id == keep_instance_id:
+                    continue
+                effects.pop(instance_id, None)
+                changes.append(_replace_dataclass(entry, has_details=False, values=()))
+            if desired is not None:
+                instance_id = int(desired.field_04)
+                current = effects.get(instance_id)
+                if current != desired:
+                    effects[instance_id] = desired
+                    changes.append(desired)
+                    if not existing:
+                        session.gameplay_next_status_effect_instance_id = (
+                            instance_id + 1
+                        )
+            elif existing:
+                # The loop above removed every old guild effect and emitted
+                # the native removal records.
+                pass
+
+        if not changes:
+            return
+        status = StatusEffect(clear_existing=False, entries=tuple(changes))
+        session.send_reliable_ordered(
+            encode_status_effect_batch(status, actor_id=actor_id),
+            track=True,
+            label="guild-activity-bonus",
+        )
+        callback = getattr(session, "gameplay_presence_callback", None)
+        if callback is not None:
+            try:
+                callback(session, ("status_effects", (status,)))
+            except Exception as exc:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] guild bonus visual refresh "
+                    f"failed for {character_id}: {type(exc).__name__}: {exc}"
+                )
 
     def _broadcast_presence_social_status(
             self, character_id: int) -> None:
@@ -469,11 +599,18 @@ class SocialService:
             int(session.gameplay_character.character_id)
             for session in SocialService._social_online_gameplay_sessions(self)
         }
-        def joined_parts(value: str) -> tuple[int, int, int, int, int, int]:
-            try:
-                parsed = datetime.fromisoformat(str(value))
-            except (TypeError, ValueError):
-                parsed = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+
+        def last_active_parts(
+                member: SocialMember) -> tuple[int, int, int, int, int, int]:
+            # Guild bonus activity is based on recent logins, not membership
+            # duration. Keep roster timestamps and the BuffBar calculation in
+            # sync so the client sees the same active-member count.
+            parsed = SocialService._guild_member_last_active(
+                self, member, online_ids, now=now
+            )
+            if parsed is None:
+                return (0, 0, 0, 0, 0, 0)
             return (
                 parsed.year,
                 parsed.month,
@@ -497,7 +634,7 @@ class SocialService:
                 member.character_id in online_ids,
                 False,
                 member.rank,
-                joined_parts(member.joined_at),
+                last_active_parts(member),
             )
             for member in guild.members
         )
@@ -828,6 +965,7 @@ class SocialService:
             track=True,
             label="guild-status",
         )
+        SocialService._refresh_guild_activity_bonus(self, s)
         if membership_changed:
             self._refresh_social_chat_memberships(character.character_id)
 
@@ -1573,6 +1711,8 @@ class SocialService:
         else:
             packet = encode_guild_status(self._guild_status_for(character_id))
         s.send_reliable_ordered(packet, track=True, label=label)
+        if kind == "guild":
+            SocialService._refresh_guild_activity_bonus(self, s)
 
     def _refresh_guild_overheads(self, character_ids) -> None:
         """Re-announce players whose overhead guild name changed.

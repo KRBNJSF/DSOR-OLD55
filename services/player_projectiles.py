@@ -198,6 +198,7 @@ class PlayerProjectileService:
         combat = combat_candidate
         resolution_state = 'missing'
         resolved_timer_keys = ()
+        completed_projectile_pairs = ()
         with combat.lock:
             pending = (
                 combat.pending_runtime_player_hits.get(timer_key)
@@ -259,6 +260,20 @@ class PlayerProjectileService:
                         if candidate_resolution is not None:
                             resolved.append((candidate, candidate_resolution))
                     resolved_pairs = tuple(resolved)
+                    if source_actor_id is not None and resolved_pairs:
+                        completed_projectile_pairs = tuple(
+                            (candidate, candidate_resolution)
+                            for candidate, candidate_resolution in resolved_pairs
+                            if not any(
+                                int(candidate_key[0])
+                                == int(source_actor_id)
+                                and int(candidate_key[1]) == int(cast_id)
+                                and int(remaining_hit.projectile_index)
+                                == int(candidate.projectile_index)
+                                for candidate_key, remaining_hit in
+                                combat.pending_runtime_player_hits.items()
+                            )
+                        )
                     resolved_timer_keys = tuple(
                         candidate_key for candidate_key, _ in due_candidates
                     )
@@ -443,7 +458,6 @@ class PlayerProjectileService:
                         monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
                         is_boss_mob = bool(
                             str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
-                            or "boss" in str(getattr(monster, "template_id", "")).casefold()
                         )
                         boss_drops = ()
                         if is_boss_mob:
@@ -643,7 +657,13 @@ class PlayerProjectileService:
                             v for v in skill_geometry.location_visual_effects
                             if v.chance >= 1.0
                             and normalize_socket_trigger(v.trigger) in ("", "hit")
-                            and (pending.travel_distance <= 0.0 or v.chance > unmod_chances.get(v.resource_id, 0.0))
+                            and (
+                                v.duration_ticks > 0
+                                or pending.travel_distance <= 0.0
+                                or v.chance > unmod_chances.get(
+                                    v.resource_id, 0.0
+                                )
+                            )
                         )
                         if hit_location_visuals:
                             hit_location_receivers = tuple(
@@ -671,6 +691,12 @@ class PlayerProjectileService:
                                         pending.player_minimum_damage,
                                         pending.player_maximum_damage,
                                     ),
+                                    critical_hit_chance=float(
+                                        pending.critical_hit_chance
+                                    ),
+                                    critical_damage_multiplier=float(
+                                        pending.critical_damage_multiplier
+                                    ),
                                 )
                                 loc_resolutions, _ = combat.apply_player_location_auras(
                                     now=time.perf_counter(),
@@ -682,6 +708,16 @@ class PlayerProjectileService:
                                         {int(source_actor_id): s},
                                         loc_resolutions,
                                     )
+            if source_actor_id is not None and getattr(
+                resolution, "triggered_location_effects", ()
+            ):
+                CharacterService._activate_triggered_location_effects(
+                    s, combat, resolution,
+                    player_damage_range=(
+                        pending.player_minimum_damage,
+                        pending.player_maximum_damage,
+                    ),
+                )
             dispatches.append(
                 (resolution, resolution_label, loot_generation)
             )
@@ -725,6 +761,9 @@ class PlayerProjectileService:
             source_actor_id is not None
             and s.gameplay_presence_callback is not None
         ):
+            CharacterService._apply_receiver_hosted_hit_auras(
+                s, tuple(item[0] for item in dispatches)
+            )
             if len(dispatches) == 1:
                 resolution, resolution_label, loot_generation = dispatches[0]
                 event = (
@@ -794,3 +833,61 @@ class PlayerProjectileService:
                     f"health={resolution.current_health}/"
                     f"{resolution.maximum_health}, killed={resolution.killed}"
                 )
+        completed_by_projectile = {}
+        for pending, resolution in completed_projectile_pairs:
+            projectile_index = int(pending.projectile_index)
+            current = completed_by_projectile.get(projectile_index)
+            if (
+                current is None
+                or float(pending.travel_distance)
+                > float(current[0].travel_distance)
+            ):
+                completed_by_projectile[projectile_index] = (
+                    pending, resolution
+                )
+        for pending, resolution in completed_by_projectile.values():
+            geometry = combat._load_player_skill_geometry(
+                int(pending.skill_index)
+            )
+            if geometry is None:
+                continue
+            active_sources = CharacterService._active_skill_modifier_sources(s)
+            if active_sources:
+                geometry = combat._modified_player_skill_geometry(
+                    geometry, active_sources
+                )
+            if pending.impact_center is not None:
+                center = tuple(pending.impact_center)
+                path_length = math.dist(pending.origin, center)
+                remaining_distance = max(
+                    0.0, path_length - float(pending.travel_distance)
+                )
+            elif int(geometry.impact_count) > 1:
+                remaining_distance = max(
+                    0.0,
+                    float(pending.maximum_range)
+                    - float(pending.travel_distance),
+                )
+                center = (
+                    float(pending.origin[0])
+                    + float(pending.direction[0])
+                    * float(pending.maximum_range),
+                    float(pending.origin[1]),
+                    float(pending.origin[2])
+                    + float(pending.direction[1])
+                    * float(pending.maximum_range),
+                )
+            else:
+                center = tuple(resolution.position)
+                remaining_distance = 0.0
+            velocity = max(0.0, float(pending.projectile_velocity))
+            CharacterService._schedule_player_projectile_death_auras(
+                s,
+                pending,
+                resolution,
+                center=center,
+                remaining_delay=(
+                    remaining_distance / velocity
+                    if velocity > 1e-6 else 0.0
+                ),
+            )

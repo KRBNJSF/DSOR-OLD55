@@ -69,11 +69,17 @@ from dso_server.gameplay.pathengine_navigation import (
     load_navigation_mesh,
 )
 from dso_server.gameplay.boss_encounter_policy import (
+    _is_concrete_boss,
     density_spawn_templates,
     is_boss_spawn_template,
+    is_boss_rank,
     load_map_encounter_policy,
     resolve_boss_template_id,
     select_boss_spawn_rows,
+)
+from dso_server.gameplay.boss_balance import (
+    boss_party_scale,
+    normalize_boss_player_count,
 )
 from dso_server.gameplay.map_event_state import (
     load_map_event_content,
@@ -452,21 +458,31 @@ SPAWN_AREA_MONSTERS_ENABLED = (
 SPAWN_AREA_MAX_MONSTERS = max(
     0, int(os.environ.get("DSO_SPAWN_AREA_MAX_MONSTERS", "0"))
 )
-# Multiplier on every spawn area's authored SpawnPerMeter density.  1.0 is
-# the database value; the default trims the generated population by about
-# 15% per map, which is the reduction the populated-map work asked for.
+# Multiplier on non-Parallel-World spawn areas' authored SpawnPerMeter
+# density. 1.0 is the database value; the default trims those generated
+# populations by about 15% per map. Parallel Worlds use their authored value.
 # (0.35 with a 250 cap below gives the sparser maps of the xm1rth fork.)
 SPAWN_AREA_DENSITY_SCALE = max(
     0.0, float(os.environ.get("DSO_SPAWN_AREA_DENSITY_SCALE", "0.85"))
 )
-# Whole-map cap on the density-driven population.  768 was the historical
-# value; the live packed-map maps (a0303, a0203, a0302, a0406) all sat exactly
-# on it, and so do most large maps: their authored density asks for thousands.
+# Parallel Worlds use authored density by default. An operator can restore a
+# sparse profile explicitly if a particular deployment needs a smaller load.
+PARALLEL_WORLD_SPAWN_AREA_DENSITY_SCALE = max(
+    0.0, float(os.environ.get("DSO_PW_SPAWN_AREA_DENSITY_SCALE", "1.0"))
+)
+# Whole-map cap on non-Parallel-World density populations. Parallel Worlds
+# retain the per-map target from their authored SpawnPerMeter areas. 768 was
+# the historical value; the live packed-map maps (a0303, a0203, a0302, a0406)
+# all sat exactly on it, and so do most large maps: their authored density
+# asks for thousands.
 # 162 is a quarter of the previous 650, so the big, cap-bound maps carry four
 # times fewer generated monsters; maps already under it are unchanged, and
 # hand-placed spawn points (bosses, champions) are not counted against it.
 SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
     0, int(os.environ.get("DSO_SPAWN_AREA_MAX_TOTAL_MONSTERS", "162"))
+)
+PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
+    0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "0"))
 )
 
 # Spawn-list membership is server-owned and is not shipped in static.db4.
@@ -918,6 +934,9 @@ class LocalMonsterEncounter:
     prematerialized_spawn_area_rows: frozenset[int] = frozenset()
     # The map's difficulty, which picks the skill variants monsters use.
     scaling_difficulty: int = 0
+    # Party count is fixed when this instance's combat state is constructed;
+    # scripted boss phases use the same count as map-entry bosses.
+    boss_player_count: int = 1
     quest_clear_regions: Mapping[str, ClearRegionSpawn] = field(
         default_factory=lambda: MappingProxyType({})
     )
@@ -1396,6 +1415,7 @@ def _load_monster(
     coefficient_stats: bool = False,
     non_targetable: bool = False,
     rank_override: str = "",
+    boss_player_count: int = 1,
 ) -> NewMonster:
     (
         hit_points,
@@ -1417,6 +1437,13 @@ def _load_monster(
     rank_id = _spawn_rank_override(
         Path(static_database_path), rank_override, character_set,
     )
+    is_boss = (
+        is_boss_rank(rank)
+        or _is_concrete_boss(static_database_path, str(template_id))
+    )
+    party_scale = boss_party_scale(boss_player_count) if is_boss else None
+    boss_health_scale = party_scale.health if party_scale else 1.0
+    boss_damage_scale = party_scale.damage if party_scale else 1.0
     health_curve = 1.0
     shield_curve = 1.0
     damage_curve = 1.0
@@ -1476,6 +1503,7 @@ def _load_monster(
         * health_curve
         * health_factor
         * difficulty_health
+        * boss_health_scale
     )
     if (str(resistance_text).strip() in {"", "0"}
             and is_pvp_progression_template(
@@ -1500,7 +1528,8 @@ def _load_monster(
             float(shield)
             * shield_curve
             * health_factor
-            * difficulty_shield,
+            * difficulty_shield
+            * boss_health_scale,
         ),
         MonsterStat(9, 0.0),
         MonsterStat(10, 0.0),
@@ -1509,14 +1538,16 @@ def _load_monster(
             float(min_damage)
             * damage_curve
             * min_factor
-            * difficulty_damage,
+            * difficulty_damage
+            * boss_damage_scale,
         ),
         MonsterStat(
             12,
             float(max_damage)
             * damage_curve
             * max_factor
-            * difficulty_damage,
+            * difficulty_damage
+            * boss_damage_scale,
         ),
         MonsterStat(
             20,
@@ -2561,6 +2592,7 @@ class _MonsterSpawnArea:
     min_champion_spawn: int = 0
     max_champion_spawn: int = 0
     respawn_time: float = 0.0
+    density_scale: float = SPAWN_AREA_DENSITY_SCALE
 
     @property
     def width(self) -> float:
@@ -2602,7 +2634,7 @@ class _MonsterSpawnArea:
         count = max(
             0,
             int(round(
-                self.horizontal_area * self.density * SPAWN_AREA_DENSITY_SCALE
+                self.horizontal_area * self.density * self.density_scale
             )),
         )
         if SPAWN_AREA_MAX_MONSTERS:
@@ -2735,9 +2767,20 @@ def _load_spawn_areas(
     Tower layouts gate whole rooms behind ``h0009_endlesstower_01_room_NN``
     events that retail starts from a ``*_start`` prop interaction; Fractured
     Planes never performs that interaction, so those rooms would otherwise be
-    permanently empty and their traps could never be cleared.
+    permanently empty and their traps could never be cleared. Empty volumes
+    at priority 999 or higher are kept as exclusion geometry for nearby areas;
+    their empty list prevents them from producing monsters themselves.
     """
     try:
+        database_file = resident_content.database_path(database)
+        map_id = Path(database_file).stem.casefold() if database_file else ""
+        # Parallel World SpawnPerMeter values describe the authored population
+        # for each volume. Keep the global sparse-map tuning for other worlds,
+        # but use the database density on PW maps.
+        density_scale = (
+            PARALLEL_WORLD_SPAWN_AREA_DENSITY_SCALE
+            if map_id.startswith("pw") else SPAWN_AREA_DENSITY_SCALE
+        )
         rows = database.execute(
             """
             SELECT rowid, COALESCE(ParentNodeIndex, 0),
@@ -2747,13 +2790,22 @@ def _load_spawn_areas(
                    COALESCE(MaxChampionSpawn, 0),
                    COALESCE(RespawnTime, 0)
             FROM _Instance_SpawnArea
-            WHERE COALESCE(SpawnPerMeter, 0)>0
-              AND COALESCE(Priority, 0)<999
-              AND COALESCE(RespawnTime, 0)<>0
+            WHERE (
+                    (
+                        COALESCE(SpawnPerMeter, 0)>0
+                        AND COALESCE(Priority, 0)<999
+                        AND COALESCE(RespawnTime, 0)<>0
+                    )
+                    OR (
+                        ?
+                        AND COALESCE(Priority, 0)>=999
+                        AND TRIM(COALESCE(SpawnListId, ''))=''
+                    )
+              )
               AND (? OR LOWER(SpawnListId) LIKE '%clear%' OR LOWER(SpawnListId) LIKE '%claer%')
             ORDER BY Priority DESC, rowid
             """,
-            (not clear_regions_only,),
+            (not clear_regions_only, not clear_regions_only),
         ).fetchall()
     except sqlite3.OperationalError:
         return ()
@@ -2792,6 +2844,7 @@ def _load_spawn_areas(
             max(0, int(min_champion_spawn or 0)),
             max(0, int(max_champion_spawn or 0)),
             float(respawn_time or 0.0),
+            density_scale,
         )
         if area.horizontal_area > 1e-4:
             result.append(area)
@@ -3400,6 +3453,7 @@ def _load_dynamic_monster_encounter(
     scaling_difficulty: int = 0,
     player_position: tuple[float, float, float] | None = None,
     active_event_flags: frozenset[str] = frozenset(),
+    boss_player_count: int = 1,
 ) -> LocalMonsterEncounter | None:
     """Load fixed and density-driven hostile population from a map database."""
 
@@ -3920,6 +3974,7 @@ def _load_dynamic_monster_encounter(
                     static_database_path, map_id, template_id
                 ),
                 rank_override=rank_override,
+                boss_player_count=boss_player_count,
             )
         except ValueError:
             return False
@@ -4269,7 +4324,9 @@ def _load_dynamic_monster_encounter(
     existing_by_area = {area.row_id: 0 for area in spawn_areas}
     for monster in monsters:
         containing = [
-            area for area in spawn_areas if area.contains(monster.position)
+            area for area in spawn_areas
+            if area.spawn_list_id.strip()
+            and area.contains(monster.position)
         ]
         if containing:
             selected = max(
@@ -4331,7 +4388,12 @@ def _load_dynamic_monster_encounter(
         len(candidates) for _area, candidates in area_candidates
     )
     active_population_target = spawn_area_target_count
-    if SPAWN_AREA_MAX_TOTAL_MONSTERS:
+    population_cap = (
+        PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS
+        if str(map_id).casefold().startswith("pw")
+        else SPAWN_AREA_MAX_TOTAL_MONSTERS
+    )
+    if population_cap:
         fixed_outside_spawn_areas = max(
             0, fixed_monster_count - sum(existing_by_area.values())
         )
@@ -4339,7 +4401,7 @@ def _load_dynamic_monster_encounter(
             active_population_target,
             max(
                 0,
-                SPAWN_AREA_MAX_TOTAL_MONSTERS
+                population_cap
                 - fixed_outside_spawn_areas,
             ),
         )
@@ -4584,6 +4646,9 @@ def _load_dynamic_monster_encounter(
                 load_local_player_only_encounter(static_database_path, map_id),
                 navigation=navigation, terrain=terrain,
                 scaling_difficulty=max(0, int(scaling_difficulty)),
+                boss_player_count=normalize_boss_player_count(
+                    boss_player_count,
+                ),
                 protected_waypoints=protected_waypoints,
                 quest_clear_regions=MappingProxyType(quest_clear_regions),
             )
@@ -4679,6 +4744,7 @@ def _load_dynamic_monster_encounter(
         spawn_area_monster_count=spawn_area_monster_count,
         spawn_area_target_count=spawn_area_target_count,
         scaling_difficulty=max(0, int(scaling_difficulty)),
+        boss_player_count=normalize_boss_player_count(boss_player_count),
         protected_waypoints=protected_waypoints,
         prematerialized_spawn_area_rows=frozenset(
             area.row_id for area in spawn_areas if area.event_set_row >= 0
@@ -4749,6 +4815,7 @@ def _load_cached_monster_encounter(
     scaling_difficulty: int,
     player_position: tuple[float, float, float] | None,
     active_event_flags: frozenset[str],
+    boss_player_count: int,
 ) -> LocalMonsterEncounter | None:
     normalized_event_flags = tuple(sorted(
         str(value).casefold() for value in active_event_flags
@@ -4759,6 +4826,7 @@ def _load_cached_monster_encounter(
         include_spawn_areas,
         monster_level,
         scaling_difficulty,
+        boss_player_count,
         normalized_event_flags,
         _spawn_component_key(static_database_path, map_id, player_position),
     )
@@ -4790,6 +4858,7 @@ def _load_cached_monster_encounter(
             scaling_difficulty,
             player_position,
             frozenset(normalized_event_flags),
+            boss_player_count,
         )
         with _MONSTER_ENCOUNTER_CACHE_LOCK:
             _MONSTER_ENCOUNTER_CACHE[key] = encounter
@@ -4904,6 +4973,7 @@ def load_local_monster_encounter(
     scaling_difficulty: int = 0,
     player_position: tuple[float, float, float] | None = None,
     active_event_flags: frozenset[str] = frozenset(),
+    boss_player_count: int = 1,
 ) -> LocalMonsterEncounter | None:
     """Build fixed and spawn-area population, or ``None`` for safe maps."""
 
@@ -4919,4 +4989,5 @@ def load_local_monster_encounter(
             else tuple(float(value) for value in player_position)
         ),
         frozenset(str(value).casefold() for value in active_event_flags),
+        normalize_boss_player_count(boss_player_count),
     )

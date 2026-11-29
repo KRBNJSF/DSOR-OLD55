@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 from contextlib import nullcontext
+import os
 from dso_server.protocol.item_customization_protocol import item_tint
 
 from dso_server.protocol.gameplay_protocol import (
+    LocationEffectInfo,
+    LocationEffectInfoBatch,
     StatusEffectCommandBatch,
+    encode_location_effect_info_batch,
     encode_status_effect_command_batch,
 )
 
@@ -140,6 +144,14 @@ class PresenceVisualService:
         # internal receiver areas must not create duplicate ground VFX.
         visuals = tuple(v for v in visuals if not getattr(v, "follows_owner", False))
         current_by_id = {int(visual.instance_id): visual for visual in visuals}
+        trace_effect_lifecycle = (
+            os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
+            .strip()
+            .casefold() in {"1", "true", "yes", "on"}
+        )
+        server_tick = int(
+            getattr(session, "gameplay_chase_server_tick", 0)
+        ) & 0xFFFFFFFF
         with session.flow_lock:
             known = set(session.gameplay_location_effect_ids)
             current = set(current_by_id)
@@ -148,54 +160,59 @@ class PresenceVisualService:
             session.gameplay_location_effect_ids = current
 
         if discarded_ids:
+            if trace_effect_lifecycle:
+                print(
+                    "[PlayerLocationEffectLifecycle] "
+                    f"operation=discard server_tick={server_tick} "
+                    f"instance_ids={discarded_ids}"
+                )
             session.send_reliable_ordered(
                 encode_discard_location_effect_batch(discarded_ids, actor_id=0),
                 track=True,
                 label="player-location-effect-discard",
             )
 
+        if not current and not discarded_ids:
+            return
+
+        snapshot_entries = tuple(
+            CharacterService._player_location_effect_info(session, visual)
+            for visual in visuals
+        )
+
+        # NewLocationEffect registers one native effect in the client manager;
+        # it does not replace the collection. Re-sending an existing ID makes
+        # RegisterLocationEffect reject it and can trip the client's
+        # LocationEffect destructor assertion. Publish only newly-created IDs.
         if not created_ids:
+            CharacterService._send_player_location_effect_info_snapshot(
+                session, snapshot_entries,
+            )
             return
 
         entries_by_owner = {}
         for instance_id in created_ids:
             visual = current_by_id[instance_id]
-            viewer_owner_actor_id = CharacterService._viewer_actor_id(
-                session, visual.owner_actor_id
+            if trace_effect_lifecycle and instance_id in created_ids:
+                starts_tick = int(visual.starts_tick) & 0xFFFFFFFF
+                expires_tick = int(visual.expires_tick) & 0xFFFFFFFF
+                duration_ticks = (expires_tick - starts_tick) & 0xFFFFFFFF
+                remaining_ticks = (expires_tick - server_tick) & 0xFFFFFFFF
+                print(
+                    "[PlayerLocationEffectLifecycle] "
+                    f"operation=create server_tick={server_tick} "
+                    f"instance_id={instance_id} "
+                    f"resource_id={visual.definition.resource_id!r} "
+                    f"skill_index={int(visual.source_skill_index)} "
+                    f"cast_id={int(visual.cast_id)} "
+                    f"starts_tick={starts_tick} expires_tick={expires_tick} "
+                    f"duration_ticks={duration_ticks} "
+                    f"remaining_ticks={remaining_ticks}"
+                )
+            entry = CharacterService._player_location_effect_info(
+                session, visual,
             )
-            entry = LocationEffectInfo(
-                instance_id=int(visual.instance_id),
-                effect_type="SphereEffect",
-                instance_guid="\0" * 16,
-                enabled=False,
-                transform_mode=2,
-                position=tuple(float(value) for value in visual.position),
-                yaw=float(visual.yaw),
-                scale=(
-                    max(1.0, float(visual.definition.aura_radius)),
-                    max(1.0, float(visual.definition.aura_height)),
-                ),
-                effect_resource_id=visual.definition.resource_id,
-                field_78=True,
-                field_79=False,
-                expires_tick=int(visual.expires_tick) & 0xFFFFFFFF,
-                ticks_per_second=round(SERVER_TICKS_PER_SECOND),
-                starts_tick=int(visual.starts_tick) & 0xFFFFFFFF,
-                values=tuple(
-                    float(value)
-                    for value in visual.definition.values
-                ),
-                strength_percent=100,
-                owner_actor_id=viewer_owner_actor_id,
-                placement=ActorPlacement(
-                    0x00010004,
-                    viewer_owner_actor_id,
-                    0,
-                    False,
-                    False,
-                ),
-                field_b0=0,
-            )
+            viewer_owner_actor_id = int(entry.owner_actor_id)
             entries_by_owner.setdefault(viewer_owner_actor_id, []).append(entry)
 
         for owner_actor_id, entries in entries_by_owner.items():
@@ -209,6 +226,68 @@ class PresenceVisualService:
                 track=True,
                 label="player-location-effect-new",
             )
+        CharacterService._send_player_location_effect_info_snapshot(
+            session, snapshot_entries,
+        )
+
+    @staticmethod
+    def _send_player_location_effect_info_snapshot(
+            session: Session, entries: tuple[LocationEffectInfo, ...],
+    ) -> None:
+        """Refresh the complete live ground-effect collection for a client."""
+
+        # LocationEffectInfo is the client's complete map snapshot. Re-send it
+        # on the one-second refresh even when no IDs changed; the client can
+        # otherwise drop a live ground aura while the server still owns it.
+        session.send_reliable_ordered(
+            encode_location_effect_info_batch(
+                LocationEffectInfoBatch(entries, actor_id=0)
+            ),
+            track=True,
+            label="player-location-effect-snapshot",
+        )
+
+    @staticmethod
+    def _player_location_effect_info(
+            session: Session, visual,
+    ) -> LocationEffectInfo:
+        """Build one viewer-relative wire value for a live ground effect."""
+
+        viewer_owner_actor_id = CharacterService._viewer_actor_id(
+            session, visual.owner_actor_id
+        )
+        return LocationEffectInfo(
+            instance_id=int(visual.instance_id),
+            effect_type="SphereEffect",
+            instance_guid="\0" * 16,
+            enabled=False,
+            transform_mode=2,
+            position=tuple(float(value) for value in visual.position),
+            yaw=float(visual.yaw),
+            scale=(
+                max(1.0, float(visual.definition.aura_radius)),
+                max(1.0, float(visual.definition.aura_height)),
+            ),
+            effect_resource_id=visual.definition.resource_id,
+            field_78=True,
+            field_79=False,
+            expires_tick=int(visual.expires_tick) & 0xFFFFFFFF,
+            ticks_per_second=round(SERVER_TICKS_PER_SECOND),
+            starts_tick=int(visual.starts_tick) & 0xFFFFFFFF,
+            values=tuple(
+                float(value) for value in visual.definition.values
+            ),
+            strength_percent=100,
+            owner_actor_id=viewer_owner_actor_id,
+            placement=ActorPlacement(
+                0x00010004,
+                viewer_owner_actor_id,
+                0,
+                False,
+                False,
+            ),
+            field_b0=0,
+        )
 
     @staticmethod
     def _reconcile_active_monster_union(combat, sessions) -> tuple[int, int]:
@@ -265,6 +344,48 @@ class PresenceVisualService:
         )
 
     @staticmethod
+    def _send_player_summon_set_despawn_to(
+            session: Session, retirements) -> None:
+        """Start the client's authored despawn clip for retiring summons."""
+
+        with session.flow_lock:
+            visible = tuple(
+                (int(actor_id), tuple(position), int(animation_ticks))
+                for actor_id, position, animation_ticks in retirements
+                if int(actor_id) in session.gameplay_summon_actor_ids
+            )
+            server_tick = (
+                int(session.gameplay_chase_server_tick) & 0xFFFFFFFF
+            )
+        if not visible:
+            return
+        commands = tuple(
+            KillServerCommand(
+                Kill(
+                    server_tick=server_tick,
+                    hit_tags=(),
+                    animation_time=animation_ticks,
+                    field_4c=0,
+                    killer_actor_id=0,
+                    position=tuple(position),
+                    skill_id=0,
+                    projectile_id=0xFFFFFFFF,
+                    # Native KillCommand +0x78 = Messaging::Kill::SetDespawn:
+                    # pause the ordinary Death clip and load
+                    # despawn/<DespawnSequence> for this actor.
+                    field_78=True,
+                ),
+                actor_id,
+            )
+            for actor_id, position, animation_ticks in visible
+        )
+        session.send_reliable_ordered(
+            encode_combat_batch(CombatBatch(commands)),
+            track=True,
+            label="player-summon-set-despawn",
+        )
+
+    @staticmethod
     def _remote_status_snapshot(
             session: Session, actor_id: int) -> StatusEffect:
         """Build only visual status state meaningful on a remote actor."""
@@ -314,6 +435,15 @@ class PresenceVisualService:
         )
         entries.extend(item_set_effects.values())
         entries.extend(socket_effects.values())
+        banned_effect_ids = (
+            CharacterService._battleground_banned_status_effect_ids(session)
+        )
+        if banned_effect_ids:
+            entries = [
+                entry for entry in entries
+                if int(getattr(entry, "effect_id", -1))
+                not in banned_effect_ids
+            ]
         return CharacterService._remap_player_status_effect(
             StatusEffect(False, tuple(entries)), actor_id
         )
@@ -407,7 +537,8 @@ class PresenceVisualService:
 
     @staticmethod
     def _send_remote_player_skill(
-            session: Session, event, viewers, source_move) -> None:
+            session: Session, event, viewers, source_move,
+            batch_collector=None) -> None:
         """Publish one caster-framed, talent-aware spell to map peers."""
 
         if len(event) >= 7:
@@ -639,6 +770,19 @@ class PresenceVisualService:
                         int(source_actor_id),
                     ),
                 )
+            if batch_collector is not None:
+                bucket = batch_collector.setdefault(
+                    id(viewer),
+                    {
+                        "viewer": viewer,
+                        "source_actor_id": int(source_actor_id),
+                        "attacks": [],
+                        "movement": (),
+                    },
+                )
+                bucket["attacks"].append(playback)
+                bucket["movement"] = movement
+                continue
             packet = encode_monster_attack_batch(
                 MonsterAttackBatch(movement, (playback,))
             )
@@ -648,6 +792,73 @@ class PresenceVisualService:
                 label=(
                     f"remote-player-skill-" f"{int(source_actor_id)}-{skill.cast_id}"
                 ),
+            )
+
+    @staticmethod
+    def _send_remote_player_skill_batch(session: Session, queued_events) -> None:
+        """Send a short burst of projectile casts as one attack batch per peer."""
+
+        collected = {}
+        for event, viewers, source_move in queued_events:
+            combat = session.gameplay_combat_state
+            viewers = tuple(
+                viewer for viewer in viewers
+                if (
+                    getattr(viewer, "connected", False)
+                    and not getattr(viewer, "gameplay_presence_departed", False)
+                    and viewer.gameplay_combat_state is combat
+                )
+            )
+            if not viewers:
+                continue
+            CharacterService._send_remote_player_skill(
+                session, event, viewers, source_move,
+                batch_collector=collected,
+            )
+        for bucket in collected.values():
+            viewer = bucket["viewer"]
+            attacks = tuple(bucket["attacks"])
+            movements = tuple(bucket["movement"])
+            source_actor_id = int(bucket["source_actor_id"])
+            # Keep each message comfortably below RakNet's datagram limit.
+            # A batch still reaches the viewer in one receive turn, while
+            # longer bursts retain their original order across several frames.
+            for start in range(0, len(attacks), 4):
+                group = attacks[start:start + 4]
+                movement = movements if start == 0 else ()
+                packet = encode_monster_attack_batch(
+                    MonsterAttackBatch(movement, group)
+                )
+                first_cast = getattr(group[0].value, "cast_id", 0)
+                last_cast = getattr(group[-1].value, "cast_id", first_cast)
+                viewer.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label=(
+                        f"remote-player-skill-batch-{source_actor_id}-"
+                        f"{first_cast}-{last_cast}"
+                    ),
+                )
+
+    @staticmethod
+    def _flush_remote_player_skill_batch(session: Session) -> None:
+        """Flush eligible casts deferred by the ordered gameplay dispatcher."""
+
+        lock = getattr(session, "gameplay_remote_skill_batch_lock", None)
+        if lock is None:
+            return
+        with lock:
+            pending = getattr(session, "gameplay_remote_skill_batch", None)
+            if not pending:
+                return
+            queued_events = tuple(pending)
+            pending.clear()
+        if (
+            session.connected
+            and not getattr(session, "gameplay_presence_departed", False)
+        ):
+            CharacterService._send_remote_player_skill_batch(
+                session, queued_events,
             )
 
     @staticmethod
@@ -746,21 +957,26 @@ class PresenceVisualService:
         visuals: dict[int, RemoteEquipmentVisual] = {}
         hidden_skins = hidden_skins or {}
         for item_id, slots in sorted(inventory.equipment_slots.items()):
-            visible_slots = tuple(int(slot) for slot in slots if 0 <= int(slot) <= 7)
+            visible_slots = tuple(sorted(
+                int(slot) for slot in slots if 0 <= int(slot) <= 7
+            ))
             if not visible_slots:
                 continue
             item = items_by_id.get(int(item_id))
             if item is None:
                 continue
             item_skin = str(item.field_f8 or item.field_80 or "")
-            visible_slots = tuple(
-                slot for slot in visible_slots
+            visible_slot_indices = tuple(
+                (index, slot)
+                for index, slot in enumerate(visible_slots)
                 if not (
-                    (hidden_skin := str(hidden_skins.get(12 if slot == 7 else slot, "")))
+                    (hidden_skin := str(
+                        hidden_skins.get(12 if slot == 7 else slot, "")
+                    ))
                     and (not item_skin or hidden_skin == item_skin)
                 )
             )
-            if not visible_slots:
+            if not visible_slot_indices:
                 continue
             try:
                 skin = self.static_database.remote_equipment_skin(
@@ -769,12 +985,28 @@ class PresenceVisualService:
                 )
             except (OSError, ValueError, CharacterSelectionError):
                 continue
+            # Some equipment is made from multiple graphics. Ranger two-hand
+            # bows, for example, author ``bow;quiver`` and occupy both hand
+            # slots. RemotePlayerInfo expects the bow in slot 5 and quiver in
+            # slot 6; sending the semicolon-delimited database value as one
+            # skin makes both graphics fail to load on other clients.
+            skin_parts = tuple(
+                part.strip() for part in str(skin).split(";") if part.strip()
+            )
+            if not skin_parts:
+                continue
             color = item_tint(item)
-            for slot in visible_slots:
+            for index, slot in visible_slot_indices:
                 # RemotePlayerInfo's additional-skin slots 0..7 are the
                 # visible helmet, shoulders, torso, gloves, boots, both hands
                 # and cloak. Accessories do not create actor geometry.
-                visuals[slot] = RemoteEquipmentVisual(slot, (skin,), color)
+                if len(skin_parts) == len(visible_slots):
+                    slot_skins = (skin_parts[index],)
+                else:
+                    slot_skins = skin_parts
+                visuals[slot] = RemoteEquipmentVisual(
+                    slot, slot_skins, color
+                )
         return tuple(visuals[slot] for slot in sorted(visuals))
 
     def _remote_equipment_effect_sequences(
@@ -867,6 +1099,14 @@ class PresenceVisualService:
         ordinary friendly monsters.  Sending the turret-only pre-registration
         commands for those actors makes the client consume movement/state for
         an actor that does not exist yet and stops the ordered stream.
+
+        Mobile summons register their ``NewMonster`` before the vicinity
+        announcement, the same order the champion path in
+        ``services/world.py`` documents: ``ActorsEnterVicinity`` creates the
+        client's placeholder for the announced id, and a ``NewMonster`` that
+        arrives afterwards is treated as a duplicate registration and dropped
+        silently.  The placeholder is not a combat actor, so hits aimed at the
+        summon are discarded as an unknown actor id.
         """
 
         if spawn.discarded_actor_ids:
@@ -896,15 +1136,14 @@ class PresenceVisualService:
                         track=True,
                         label=f"player-summon-prepare-{actor_id}",
                     )
-                vicinity_packet = encode_actors_enter_vicinity_batch(
-                    group.vicinity
-                )
-                session.send_reliable_ordered(
-                    vicinity_packet,
-                    track=True,
-                    label=f"player-summon-vicinity-{actor_id}",
-                )
-                if stationary_construction:
+                    vicinity_packet = encode_actors_enter_vicinity_batch(
+                        group.vicinity
+                    )
+                    session.send_reliable_ordered(
+                        vicinity_packet,
+                        track=True,
+                        label=f"player-summon-vicinity-{actor_id}",
+                    )
                     # Retail publishes this stationary transform between
                     # vicinity registration and NewMonster; its second
                     # orientation value fixes a turret's sustained-fire
@@ -941,13 +1180,33 @@ class PresenceVisualService:
                         track=True,
                         label=f"player-summon-transform-{actor_id}",
                     )
-                CharacterService._send_monster_spawn_batch(
-                    session,
-                    group.spawn_batch,
-                    label=f"player-summon-spawn-{actor_id}",
-                )
+                    CharacterService._send_monster_spawn_batch(
+                        session,
+                        group.spawn_batch,
+                        label=f"player-summon-spawn-{actor_id}",
+                    )
+                else:
+                    # Register the mobile summon before ActorsEnterVicinity
+                    # creates the client's placeholder for the same id.
+                    CharacterService._send_monster_spawn_batch(
+                        session,
+                        group.spawn_batch,
+                        label=f"player-summon-spawn-{actor_id}",
+                    )
+                    session.send_reliable_ordered(
+                        encode_actors_enter_vicinity_batch(group.vicinity),
+                        track=True,
+                        label=f"player-summon-vicinity-{actor_id}",
+                    )
                 with session.flow_lock:
                     session.gameplay_summon_actor_ids.add(actor_id)
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] published player summon "
+                    f"actor={actor_id} "
+                    f"template={summon.definition.monster_template_id!r} "
+                    f"owner={summon.owner_actor_id} "
+                    f"order={'prepare-vicinity-transform-spawn' if stationary_construction else 'spawn-then-vicinity'}"
+                )
 
     @staticmethod
     def _summon_group_for_session(session, summon, group):

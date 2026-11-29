@@ -911,6 +911,24 @@ except (TypeError, ValueError):
 def server_time():
     return (time.perf_counter_ns() - _SERVER_CLOCK_ORIGIN_NS) // 1_000_000
 
+
+def server_clock_tick(now: float | None = None) -> int:
+    """Return the shared 25 Hz game tick on the server's monotonic clock.
+
+    The same clock origin is passed to map workers, so sessions on separate
+    processes receive the same tick. ``now`` accepts a ``perf_counter()``
+    sample so a caller can use one clock reading for a whole update.
+    """
+
+    if now is None:
+        milliseconds = server_time()
+    else:
+        milliseconds = (
+            int(float(now) * 1_000_000_000) - _SERVER_CLOCK_ORIGIN_NS
+        ) // 1_000_000
+    return (milliseconds // 40) & 0xFFFFFFFF
+
+
 def pack_addr(ip: str, port: int) -> bytes:
     raw_ip = socket.inet_aton(ip)
     encoded_ip = bytes(byte ^ 0xff for byte in raw_ip)

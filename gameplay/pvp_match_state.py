@@ -235,6 +235,7 @@ class PVPMatch:
         self.winning_team = 0
         self.round_eliminated: set[int] = set()
         self.round_damage_dealt: dict[int, int] = {}
+        self.round_overtime_started = False
         # Both duelists can initialize the arena concurrently, before either
         # socket is presence-ready. Keep their player-only combat world on the
         # match itself so that readiness timing cannot create two isolated
@@ -334,6 +335,7 @@ class PVPMatch:
         with self.lock:
             self.round_eliminated.clear()
             self.round_damage_dealt.clear()
+            self.round_overtime_started = False
 
     # -- scoring -----------------------------------------------------------
 

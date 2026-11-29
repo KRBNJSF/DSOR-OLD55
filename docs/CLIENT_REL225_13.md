@@ -59,13 +59,16 @@ R225 session. The purchase count is not overwritten, so a later R261 session
 can restore its saved layouts.
 
 The R225 `ClientPlayerManager` handler at `0x1401c9d4c` distinguishes an
-event's active state from its scheduled state: flag 0 is passed to the manager
-state setter, while flag 3 is passed to `EventSystem::SetupGameEvent` and
-`SetGameEventScheduled` (REA evidence
-`ev_c8248f899baadd7fc332860410fdcca3ad7d078a26e9779dae53453d004dc924`). The
-catalog projection now sets flag 3 for every non-expired scheduled event and
-keeps flag 0 tied to its active time window. This allows upcoming events to
-reach the client's scheduled-event UI without marking them active early.
+event's active state from its scheduled state: flag 0 is passed to
+`EventSystem::SetGameEventActive` (which stores `event+0x11`), while flag 3 is
+passed to `EventSystem::SetupGameEvent` and `SetGameEventScheduled` (which
+stores `event+0x358`). The events window builds its tab strip in two passes
+(`EventProgressWidget::UpdateTabs` at `0x1403b5ad8`): it first appends one tab
+per entry whose `+0x11` is set, then continues the same strip with time-sorted
+tabs for entries whose `+0x358` is set. Setting both flags on one event
+therefore rendered the same event twice, so the catalog projection now sets
+flag 3 only for events whose state is `upcoming`; active events carry flag 0
+alone and keep their single tab.
 
 The R225 table maps `MoveCommand` to `0x005e` and
 `CraftingResultAcceptanceCommand` to `0x005d`. `MoveCommand` has a 15-byte body
@@ -476,3 +479,43 @@ whose slot already agrees untouched. `tests/test_character_roster.py` asserts
 every served entry resolves to the slot its name promises and that no two
 entries share one slot. The database keeps the legacy contents, so a later
 client-data sync cannot reintroduce the collision.
+
+## R225 event command layouts (2026-11-28)
+
+Static inspection of the same release225_13 executable (SHA-256
+`ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f`) recovered
+the event command bodies and found one server mismatch.
+
+- `EventUpdateCommand` (`0x00dc`, id 220): `Encode` `0x140887790` hands off to
+  `0x140883068`, which writes a `u32` count and then record writer
+  `0x140961578`: `u32` event id, u16-prefixed name, four 1-bit flags, and,
+  when flag 1 is clear, two six-word date/time structs plus a `u32`-counted
+  u16-string tag list. The server codec already matches this; flag 0 carries
+  the active state and flag 3 the scheduled state, and exactly one of them is
+  set per event (both set duplicates the events-window tab).
+- `EventProgressInfoCommand` (id 223): `Encode` `0x140841260` writes a `u32`
+  count; record writer `0x14095bbb4` writes `u32` event id and exactly three
+  `u32` values. `Decode` `0x14083e718` reads them through `0x14095bb68` with
+  defaults `{0, -1, -1}`. The server previously wrote four values (the later
+  build's reward-group field), so the client consumed the fourth word as the
+  next record's event id and every following entry shifted. The R225 codec now
+  reads and writes three values (`amount`, `level`, `currency level`); other
+  builds keep four. `tests/test_event_progress_wire.py` pins the three-value
+  body and rejects a four-value record under R225.
+- `EventParticipationInfoCommand` (id 222): `u32` count, then `u32` event id
+  and a 1-bit flag per entry. Matches the server codec.
+- `EventProgressChangedCommand` (id 224): four plain `u32` words. The R225
+  branch already sends `(event_id, amount, level, currency level)`; the field
+  order is inferred from the progress-info record, not live-captured.
+- `NotificationCommand` (id 135): a `u8` type selects the union. Type 1 writes
+  a `u16` count of 0x68-byte records through `0x140760318`: `u8` kind, a
+  u16-length 16-byte GUID blob, three `u32` values and two u16-prefixed
+  strings. This matches `_write_notification_body`. Type 2 is the client
+  acknowledgement (subtype plus payload fields). The binary still contains
+  `ClientEventNotificationHandler`, `eventId` and `templateId`, and
+  `_Template_Notifications` keeps `eventnonpersistent` at row 8 (kind 7), so
+  the current popup kind and payload remain valid for this build.
+
+`tools/check_rel225_bootstrap.py` still builds and decodes the complete
+246-command initialization batch (363281 bits) with the corrected progress
+record.

@@ -26,6 +26,9 @@ from dso_server.protocol.pvp_match_protocol import (
     MATCH_MODE_LAST_MAN_STANDING_8FFA,
 )
 from dso_server.gameplay.player_skill_timing import reset_player_skill_timing
+from dso_server.gameplay.pvp_objectives import (
+    battleground_banned_status_effect_ids,
+)
 
 from dso_server.gameplay.map_status_effects import (
     map_status_effect_definitions,
@@ -43,6 +46,14 @@ from dso_server.gameplay.pvp_match_state import (
     MatchPhase,
     PVPMatch,
 )
+from dso_server.gameplay.status_modifier_runtime import (
+    evaluate_active_status_modifiers,
+    load_status_modifier_catalog,
+    snapshot_player_modifier_sources,
+)
+
+MATCH_HEALTH_DRAIN_INTERVAL_SECONDS = 3.0
+MATCH_HEALTH_DRAIN_FRACTION = 0.05
 
 @lru_cache(maxsize=16)
 def _round_effects(database_path: str, start: bool = False):
@@ -80,6 +91,30 @@ class BattlegroundService(BattlegroundObjectiveService):
         # services/battleground_objectives.py.
         CharacterService._handle_objective_event_command(self, s, payload)
 
+    @staticmethod
+    def _match_honor_earned(server, entry, rounds_played: int, *, match_won: bool) -> int:
+        """Apply the participant's active Fame HonorGain modifiers to a match award."""
+
+        base = entry.honor_earned(rounds_played, match_won=match_won)
+        session = getattr(entry, "session", None)
+        if session is None or base <= 0:
+            return base
+        with session.flow_lock:
+            sources = snapshot_player_modifier_sources(session)
+        banned_ids = CharacterService._battleground_banned_status_effect_ids(
+            session
+        )
+        if banned_ids:
+            sources = tuple(
+                source for source in sources
+                if int(getattr(source, "effect_id", -1)) not in banned_ids
+            )
+        modifiers = evaluate_active_status_modifiers(
+            load_status_modifier_catalog(server.static_database_path),
+            sources,
+        )
+        return modifiers.honor_for_event(base)
+
     # ------------------------------------------------------------------
     # rounds
     # ------------------------------------------------------------------
@@ -109,6 +144,14 @@ class BattlegroundService(BattlegroundObjectiveService):
             # Keep the server's own idea of where this player is in step; the
             # client's next MoveCommand will confirm it.
             s.gameplay_spawn_position = entry.arena_position
+            # ForceTransform resolves its target in the current map's actor
+            # table. PlayerReady/NewPlayer registered the local player under
+            # this assigned world actor id; the self-scoped id 1 does not
+            # identify that actor on the arena map.
+            actor_id = int(
+                getattr(s, "gameplay_remote_actor_id", 0)
+                or LOCAL_PLAYER_ACTOR_ID
+            )
             frame = getattr(s, "gameplay_coordinate_frame", None)
             if frame is not None:
                 s.gameplay_last_move = Move.from_values(
@@ -123,9 +166,64 @@ class BattlegroundService(BattlegroundObjectiveService):
             s,
             encode_force_transform_batch(
                 ForceTransform(entry.arena_position, entry.arena_heading),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=actor_id,
             ),
             label="pvp-arena-transform",
+        )
+
+    @staticmethod
+    def _suppress_battleground_banned_effects(server, s: Session) -> None:
+        """Remove DB-banned active effect visuals when a player enters a match.
+
+        The status sources remain in session state so temporary buffs keep
+        their original expiry and return after the arena. Combat and modifier
+        reads filter their effects while ``gameplay_match`` is set.
+        """
+
+        match = getattr(s, "gameplay_match", None)
+        if match is None:
+            return
+        banned_ids = battleground_banned_status_effect_ids(
+            str(server.static_database_path), match.battleground_id,
+        )
+        if not banned_ids:
+            return
+        with s.flow_lock:
+            sources = [
+                *tuple(s.gameplay_persistent_status_effects.values()),
+                *tuple(s.gameplay_item_set_effects.values()),
+                *tuple(s.gameplay_socket_effects.values()),
+                *(entry for entry, _expiry in tuple(
+                    s.gameplay_runtime_status_effects.values()
+                )),
+                *(entry for entry, _expiry in tuple(
+                    s.gameplay_victim_status_effect_instances.values()
+                )),
+            ]
+        removed = {}
+        for entry in sources:
+            if (not hasattr(entry, "effect_id")
+                    or not hasattr(entry, "field_04")
+                    or int(entry.effect_id) not in banned_ids):
+                continue
+            removed.setdefault(int(entry.field_04), entry)
+        if not removed:
+            return
+        value = StatusEffect(False, tuple(replace(
+            entry, has_details=False, values=(), field_25=False,
+            field_39=False, field_38=False, field_3c=0xFF, shape_values=(),
+        ) for entry in removed.values()))
+        server._send_pvp(
+            s,
+            encode_status_effect_batch(
+                value, actor_id=LOCAL_PLAYER_ACTOR_ID,
+            ),
+            label="pvp-banned-status-groups",
+        )
+        if s.gameplay_presence_callback is not None:
+            s.gameplay_presence_callback(s, ("status_effects", (value,)))
+        CharacterService._refresh_player_combat_vitals(
+            s, inventory_changed=False,
         )
 
     def _begin_match_round(self, match: PVPMatch) -> None:
@@ -221,6 +319,96 @@ class BattlegroundService(BattlegroundObjectiveService):
             f"({match.round_duration_ticks} ticks, "
             f"{match.round_deadline_seconds():.0f}s)"
         )
+
+    @staticmethod
+    def _tick_match_health_drain(server, match: PVPMatch,
+                                 generation: int) -> None:
+        """Remove five percent of each 1v1 participant's current health."""
+
+        with match.lock:
+            if (match.phase != MatchPhase.RUNNING
+                    or generation != match.info_generation
+                    or match.match_mode != MATCH_MODE_BEST_OF_3_1V1
+                    or not match.round_overtime_started):
+                return
+            participants = tuple(match.participants)
+
+        for entry in participants:
+            with match.lock:
+                if (match.phase != MatchPhase.RUNNING
+                        or generation != match.info_generation):
+                    break
+            session = entry.session
+            if session is None or getattr(session, "gameplay_match", None) is not match:
+                continue
+            combat = getattr(session, "gameplay_combat_state", None)
+            actor_id = int(getattr(session, "gameplay_remote_actor_id", 0) or 0)
+            if combat is None or actor_id <= 0:
+                continue
+            with session.flow_lock:
+                if session.gameplay_death_pending:
+                    continue
+                inventory = session.gameplay_inventory
+                chase_tick = int(session.gameplay_chase_server_tick)
+                last_event_tick = int(session.gameplay_last_heal_server_tick)
+                position = getattr(session, "gameplay_spawn_position", None)
+                if position is None:
+                    position = (0.0, 0.0, 0.0)
+            with combat.lock:
+                health = combat.player_health.get(actor_id)
+                if health is None or int(health[0]) <= 0:
+                    continue
+                previous = int(health[0])
+                maximum = max(1, int(health[1]))
+                damage = max(
+                    1, int(round(previous * MATCH_HEALTH_DRAIN_FRACTION)),
+                )
+                current = max(0, previous - damage)
+                health[0] = current
+
+            server_tick = max(chase_tick, last_event_tick + 1) & 0xFFFFFFFF
+            with session.flow_lock:
+                if inventory is not None:
+                    inventory.health_points = float(current)
+                session.gameplay_last_heal_server_tick = server_tick
+            resolution = DamageResolution(
+                target_actor_id=actor_id,
+                attacker_actor_id=actor_id,
+                current_health=current,
+                maximum_health=maximum,
+                damage=previous - current,
+                killed=current <= 0,
+                position=tuple(float(value) for value in position),
+                server_tick=server_tick,
+                hit_tags=(0,),
+                skill_index=-1,
+                source_actor_id=actor_id,
+                periodic_damage=True,
+            )
+            callback = getattr(session, "gameplay_presence_callback", None)
+            if callback is not None:
+                callback(session, ("pvp_combat_resolution", resolution))
+            else:
+                CharacterService._send_combat_resolution(
+                    session,
+                    resolution,
+                    label="pvp-arena-health-drain",
+                    include_item_set_procs=False,
+                )
+            if resolution.killed:
+                CharacterService._report_match_kill(server, None, session)
+
+        with match.lock:
+            still_running = (
+                match.phase == MatchPhase.RUNNING
+                and generation == match.info_generation
+            )
+        if still_running:
+            CharacterService._arm_match_timer(
+                server, match, "health-drain",
+                MATCH_HEALTH_DRAIN_INTERVAL_SECONDS,
+                CharacterService._tick_match_health_drain,
+            )
 
     @staticmethod
     def _broadcast_round_message(server, match, message_type, value):
@@ -449,6 +637,7 @@ class BattlegroundService(BattlegroundObjectiveService):
         sessions = tuple(p.session for p in match.participants if p.session is not None)
         worlds = {}
         for session in sessions:
+            CharacterService._suppress_battleground_mount_pet(session)
             CharacterService._clear_battleground_mercenary_effects(
                 server, session,
             )
@@ -652,6 +841,23 @@ class BattlegroundService(BattlegroundObjectiveService):
                 server, match, CharacterService._objective_timeout_winner(match),
             )
             return
+        if match.match_mode == MATCH_MODE_BEST_OF_3_1V1:
+            # The 1v1 poison starts only after the displayed round timer has
+            # reached zero. It then ticks every three seconds until a player
+            # is eliminated; it must not run during the two-minute round.
+            with match.lock:
+                if (match.phase != MatchPhase.RUNNING
+                        or generation != match.info_generation
+                        or match.round_overtime_started):
+                    return
+                match.round_overtime_started = True
+            server._broadcast_match_info(match)
+            CharacterService._arm_match_timer(
+                server, match, "health-drain",
+                MATCH_HEALTH_DRAIN_INTERVAL_SECONDS,
+                CharacterService._tick_match_health_drain,
+            )
+            return
         with match.lock:
             if match.phase != MatchPhase.RUNNING:
                 return
@@ -845,7 +1051,10 @@ class BattlegroundService(BattlegroundObjectiveService):
         # result panel opens; a drawn objective match names no winner.
         CharacterService._cleanup_match_objectives(server, match)
         over = encode_match_over(MatchOver(
-            server_tick=match.tick(),
+            # Retail's captured PVPMatchOver carries zero in this field. The
+            # match-local clock is not the client's tick base and can leave
+            # its result-state transition with an invalid timestamp.
+            server_tick=0,
             winning_team=winning_team,
             flag=False,
         ))
@@ -854,7 +1063,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             if session is None:
                 continue
             won = entry.team == winning_team
-            honor = entry.honor_earned(rounds, match_won=won)
+            honor = CharacterService._match_honor_earned(
+                server, entry, rounds, match_won=won,
+            )
             total = int(getattr(session, "gameplay_honor_points", 0))
             if credit:
                 with session.flow_lock:
@@ -1036,6 +1247,7 @@ class BattlegroundService(BattlegroundObjectiveService):
         with s.flow_lock:
             s.gameplay_match = None
             s.gameplay_match_team = None
+        CharacterService._restore_battleground_mount(s)
         if match is None or character_id is None:
             CharacterService._clear_flag_carrier_effects(self, s)
             return
@@ -1083,6 +1295,7 @@ class BattlegroundService(BattlegroundObjectiveService):
             s.gameplay_match_queue_entry = None
             s.gameplay_match = None
             s.gameplay_match_team = None
+        CharacterService._restore_battleground_mount(s)
         if match is None:
             return
         with match.lock:
@@ -1139,9 +1352,10 @@ class BattlegroundService(BattlegroundObjectiveService):
                     )
                     if entry.character_id == viewer_id:
                         actor_id = LOCAL_PLAYER_ACTOR_ID
-                    honor = entry.honor_earned(
-                        rounds, match_won=(match.phase == MatchPhase.OVER
-                                           and entry.team == match.winning_team),
+                    honor = CharacterService._match_honor_earned(
+                        self, entry, rounds,
+                        match_won=(match.phase == MatchPhase.OVER
+                                   and entry.team == match.winning_team),
                     )
                     rows.append(MatchPlayer(
                         actor_id=actor_id,

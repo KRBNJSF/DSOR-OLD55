@@ -175,9 +175,13 @@ class LootPresenceService:
         elite_max_gems = gem_cfg.get("elite_max_count", 4)
         monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
         is_boss_mob = bool(
-            (profile is not None and profile.rank_kind in {"boss", "worldboss"})
+            (
+                profile is not None
+                and str(getattr(profile, "rank_kind", "")).casefold().startswith(
+                    ("boss", "worldboss")
+                )
+            )
             or str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
-            or "boss" in str(getattr(monster, "template_id", "")).casefold()
         )
         boss_drops = ()
         if is_boss_mob:

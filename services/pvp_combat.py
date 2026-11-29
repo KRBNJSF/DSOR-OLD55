@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import math
+import sqlite3
+from pathlib import Path
+
 from dso_server.runtime.context import *
 from dso_server.gameplay.combat_entities import (
     CombatEntity,
+    ORBITING_MOTION_TYPES,
+    bullet_flight_reach,
     impact_status_effects,
+    plan_entity_skill,
     scaled_skill_damage,
 )
 from dso_server.runtime.gameplay_scheduler import GameplayDeadlineHandle
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.pvp_match_state import MatchPhase
+from dso_server.gameplay.status_modifier_runtime import (
+    evaluate_active_status_modifiers,
+    load_status_modifier_catalog,
+    parse_modifier_program,
+)
 from dso_server.gameplay.local_combat_state import (
+    PLAYER_PROJECTILE_COLLISION_RADIUS,
+    SERVER_TICKS_PER_SECOND,
     damage_type_ids,
     deterministic_combat_roll,
     parse_disabled_actor_features,
@@ -20,6 +34,104 @@ from dso_server.gameplay.local_combat_state import (
 
 class PVPCombatService:
     """Validate, schedule, and resolve player-versus-player skill hits."""
+
+    @staticmethod
+    def _pvp_kill_player_talent_effects(
+        s: Session, combat, *, cast_id: int, server_tick: int,
+    ) -> None:
+        """Resolve Fame's authored On:KillPlayer heals and buffs for the killer."""
+
+        sources = CharacterService._active_skill_modifier_sources(s)
+        source_ids = tuple(sorted({
+            int(source.effect_id) for source in sources
+            if hasattr(source, "effect_id")
+        }))
+        if not source_ids:
+            return
+        path = combat.encounter.static_database_path
+        definitions_by_id = {}
+        with sqlite3.connect(
+            f"file:{Path(path).as_posix()}?mode=ro", uri=True,
+        ) as database:
+            visited = set()
+
+            def visit(resource_id: str, depth: int) -> None:
+                if depth > 8 or resource_id.casefold() in visited:
+                    return
+                visited.add(resource_id.casefold())
+                row = database.execute(
+                    "SELECT COALESCE(StartModifiers, '') "
+                    "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
+                    (resource_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                for instruction in parse_modifier_program(str(row[0] or "")):
+                    args = instruction.arguments
+                    if (
+                        instruction.kind.casefold() != "actorstatuseffect"
+                        or len(args) < 2
+                        or not args[0].casefold().startswith("add")
+                    ):
+                        continue
+                    metadata = {
+                        name.strip().casefold(): value.strip()
+                        for name, separator, value in (
+                            token.partition(":") for token in args[2:]
+                        ) if separator
+                    }
+                    event = "".join(
+                        char for char in metadata.get("on", "immediate").casefold()
+                        if char.isalnum()
+                    )
+                    child_id = args[1].split(",", 1)[0].strip()
+                    if event == "killplayer":
+                        event_definitions = LocalCombatState._load_victim_status_effects(
+                            database, ",".join(args[1:]),
+                            default_trigger="immediate",
+                        )
+                        for definition in event_definitions:
+                            resolved = replace(definition, trigger="immediate")
+                            if combat._effect_applies(
+                                resolved, cast_id=int(cast_id), killed=True,
+                            ):
+                                definitions_by_id[int(resolved.effect_id)] = resolved
+                    elif event in {"", "immediate", "skillstart", "enterpvp"}:
+                        visit(child_id, depth + 1)
+
+            by_id = {
+                int(row[0]): str(row[1])
+                for row in database.execute(
+                    "SELECT rowid - 1, Id FROM _Template_StatusEffect"
+                )
+            }
+            for effect_id in source_ids:
+                resource_id = by_id.get(effect_id)
+                if resource_id:
+                    visit(resource_id, 0)
+
+        definitions = tuple(definitions_by_id.values())
+        if not definitions:
+            return
+        instant_heals = tuple(
+            replace(definition, duration_ticks=0)
+            for definition in definitions
+            if "currhealthpoints" in definition.modifier_kinds
+        )
+        if instant_heals:
+            CharacterService._apply_player_instant_status_healing(
+                s, instant_heals,
+            )
+        timed_buffs = tuple(
+            definition for definition in definitions
+            if int(definition.duration_ticks) > 0
+            and "currhealthpoints" not in definition.modifier_kinds
+        )
+        if timed_buffs:
+            CharacterService._send_player_skill_status_effects(
+                s, timed_buffs, server_tick=int(server_tick),
+                label="pvp-kill-player-talent-effects",
+            )
 
     @staticmethod
     def _pvp_round_token(s):
@@ -451,6 +563,14 @@ class PVPCombatService:
         )
         combat = s.gameplay_combat_state
         if pvp:
+            banned_effect_ids = (
+                CharacterService._battleground_banned_status_effect_ids(s)
+            )
+            if banned_effect_ids:
+                definitions = tuple(
+                    definition for definition in definitions
+                    if int(definition.effect_id) not in banned_effect_ids
+                )
             tuned = []
             for definition in definitions:
                 duration = int(definition.duration_ticks)
@@ -484,8 +604,19 @@ class PVPCombatService:
         evaluation = getattr(
             s, "gameplay_socket_effect_evaluation", None
         )
+        active_status_modifiers = evaluate_active_status_modifiers(
+            load_status_modifier_catalog(
+                getattr(
+                    getattr(combat, "encounter", None),
+                    "static_database_path",
+                    DEFAULT_STATIC_DB_PATH,
+                )
+            ),
+            CharacterService._active_skill_modifier_sources(s),
+        )
         has_duration_rules = bool(
             getattr(evaluation, "status_group_durations", ())
+            or active_status_modifiers.status_group_durations
         )
         if combat is None:
             return tuple(definitions)
@@ -515,6 +646,16 @@ class PVPCombatService:
                         ),
                     ),
                 )
+            talent_duration = active_status_modifiers.status_group_duration(
+                groups
+            )
+            if talent_duration.absolute != 0.0 or talent_duration.relative != 0.0:
+                definition = replace(
+                    definition,
+                    duration_ticks=talent_duration.apply(
+                        int(definition.duration_ticks), minimum=0
+                    ),
+                )
             result.append(definition)
         return CharacterService._player_crowd_control_returns(
             s, combat, result, pvp=pvp
@@ -533,11 +674,15 @@ class PVPCombatService:
         # re-entering that non-reentrant lock. Impact/round cleanup owns cache
         # mutation; expired entries never participate in this snapshot.
         now = time.perf_counter()
+        banned_effect_ids = (
+            CharacterService._battleground_banned_status_effect_ids(target)
+        )
         return tuple(
             entry
             for (entry_actor_id, _effect_id), (entry, expires_at)
             in tuple(target.gameplay_victim_status_effect_instances.items())
             if int(entry_actor_id) == int(actor_id) and float(expires_at) > now
+            and int(getattr(entry, "effect_id", -1)) not in banned_effect_ids
         )
 
     @staticmethod
@@ -586,16 +731,238 @@ class PVPCombatService:
                 continue
             actor_id = int(actor_id)
             impact_count = getattr(geometry, "impact_count", 1)
+            contact_radius = None
             if geometry is not None:
                 victim = CharacterService._active_pvp_victim_modifier_sources(
                     owner, actor_id=actor_id if CharacterService._pvp_actor_is_summon(owner, actor_id)
                     else CharacterService._pvp_player_actor_id(owner))
                 if victim:
                     impact_count = getattr(combat._modified_player_skill_geometry(geometry, victim), "impact_count", 1)
+                velocity = float(geometry.projectile_velocity) / max(
+                    0.01, float(geometry.skill_timing_multiplier),
+                )
+                contact_radius = combat._player_projectile_contact_radius(
+                    0.75, geometry.projectile_radius, geometry.player_width,
+                    velocity,
+                )
             accepted.append((actor_id, tuple(position), owner))
             entities.append(CombatEntity(actor_id, frame.wire_to_world(position), 0.75,
-                                         impact_count=impact_count))
+                                         impact_count=impact_count,
+                                         target_radius=0.75,
+                                         projectile_contact_radius=contact_radius))
         return tuple(accepted), tuple(entities)
+
+    @staticmethod
+    def _pvp_projectile_contact_state(
+            combat, geometry, *, origin, direction, target_position,
+            projectile_started_at, now, target_radius=0.75,
+    ):
+        """Check whether a straight player projectile has reached an actor.
+
+        Return ``(hit, remaining_seconds)``. A target that has moved forward
+        along the flight path can still be hit, so the deadline is advanced to
+        the real contact time instead of accepting or discarding stale cast
+        coordinates.
+        """
+
+        if str(getattr(geometry, "motion_type", "Straight")).casefold() != "straight":
+            return True, 0.0
+        velocity = float(geometry.projectile_velocity) / max(
+            0.01, float(geometry.skill_timing_multiplier),
+        )
+        if velocity <= 1e-6:
+            return True, 0.0
+        length = math.hypot(float(direction[0]), float(direction[2]))
+        if length <= 1e-6:
+            return False, 0.0
+        aim_x, aim_z = float(direction[0]) / length, float(direction[2]) / length
+        dx = float(target_position[0]) - float(origin[0])
+        dz = float(target_position[2]) - float(origin[2])
+        forward = dx * aim_x + dz * aim_z
+        miss = abs(dx * aim_z - dz * aim_x)
+        radius = combat._player_projectile_contact_radius(
+            target_radius, geometry.projectile_radius, geometry.player_width,
+            velocity,
+        )
+        maximum_range = bullet_flight_reach(geometry)
+        if maximum_range is None:
+            maximum_range = max(
+                float(geometry.attack_range), float(geometry.projectile_range),
+            )
+        if (
+            miss > radius
+            or forward < -radius
+            or forward - radius > maximum_range
+        ):
+            return False, 0.0
+
+        # StaticCollision stops the same projectile at map geometry. Recheck
+        # its lane at impact so a stale cast-time target cannot receive damage
+        # through a wall.
+        if (
+            getattr(geometry, "static_collision", False)
+            and str(getattr(geometry, "motion_type", "Straight")).casefold()
+            not in ORBITING_MOTION_TYPES
+        ):
+            static_reach = combat._bullet_static_reach(geometry.start_offset)
+            if static_reach is not None:
+                clear = static_reach(origin, target_position)
+                actual = math.dist(tuple(origin[:3]), tuple(target_position[:3]))
+                if clear + radius < actual:
+                    return False, 0.0
+
+        offset = max(0.0, -float(geometry.start_offset[2]))
+        progress = offset + max(0.0, float(now) - float(projectile_started_at)) * velocity
+        step_distance = velocity / SERVER_TICKS_PER_SECOND
+        contact_entry = max(0.0, forward - radius)
+        contact_exit = min(maximum_range, forward + radius)
+        if progress + step_distance < contact_entry:
+            return False, max(0.0, (contact_entry - progress) / velocity)
+        if progress > contact_exit + step_distance:
+            return False, 0.0
+        return True, 0.0
+
+    @staticmethod
+    def _pvp_skill_impact_status(pending, target_position, *, now):
+        """Revalidate the planned PvP impact against the impact-time position."""
+
+        geometry = getattr(pending, "impact_geometry", None)
+        if geometry is None:
+            # Compatibility for non-skill periodic hits and older callers
+            # which construct a pending record directly.
+            return True, 0.0
+        combat = pending.combat
+        actor_id = int(pending.target_actor_id)
+        target_entity = CombatEntity(
+            actor_id, tuple(float(value) for value in target_position), 0.75,
+            impact_count=max(1, int(getattr(geometry, "impact_count", 1))),
+            target_radius=0.75,
+            projectile_contact_radius=combat._player_projectile_contact_radius(
+                0.75, geometry.projectile_radius, geometry.player_width,
+                float(geometry.projectile_velocity) / max(
+                    0.01, float(geometry.skill_timing_multiplier),
+                ),
+            ),
+        )
+        origin = pending.impact_origin
+        direction = pending.impact_direction
+        projectile = bool(pending.impact_projectile)
+        point = pending.impact_point
+        contact_kind = str(getattr(pending, "contact_kind", "direct"))
+
+        if contact_kind in {"splash", "reproduction"}:
+            center_id = int(getattr(pending, "contact_center_actor_id", 0) or 0)
+            center_session = getattr(pending, "contact_center_session", None)
+            center_kind = str(getattr(pending, "contact_center_kind", ""))
+            if not center_id or not center_kind:
+                return False, 0.0
+            center_radius = 0.75
+            if center_kind == "summon":
+                with combat.lock:
+                    center_summon = combat.player_summons.get(center_id)
+                    center_position = (
+                        tuple(center_summon.position)
+                        if center_summon is not None else None
+                    )
+                if center_position is None:
+                    return False, 0.0
+            elif center_kind == "monster":
+                with combat.lock:
+                    center_position = combat.monster_positions.get(center_id)
+                    center = combat.monsters.get(center_id)
+                    if center is not None:
+                        center_radius = combat._monster_bullet_shape_radius(center)
+                    if center_position is not None:
+                        center_position = tuple(center_position)
+                if center_position is None:
+                    center_position = getattr(
+                        pending, "contact_center_world_position", None,
+                    )
+                if center_position is None:
+                    return False, 0.0
+            else:
+                if center_session is None:
+                    return False, 0.0
+                center_position = CharacterService._pvp_target_world_position(
+                    center_session, combat, pending.contact_center_position,
+                    actor_id=center_id,
+                )
+            if (
+                projectile and point is None and contact_kind == "splash"
+                and str(geometry.targeting_type).casefold()
+                    not in {"angle", "cone"}
+            ):
+                hit, remaining = CharacterService._pvp_projectile_contact_state(
+                    combat, geometry, origin=origin, direction=direction,
+                    target_position=center_position,
+                    projectile_started_at=pending.projectile_started_at,
+                    now=now,
+                    target_radius=center_radius,
+                )
+                if not hit:
+                    return False, remaining
+            if contact_kind == "splash":
+                target_radius = (
+                    float(geometry.impact_radius)
+                    if (
+                        str(geometry.targeting_type).casefold()
+                        in {"radius", "radiusrandomtarget"}
+                        or int(getattr(geometry, "impact_count", 1)) > 1
+                        or float(geometry.projectile_radius) <= 0.0
+                    ) else 0.0
+                )
+                target_radius = max(target_radius, max((
+                    float(getattr(effect, "aura_radius", 0.0))
+                    for effect in (
+                        *getattr(geometry, "location_status_effects", ()),
+                        *getattr(geometry, "location_visual_effects", ()),
+                        *getattr(geometry, "bullet_death_effects", ()),
+                    ) if float(getattr(effect, "chance", 0.0)) >= 1.0
+                ), default=0.0))
+            else:
+                target_radius = float(geometry.target_search_radius)
+                if target_radius > 0.0 and math.dist(
+                    tuple(target_position[:3]), tuple(center_position[:3]),
+                ) > target_radius:
+                    return False, 0.0
+                return True, 0.0
+            if (
+                abs(float(target_position[1]) - float(center_position[1])) > 10.0
+                or math.hypot(
+                    float(target_position[0]) - float(center_position[0]),
+                    float(target_position[2]) - float(center_position[2]),
+                ) > target_radius + 0.75
+            ):
+                return False, 0.0
+            return True, 0.0
+
+        explicit_targets = tuple(getattr(pending, "impact_explicit_targets", ()))
+        plan = plan_entity_skill(
+            geometry, (target_entity,), origin=origin, direction=direction,
+            projectile=projectile, explicit_targets=explicit_targets,
+            point=point, impact_delay=0.0,
+            area_radius=max(0.0, float(getattr(pending, "impact_area_radius", 0.0))),
+            require_explicit_target=bool(getattr(
+                pending, "impact_require_explicit_target", False,
+            )),
+            range_tolerance=PLAYER_PROJECTILE_COLLISION_RADIUS,
+            caster_radius=0.75,
+        )
+        if not any(impact.target.actor_id == actor_id for impact in plan.impacts):
+            return False, 0.0
+        if (
+            projectile and point is None
+            and str(geometry.targeting_type).casefold() not in {"angle", "cone"}
+            and str(getattr(geometry, "motion_type", "Straight")).casefold()
+                not in ORBITING_MOTION_TYPES
+        ):
+            return CharacterService._pvp_projectile_contact_state(
+                combat, geometry, origin=origin, direction=direction,
+                target_position=target_position,
+                projectile_started_at=pending.projectile_started_at,
+                now=now,
+            )
+        return True, 0.0
 
     @staticmethod
     def _prepare_pvp_skill_hits(
@@ -628,10 +995,12 @@ class PVPCombatService:
             CharacterService._snapshot_pvp_skill_targets(
                 s, combat, skill_index=skill.skill_index, modifier_sources=modifier_sources)
         )
+        projectile = isinstance(skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill))
+        direction = getattr(skill, "direction", None) or (
+            -math.sin(float(skill.aim_angle)), 0.0,
+            -math.cos(float(skill.aim_angle)), 0.0,
+        )
         if hit_plan is None:
-            projectile = isinstance(skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill))
-            direction = getattr(skill, "direction", (
-                -math.sin(float(skill.aim_angle)), 0.0, -math.cos(float(skill.aim_angle)), 0.0))
             with combat.lock:
                 hit_plan = combat.plan_entity_skill_hits(
                     skill_index=skill.skill_index, player_position=source_position,
@@ -647,6 +1016,12 @@ class PVPCombatService:
             return ()
         geometry = hit_plan.geometry
         target_by_id = {actor_id: (position, owner) for actor_id, position, owner in targets}
+        frame = combat.encounter.coordinate_frame
+        impact_origin = frame.wire_to_world(source_position)
+        impact_point = (
+            frame.wire_to_world(target_position)
+            if target_position is not None else None
+        )
         timers = []
         for impact_index, impact in enumerate(hit_plan.impacts):
             actor_id = impact.target.actor_id
@@ -655,6 +1030,42 @@ class PVPCombatService:
             position, target_session = target_by_id[actor_id]
             delay = impact.delay
             projectile_index = impact.projectile_index
+            contact_center_actor_id = int(
+                getattr(impact, "contact_center_actor_id", 0) or 0
+            )
+            contact_center = target_by_id.get(contact_center_actor_id)
+            contact_center_kind = ""
+            contact_center_world_position = None
+            if contact_center is not None:
+                contact_center_kind = (
+                    "summon"
+                    if CharacterService._pvp_actor_is_summon(
+                        contact_center[1], contact_center_actor_id,
+                    ) else "player"
+                )
+            elif contact_center_actor_id:
+                with combat.lock:
+                    if contact_center_actor_id in combat.player_summons:
+                        contact_center_kind = "summon"
+                        contact_center_world_position = tuple(
+                            combat.player_summons[contact_center_actor_id].position
+                        )
+                    elif contact_center_actor_id in combat.monster_positions:
+                        contact_center_kind = "monster"
+                        contact_center_world_position = tuple(
+                            combat.monster_positions[contact_center_actor_id]
+                        )
+            projectile_velocity = float(getattr(hit_plan, "projectile_velocity", 0.0))
+            projectile_started_at = (
+                now + max(
+                    0.0,
+                    delay - (
+                        float(impact.travel_distance) / projectile_velocity
+                    ),
+                )
+                if projectile and projectile_velocity > 1e-6
+                else now + max(0.0, delay)
+            )
             target_is_summon = CharacterService._pvp_actor_is_summon(target_session, actor_id)
             victim_sources = (
                 CharacterService._active_pvp_victim_modifier_sources(
@@ -687,6 +1098,12 @@ class PVPCombatService:
                 )
             mitigation = CharacterService._pvp_damage_type_multiplier(
                 target_stats, target_geometry.damage_type
+            )
+            mitigation *= max(
+                0.0,
+                float(getattr(
+                    target_stats, "pvp_damage_taken_multiplier", 1.0
+                )),
             )
             roll_bits = (
                 int(skill.cast_id) * 1_103_515_245
@@ -758,24 +1175,25 @@ class PVPCombatService:
                     for token in ("frost", "freeze", "frozen")
                 )
             )
-            impact_effects = {
-                effect.resource_id: effect
-                for effect in impact_status_effects(
-                    target_geometry, projectile=isinstance(
-                        skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)),
-                    additional=additional_victim_effects,
-                )
-                if combat._effect_applies(
-                    effect,
-                    cast_id=int(skill.cast_id) + actor_id + projectile_index * 257,
-                    killed=False,
-                    critical_hit=critical_hit,
-                    low_health=wearer_low_health,
-                    frost_hit=frost_hit,
-                    marked_hit=bool(status_group_test(victim_sources, ("mark",)))
-                    if status_group_test is not None else False,
-                )
-            }
+            marked_hit = bool(
+                status_group_test(victim_sources, ("mark",))
+                if status_group_test is not None else False
+            )
+            mage_charged_hit = bool(
+                status_group_test(victim_sources, ("magecharged",))
+                if status_group_test is not None else False
+            )
+            # Keep the authored impact effects intact until contact. Critical,
+            # kill, and kill-marked conditions are only authoritative once
+            # this pending hit resolves; filtering with killed=False here
+            # discarded every ON:Kill effect before it could be considered.
+            impact_effects = impact_status_effects(
+                target_geometry,
+                projectile=isinstance(
+                    skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)
+                ),
+                additional=additional_victim_effects,
+            )
             # Only the hit half of the caster column belongs to an impact.
             # ``skillstart`` effects already went out with the cast; sending
             # them again per player hit charged Blood Mage's health cost once
@@ -784,7 +1202,8 @@ class PVPCombatService:
                 effect
                 for effect in getattr(geometry, "user_status_effects", ())
                 if normalize_socket_trigger(effect.trigger) in {
-                    "", "hit", "hitcritical", "hitlowhealth", "hitfrost", "hitmarked",
+                    "", "hit", "hitcritical", "hitlowhealth", "hitfrost",
+                    "hitmagecharged", "hitmarked",
                 }
                 and combat._effect_applies(
                     effect,
@@ -793,8 +1212,8 @@ class PVPCombatService:
                     critical_hit=critical_hit,
                     low_health=wearer_low_health,
                     frost_hit=frost_hit,
-                    marked_hit=bool(status_group_test(victim_sources, ("mark",)))
-                    if status_group_test is not None else False,
+                    marked_hit=marked_hit,
+                    mage_charged_hit=mage_charged_hit,
                 )
             )
             key = (
@@ -822,15 +1241,43 @@ class PVPCombatService:
                     critical=(max(1.0, float(player_critical_damage_multiplier))
                               if critical_hit else 1.0),
                 ),
-                victim_status_effects=tuple(impact_effects.values()),
+                victim_status_effects=tuple(impact_effects),
                 user_status_effects=user_effects,
                 frost_hit=frost_hit,
+                low_health=wearer_low_health,
+                marked_hit=marked_hit,
+                mage_charged_hit=mage_charged_hit,
                 damage_type=target_geometry.damage_type,
                 player_damage_range=tuple(
                     float(value) for value in player_damage_range
                 ),
                 critical_hit=critical_hit,
                 blocked=blocked,
+                impact_geometry=geometry,
+                impact_origin=tuple(float(value) for value in impact_origin),
+                impact_direction=tuple(float(value) for value in direction),
+                impact_projectile=projectile,
+                impact_point=(
+                    tuple(float(value) for value in impact_point)
+                    if impact_point is not None else None
+                ),
+                impact_explicit_targets=tuple(
+                    int(value) for value in explicit_target_actor_ids
+                ),
+                impact_require_explicit_target=isinstance(skill, TargetBulletSkill),
+                impact_area_radius=max(0.0, float(area_radius_override or 0.0)),
+                projectile_started_at=float(projectile_started_at),
+                contact_kind=str(getattr(impact, "contact_kind", "direct")),
+                contact_center_actor_id=contact_center_actor_id,
+                contact_center_session=(
+                    contact_center[1] if contact_center is not None else None
+                ),
+                contact_center_kind=contact_center_kind,
+                contact_center_world_position=contact_center_world_position,
+                contact_center_position=(
+                    tuple(float(value) for value in contact_center[0])
+                    if contact_center is not None else None
+                ),
             )
             generation = s.gameplay_chase_generation
             # Target discovery intentionally happens without ``flow_lock``.
@@ -882,6 +1329,36 @@ class PVPCombatService:
         return combat.encounter.coordinate_frame.wire_to_world(position)
 
     @staticmethod
+    def _reschedule_pvp_skill_hit(s, generation, timer_key, pending, delay) -> bool:
+        """Keep a moving target hit pending until the projectile reaches it."""
+
+        now = time.perf_counter()
+        delay = max(0.0, float(delay))
+        with s.flow_lock:
+            if (
+                not s.connected
+                or generation != s.gameplay_chase_generation
+                or not s.gameplay_pvp_enabled
+                or s.gameplay_combat_state is not pending.combat
+            ):
+                return False
+            pending.due_at = now + delay
+            pending.server_tick = (
+                int(pending.server_tick)
+                + max(1, int(math.ceil(delay * SERVER_TICKS_PER_SECOND - 1e-9)))
+            ) & 0xFFFFFFFF
+            s.gameplay_pending_pvp_hits[timer_key] = pending
+            timer = s.gameplay_deadline_timer(
+                delay,
+                CharacterService._resolve_pvp_skill_hit,
+                args=(s, generation, timer_key),
+            )
+            timer.absolute_deadline = pending.due_at
+            timer.daemon = True
+            s.gameplay_projectile_timers[timer_key] = timer
+        return True
+
+    @staticmethod
     def _resolve_pvp_skill_hit(
             s: Session, generation: int, timer_key) -> None:
         with s.flow_lock:
@@ -910,20 +1387,39 @@ class PVPCombatService:
         target_is_summon = CharacterService._pvp_actor_is_summon(target, pending.target_actor_id)
         match_opponents = not target_is_summon and CharacterService._pvp_match_opponents(s, target)
         lethal_allowed = target_is_summon or CharacterService._pvp_lethal_damage_allowed(s, target)
-        # Roll the caster's set bonuses once, then filter against immunity at
-        # impact. Neither an observer's equipment nor immunity at cast time
-        # should decide which effects reach the victim.
-        set_effects = CharacterService._item_set_procs_for_skill(
-            s, pending.skill_index
-        ).get("victim", ())
-        effects = CharacterService._filter_pvp_actor_effects(
-            target, pending.target_actor_id,
-            tuple({effect.resource_id: effect for effect in (
-                *pending.victim_status_effects, *set_effects,
-            )}.values()),
-        )
         position = CharacterService._pvp_target_world_position(
             target, pending.combat, pending.position, actor_id=pending.target_actor_id
+        )
+        impact_valid, remaining = CharacterService._pvp_skill_impact_status(
+            pending, position, now=time.perf_counter(),
+        )
+        if not impact_valid:
+            if remaining > 1e-6:
+                CharacterService._reschedule_pvp_skill_hit(
+                    s, generation, timer_key, pending, remaining,
+                )
+            return
+        # Use the caster's hit plan, which already contains the active set
+        # rules. Resolve event conditions and chance at impact so ON:Kill,
+        # HitCritical, and similar rules cannot bypass contact or be rerolled
+        # through a second, set-only effect path.
+        cast_id = (
+            int(pending.cast_id) + int(pending.target_actor_id)
+            + int(getattr(pending, "projectile_index", 0)) * 257
+        )
+        pre_damage_effects = tuple(
+            effect for effect in pending.victim_status_effects
+            if pending.combat._effect_applies(
+                effect,
+                cast_id=cast_id,
+                killed=False,
+                critical_hit=bool(pending.critical_hit),
+                low_health=bool(getattr(pending, "low_health", False)),
+                frost_hit=bool(getattr(pending, "frost_hit", False)),
+                marked_hit=bool(getattr(pending, "marked_hit", False)),
+                mage_charged_hit=bool(getattr(pending, "mage_charged_hit", False)),
+                blocked=bool(pending.blocked),
+            )
         )
         if not target_is_summon and int(pending.damage) > 0:
             CharacterService._cancel_pending_logout(target, "attacked in PvP")
@@ -937,35 +1433,114 @@ class PVPCombatService:
             floor = 0 if lethal_allowed else 1
             current = max(floor, int(previous) - int(pending.damage))
             damage = int(previous) - current
-            if previous <= 0 or (damage <= 0 and not pending.blocked and not effects):
+            if previous <= 0 or (
+                damage <= 0 and not pending.blocked and not pre_damage_effects
+            ):
                 return
             killed = lethal_allowed and current <= 0
             health[0] = current
             if not target_is_summon:
                 pending.combat.note_player_attacked(pending.target_actor_id, now=time.perf_counter())
-            if target_is_summon and not killed:
-                CharacterService._record_pvp_summon_effects(pending.combat, pending.target_actor_id, effects)
-            resolution = DamageResolution(
-                target_actor_id=pending.target_actor_id,
-                attacker_actor_id=pending.source_actor_id,
-                current_health=current,
-                maximum_health=int(maximum),
-                damage=damage,
+        resolved_effects = tuple(
+            effect for effect in pending.victim_status_effects
+            if pending.combat._effect_applies(
+                effect,
+                cast_id=cast_id,
                 killed=killed,
-                position=position,
-                server_tick=pending.server_tick,
-                hit_tags=damage_type_ids(pending.damage_type),
-                skill_index=pending.skill_index,
-                victim_status_effects=effects,
-                source_actor_id=pending.source_actor_id,
                 critical_hit=bool(pending.critical_hit),
+                low_health=bool(getattr(pending, "low_health", False)),
+                frost_hit=bool(getattr(pending, "frost_hit", False)),
+                marked_hit=bool(getattr(pending, "marked_hit", False)),
+                mage_charged_hit=bool(getattr(pending, "mage_charged_hit", False)),
                 blocked=bool(pending.blocked),
+            )
+        )
+        effects = CharacterService._filter_pvp_actor_effects(
+            target, pending.target_actor_id, resolved_effects,
+        )
+        if target_is_summon and not killed and effects:
+            CharacterService._record_pvp_summon_effects(
+                pending.combat, pending.target_actor_id, effects,
+            )
+        # Resolve any authored ON:Die location children outside the shared
+        # combat lock; this reads static effect programs and only depends on
+        # the immutable status snapshot captured for the impact.
+        triggered_location_effects = (
+            pending.combat.status_event_location_effects(
+                tuple(
+                    int(source.effect_id)
+                    for source in CharacterService._active_skill_modifier_sources(target)
+                    if hasattr(source, "effect_id")
+                ) + tuple(int(effect.effect_id) for effect in effects),
+                "die",
+                cast_id=int(pending.cast_id)
+                + int(pending.target_actor_id) * 257,
+                event_host_actor_id=int(pending.target_actor_id),
+                event_host_is_player=True,
+            )
+            if killed else ()
+        )
+        resolution = DamageResolution(
+            target_actor_id=pending.target_actor_id,
+            attacker_actor_id=pending.source_actor_id,
+            current_health=current,
+            maximum_health=int(maximum),
+            damage=damage,
+            killed=killed,
+            position=position,
+            server_tick=pending.server_tick,
+            hit_tags=damage_type_ids(pending.damage_type),
+            skill_index=pending.skill_index,
+            victim_status_effects=effects,
+            source_actor_id=pending.source_actor_id,
+            critical_hit=bool(pending.critical_hit),
+            blocked=bool(pending.blocked),
+            triggered_location_effects=tuple(triggered_location_effects),
+            triggered_location_owner_actor_id=(
+                int(pending.target_actor_id)
+                if triggered_location_effects else None
+            ),
+        )
+        if damage > 0:
+            CharacterService._apply_player_damage_healing(
+                s,
+                (resolution,),
+                label="player-pvp-life-leech",
+            )
+        if killed and not target_is_summon:
+            CharacterService._pvp_kill_player_talent_effects(
+                s, pending.combat,
+                cast_id=int(pending.cast_id) + int(pending.target_actor_id) * 257,
+                server_tick=int(pending.server_tick),
             )
         with target.flow_lock:
             if not target_is_summon and target.gameplay_inventory is not None:
                 target.gameplay_inventory.health_points = float(current)
         if not target_is_summon and damage > 0:
             CharacterService._cancel_respawn_protection(s)
+        if resolution.triggered_location_effects:
+            with target.flow_lock:
+                target_character = target.gameplay_character
+                target_inventory = target.gameplay_inventory
+            target_stats = calculate_player_combat_stats(
+                pending.combat.encounter.static_database_path,
+                cache_owner=target,
+                class_name=CLASS_NAMES.get(
+                    int(getattr(target_character, "class_id", 0)), "mage"
+                ),
+                level=max(1, int(getattr(target_character, "level", 1))),
+                inventory=target_inventory,
+                modifier_sources=(
+                    CharacterService._active_skill_modifier_sources(target)
+                ),
+            )
+            CharacterService._activate_triggered_location_effects(
+                target, pending.combat, resolution,
+                player_damage_range=(
+                    target_stats.minimum_damage,
+                    target_stats.maximum_damage,
+                ),
+            )
         if s.gameplay_presence_callback is not None:
             s.gameplay_presence_callback(
                 s, ("pvp_combat_resolution", resolution)
@@ -1032,6 +1607,17 @@ class PVPCombatService:
             pending.user_status_effects,
             server_tick=int(pending.server_tick),
             label="player-pvp-impact-status-effects",
+        )
+        pvp_causer_resolution = replace(
+            resolution,
+            victim_status_effects=resolved_effects,
+            cast_id=int(pending.cast_id),
+        )
+        CharacterService._apply_caster_hosted_hit_effects(
+            s, (pvp_causer_resolution,)
+        )
+        CharacterService._apply_receiver_hosted_hit_auras(
+            s, (pvp_causer_resolution,)
         )
         if killed and target_is_summon:
             CharacterService._expire_player_summon(
@@ -1174,6 +1760,12 @@ class PVPCombatService:
                 * CharacterService._pvp_damage_type_multiplier(
                     target_stats, state.damage_type
                 )
+                * max(
+                    0.0,
+                    float(getattr(
+                        target_stats, "pvp_damage_taken_multiplier", 1.0
+                    )),
+                )
             )),
         )
         match_opponents = not target_is_summon and CharacterService._pvp_match_opponents(s, target)
@@ -1194,18 +1786,34 @@ class PVPCombatService:
             health[0] = current
             if not target_is_summon:
                 combat.note_player_attacked(state.target_actor_id, now=time.perf_counter())
+            killed = lethal_allowed and current <= 0
         with target.flow_lock:
             if not target_is_summon and target.gameplay_inventory is not None:
                 target.gameplay_inventory.health_points = float(current)
         if not target_is_summon and damage > 0:
             CharacterService._cancel_respawn_protection(s)
+        triggered_location_effects = (
+            combat.status_event_location_effects(
+                tuple(
+                    int(source.effect_id)
+                    for source in CharacterService._active_skill_modifier_sources(target)
+                    if hasattr(source, "effect_id")
+                ),
+                "die",
+                cast_id=int(state.instance_id)
+                + int(state.target_actor_id) * 257,
+                event_host_actor_id=int(state.target_actor_id),
+                event_host_is_player=True,
+            )
+            if killed else ()
+        )
         resolution = DamageResolution(
             target_actor_id=state.target_actor_id,
             attacker_actor_id=state.source_actor_id,
             current_health=current,
             maximum_health=int(maximum),
             damage=damage,
-            killed=lethal_allowed and current <= 0,
+            killed=killed,
             position=CharacterService._pvp_target_world_position(
                 target, combat, state.position, actor_id=state.target_actor_id
             ),
@@ -1214,7 +1822,34 @@ class PVPCombatService:
             skill_index=state.skill_index,
             source_actor_id=state.source_actor_id,
             periodic_damage=True,
+            triggered_location_effects=tuple(triggered_location_effects),
+            triggered_location_owner_actor_id=(
+                int(state.target_actor_id)
+                if triggered_location_effects else None
+            ),
         )
+        if damage > 0:
+            CharacterService._apply_player_damage_healing(
+                s,
+                (resolution,),
+                label="player-pvp-periodic-life-leech",
+            )
+        if killed and not target_is_summon:
+            with s.flow_lock:
+                server_tick = int(s.gameplay_chase_server_tick)
+            CharacterService._pvp_kill_player_talent_effects(
+                s, combat,
+                cast_id=int(state.instance_id) + int(state.target_actor_id) * 257,
+                server_tick=server_tick,
+            )
+        if resolution.triggered_location_effects:
+            CharacterService._activate_triggered_location_effects(
+                target, combat, resolution,
+                player_damage_range=(
+                    target_stats.minimum_damage,
+                    target_stats.maximum_damage,
+                ),
+            )
         if s.gameplay_presence_callback is not None:
             s.gameplay_presence_callback(
                 s, ("pvp_combat_resolution", resolution)

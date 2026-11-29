@@ -43,6 +43,7 @@ class AsyncPlayerDatabase:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._pending_wallets: dict[int, int] = {}
+        self._pending_memberships: dict[int, dict] = {}
         self._pending_achievements: dict[int, dict] = {}
         self._pending_states: dict[int, Any] = {}
         self._pending_profiles: dict[int, Any] = {}
@@ -79,6 +80,10 @@ class AsyncPlayerDatabase:
             CREATE TABLE IF NOT EXISTS account_wallets (
                 account_id INTEGER PRIMARY KEY,
                 andermant INTEGER NOT NULL CHECK(andermant >= 0)
+            );
+            CREATE TABLE IF NOT EXISTS account_memberships (
+                account_id INTEGER PRIMARY KEY,
+                membership_json TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS account_achievements (
                 account_id INTEGER PRIMARY KEY,
@@ -179,6 +184,22 @@ class AsyncPlayerDatabase:
         with closing(self._connect()) as connection:
             return dict(connection.execute("SELECT account_id, andermant FROM account_wallets"))
 
+    def load_account_memberships(self) -> dict[int, dict]:
+        with closing(self._connect()) as connection:
+            return {
+                int(account_id): json.loads(payload)
+                for account_id, payload in connection.execute(
+                    "SELECT account_id, membership_json FROM account_memberships"
+                )
+            }
+
+    def queue_membership(self, account_id: int, membership: dict) -> None:
+        with self._condition:
+            self._pending_memberships[int(account_id)] = dict(membership)
+            self._queued_revision += 1
+            self._ensure_writer_locked()
+            self._wake_event.set()
+
     def load_account_achievements(self) -> dict[int, dict]:
         with closing(self._connect()) as connection:
             return {
@@ -197,7 +218,7 @@ class AsyncPlayerDatabase:
 
     def queue_state(
         self, character_id: int, state: Any, *, wallet=None, profile=None,
-        achievements=None,
+        achievements=None, membership=None,
     ) -> None:
         """Queue one character snapshot and its matching profile atomically."""
         with self._condition:
@@ -207,6 +228,8 @@ class AsyncPlayerDatabase:
                 self._pending_profiles[character_id] = profile
             if wallet is not None:
                 self._pending_wallets[int(wallet[0])] = int(wallet[1])
+            if membership is not None:
+                self._pending_memberships[int(membership[0])] = dict(membership[1])
             if achievements is not None:
                 self._pending_achievements[int(achievements[0])] = achievements[1]
             self._pending_deletes.discard(character_id)
@@ -397,6 +420,7 @@ class AsyncPlayerDatabase:
                     if (
                         self._stop_event.is_set()
                         and not self._pending_wallets
+                        and not self._pending_memberships
                         and not self._pending_achievements
                         and not self._pending_states
                         and not self._pending_profiles
@@ -405,6 +429,8 @@ class AsyncPlayerDatabase:
                         return
                     wallets = self._pending_wallets
                     self._pending_wallets = {}
+                    memberships = self._pending_memberships
+                    self._pending_memberships = {}
                     achievements = self._pending_achievements
                     self._pending_achievements = {}
                     states = self._pending_states
@@ -443,6 +469,12 @@ class AsyncPlayerDatabase:
                         wallets.items(),
                     )
                     connection.executemany(
+                        "INSERT INTO account_memberships(account_id, membership_json) VALUES (?, ?) "
+                        "ON CONFLICT(account_id) DO UPDATE SET membership_json=excluded.membership_json",
+                        ((owner, json.dumps(document, separators=(",", ":"), sort_keys=True))
+                         for owner, document in memberships.items()),
+                    )
+                    connection.executemany(
                         "INSERT INTO account_achievements(account_id, progress_json) VALUES (?, ?) "
                         "ON CONFLICT(account_id) DO UPDATE SET progress_json=excluded.progress_json",
                         ((owner, json.dumps(document, separators=(",", ":"), sort_keys=True))
@@ -463,6 +495,8 @@ class AsyncPlayerDatabase:
                         # A newer snapshot always wins over the failed one.
                         for key, value in wallets.items():
                             self._pending_wallets.setdefault(key, value)
+                        for key, value in memberships.items():
+                            self._pending_memberships.setdefault(key, value)
                         for key, value in achievements.items():
                             self._pending_achievements.setdefault(key, value)
                         for key, value in states.items():
@@ -488,6 +522,7 @@ class AsyncPlayerDatabase:
                     self._condition.notify_all()
                     pending = bool(
                         self._pending_wallets
+                        or self._pending_memberships
                         or self._pending_achievements
                         or self._pending_states
                         or self._pending_profiles

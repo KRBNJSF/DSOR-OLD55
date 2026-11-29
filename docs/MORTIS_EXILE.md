@@ -1,9 +1,26 @@
-# Mortis' Exile (`pw214_mortis_boss`)
+# Mortis boss encounters
 
-The arena controller is `services/mortis_arena.py`; content selection and late
-viewer spawn filtering live in `gameplay/mortis_arena.py`. It applies only to
-Mortis' Exile, not the legacy Mortis or event arenas. Client assets remain
-read-only.
+`services/mortis_arena.py` handles the legacy Parallel World boss
+(`pw102_mortis_01_boss`) and Mortis' Exile (`pw214_mortis_boss`). Content
+selection and late-viewer freeze filtering live in
+`gameplay/mortis_arena.py`. Client assets remain read-only.
+
+## Legacy Parallel World (`pw102_mortis_01_boss`)
+
+1. The authored phase-one Mortis is held dormant by `boss05_initial_freeze`.
+   Entering the arena starts `boss05_phase_0`; `BOSS_start_trigger` switches
+   to `boss05_phase_1`, removes the freeze, and enables the boss server-side.
+2. When phase one dies, the controller waits for its authored four-second
+   death animation, then spawns `boss_mortis_phase2` at the death position and
+   facing. The active phase flag changes to `boss05_phase_2`.
+3. Killing phase two switches to `boss05_phase_3`, retires any surviving arena
+   adds, and leaves the authored `BOSS_death` and exit signals to complete the
+   run.
+4. Late viewers receive the phase-one freeze only if it is still active. The
+   map's existing reaper graveyard events and normal phase-two loot continue
+   through the regular map-event and kill paths.
+
+## Mortis' Exile (`pw214_mortis_boss`)
 
 ## Encounter flow
 

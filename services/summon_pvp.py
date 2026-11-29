@@ -118,6 +118,12 @@ class SummonPVPService:
                 CharacterService._pvp_damage_type_multiplier(
                     target_stats, damage_type
                 )
+                * max(
+                    0.0,
+                    float(getattr(
+                        target_stats, "pvp_damage_taken_multiplier", 1.0
+                    )),
+                )
             )
 
         return hostile_by_owner, player_damage_multipliers, lethal_by_owner
@@ -215,6 +221,12 @@ class SummonPVPService:
                     target_session.gameplay_inventory.health_points = float(
                         resolution.current_health
                     )
+            if int(getattr(resolution, "damage", 0)) > 0:
+                CharacterService._apply_player_damage_healing(
+                    owner_session,
+                    (resolution,),
+                    label="player-pvp-summon-life-leech",
+                )
             if owner_session.gameplay_presence_callback is not None:
                 owner_session.gameplay_presence_callback(
                     owner_session, ("pvp_combat_resolution", resolution)

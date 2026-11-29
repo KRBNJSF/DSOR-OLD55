@@ -51,6 +51,12 @@ class MapUnlockService:
                     or getattr(s, "retired", False)):
                 raise ValueError("the character is not ready; try again after entering the map")
             s.gameplay_admin_all_maps = True
+        # Doors are separate from travel access: quest-gated hub and dungeon
+        # exits only appear when their authored event runs. Open the ones this
+        # grant already satisfies in the loaded instance so no relog is needed.
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is not None:
+            self._reveal_durable_exit_events(s, runtime)
         CharacterService._persist_gameplay_session(
             self, s, reason="admin unlocked all maps", flush=True)
 

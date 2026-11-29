@@ -635,7 +635,12 @@ def _all_jewels(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.
     return tuple(results)
 
 
-def _smith_equipment_rows(database: sqlite3.Connection, class_name: str) -> tuple[sqlite3.Row, ...]:
+def _smith_equipment_rows(
+    database: sqlite3.Connection,
+    class_name: str,
+    *,
+    include_a0200_extras: bool = False,
+) -> tuple[sqlite3.Row, ...]:
     """Return PW sets, Dragan sets, Witch sets, Mystery Cube sets, boss cloaks, and mythics."""
     item_cols = {r[1] for r in database.execute("PRAGMA table_info(_Template_Item)").fetchall()}
     icon_conf_expr = "IconConfiguration" if "IconConfiguration" in item_cols else "'' AS IconConfiguration"
@@ -656,6 +661,14 @@ def _smith_equipment_rows(database: sqlite3.Connection, class_name: str) -> tupl
     dragan_keywords = ('dragan',)
     witch_keywords = ('newmoon', 'karabossa', 'magotina', 'witch', 'bloodmage', 'vargulf', 'fullmoon')
     cube_keywords = ('mysticcube', 'mysticcubes')
+    smith_extra_t7_items = {
+        "mage_unique_2h_staff2h_bloodmoon_set",
+        "mage_unique_torso_pw",
+        "mage_unique_belt_bloodmoon_set",
+        "mage_unique_ring_bloodmoon_set",
+        "all_unique_belt_premium_01",
+        "all_unique_ring_premium_01",
+    }
     boss_cloak_keywords = (
         'heredur', 'grimmag', 'arachna', 'bearach', 'khalys', 'herald',
         'sigris', 'gorga', 'mortis', 'destruct', 'balor', 'dragan',
@@ -683,11 +696,203 @@ def _smith_equipment_rows(database: sqlite3.Connection, class_name: str) -> tupl
         is_witch = any(k in item_id for k in witch_keywords) and not is_cloak
         is_cube = any(k in item_id for k in cube_keywords)
         is_mythic = str(r['DefaultRarity']) == 'Mythic'
+        is_smith_extra = include_a0200_extras and item_id in smith_extra_t7_items
         
-        if is_pw or is_dragan or is_witch or is_cube or is_boss_cloak or is_mythic:
+        if (is_pw or is_dragan or is_witch or is_cube or is_boss_cloak
+                or is_mythic or is_smith_extra):
             matched.append(r)
             
     return tuple(matched)
+
+
+_PW_MATERI_TRADER_SET_TAGS = {
+    "pw003": "grimmag",
+    "pw006": "arachna",
+    "pw009": "heredur",
+    "pw012": "bearach",
+    "pw015": "khalys",
+    "pw018": "herald",
+    "pw021": "sigrismarr",
+    "pw024": "medusa",
+}
+_PW_MATERI_TRADER_BASE_PRICE = 2_000
+
+
+def _pw_materi_trader_offer_category(item) -> int | None:
+    """Map a PW set item to the shop category used by the equipment UI."""
+
+    item_category = str(item["ItemCategory"] or "")
+    slot_types = {
+        value.strip().casefold()
+        for value in str(item["SlotType"] or "").split(",")
+        if value.strip()
+    }
+    if item_category in {"Cloak", "OffenseBackitem", "DefenseBackitem"}:
+        category_name = "Cloak"
+    elif item_category in {
+        "Shield", "Absorber", "Orb", "DefenseQuiver", "Offhand", "Book",
+    }:
+        category_name = "Shield"
+    elif item_category == "Jewelry" or slot_types.intersection({
+        "ringslot", "amuletslot", "neckslot", "beltslot",
+    }):
+        category_name = "Jewelry"
+    elif item_category in {"WeaponModifier", "Armor"}:
+        category_name = "Armor"
+    elif item_category in {"Weapon", "SmallWeapon", "OneHand", "TwoHand"}:
+        if (
+            {"lefthandslot", "righthandslot"}.issubset(slot_types)
+            or "twohand" in item_category.casefold()
+        ):
+            category_name = "TwoHand"
+        else:
+            category_name = "OneHand"
+    elif "lefthandslot" in slot_types:
+        category_name = "TwoHand"
+    else:
+        category_name = "Armor"
+    return OFFER_CATEGORY_IDS.get(category_name)
+
+
+def _pw_materi_trader_base_price(item) -> int:
+    """Return the tier-1 Materi cost for a PW set item's equipment slot."""
+
+    item_category = str(item["ItemCategory"] or "").casefold()
+    class_name = str(item["CharClass"] or "").strip().casefold()
+    slots = {
+        value.strip().casefold()
+        for value in str(item["SlotType"] or "").split(",")
+        if value.strip()
+    }
+
+    if item_category in {"cloak", "offensebackitem", "defensebackitem"} \
+            or "cloakslot" in slots:
+        return 2_500
+    if item_category in {"shield", "absorber", "orb", "defensequiver", "offhand", "book"}:
+        return 2_500 if item_category == "shield" else _PW_MATERI_TRADER_BASE_PRICE
+    if item_category == "jewelry" or slots.intersection({
+        "ringslot", "amuletslot", "neckslot", "beltslot",
+    }):
+        return _PW_MATERI_TRADER_BASE_PRICE if "beltslot" in slots else 2_500
+    if item_category in {"weapon", "smallweapon", "onehand", "twohand"}:
+        two_handed = (
+            {"lefthandslot", "righthandslot"}.issubset(slots)
+            or item_category == "twohand"
+        )
+        if not two_handed:
+            return 3_000
+        # The warrior's two-handed mace is the premium weapon in the PW sets;
+        # the staff, bow and rifle use the lower two-handed price point.
+        return 4_000 if class_name == "warrior" else 3_500
+    if "weaponmodslot" in slots or item_category == "weaponmodifier":
+        return _PW_MATERI_TRADER_BASE_PRICE
+    if item_category == "armor" or slots.intersection({
+        "helmetslot", "shoulderslot", "torsoslot", "glovesslot", "bootsslot",
+    }):
+        return 2_000 if "torsoslot" in slots else 1_500
+    return _PW_MATERI_TRADER_BASE_PRICE
+
+
+def _pw_materi_trader_offers(
+    database: sqlite3.Connection,
+    shop_id: str,
+    class_name: str,
+    *,
+    existing_item_ids: set[str],
+) -> tuple[ShopOffer, ...]:
+    """Build the class and boss-specific Materi inventory for a PW trader."""
+
+    match = re.fullmatch(
+        r"(pw\d{3})_materi_trader_diff_(\d{2})",
+        str(shop_id).strip().casefold(),
+    )
+    if match is None:
+        return ()
+    map_prefix, raw_difficulty = match.groups()
+    boss_tag = _PW_MATERI_TRADER_SET_TAGS.get(map_prefix)
+    difficulty = int(raw_difficulty)
+    class_name = str(class_name or "").strip().casefold()
+    if boss_tag is None or not 1 <= difficulty <= 10 or class_name not in {
+        "warrior", "mage", "ranger", "dwarf",
+    }:
+        return ()
+
+    set_id = (
+        f"set_{class_name}_pw_medusa"
+        if boss_tag == "medusa"
+        else f"set_{class_name}_{boss_tag}_T3"
+    )
+    set_row = database.execute(
+        "SELECT SetParts FROM _Template_ItemSet WHERE Id=? LIMIT 1",
+        (set_id,),
+    ).fetchone()
+    if set_row is None:
+        return ()
+
+    item_ids = tuple(dict.fromkeys(
+        variant.strip()
+        for part in str(set_row["SetParts"] or "").split(";")
+        for variant in part.split("|")
+        if "_pw_" in variant.casefold()
+        and variant.strip().casefold().endswith("_set")
+    ))
+    offers = []
+    for item_id in item_ids:
+        if item_id in existing_item_ids:
+            continue
+        item = database.execute(
+            "SELECT Id,DefaultRarity,CharClass,SlotType,ItemCategory,"
+            "RequiredLevel,Obsolete,IconBrush FROM _Template_Item WHERE Id=? LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if item is None or bool(item["Obsolete"]):
+            continue
+        item_classes = {
+            value.strip().casefold()
+            for value in str(item["CharClass"] or "").split(",")
+            if value.strip()
+        }
+        if item_classes and class_name not in item_classes:
+            continue
+        category = _pw_materi_trader_offer_category(item)
+        if category is None:
+            continue
+        rarity_name = str(item["DefaultRarity"] or "Unique")
+        rarity = OFFER_RARITY_IDS.get(
+            rarity_name, OFFER_RARITY_IDS["Unique"],
+        )
+        offers.append(ShopOffer(
+            resource_id=(
+                f"pw_materi_{map_prefix}_{difficulty:02d}_{item_id}"
+            ),
+            price_rc=0,
+            price_vc=0,
+            price_gc=0,
+            price_ec=0,
+            price_uc=0,
+            price_arena=0,
+            price_ic=_pw_materi_trader_base_price(item) * difficulty,
+            amount=1,
+            difficulty=0,
+            timed_offer_amount=0,
+            min_player_level=max(1, int(item["RequiredLevel"] or 1)),
+            max_player_level=200,
+            is_recommended=False,
+            dynamic_price=False,
+            is_new=False,
+            auto_identify=False,
+            once_per_character=False,
+            scale_to_player_level=False,
+            hide_not_suitable=False,
+            event_timed=False,
+            directly_buy_offer=False,
+            rarity=rarity,
+            category=category,
+            icon_brush=str(item["IconBrush"] or ""),
+            icon_configuration="",
+            item_id=item_id,
+        ))
+    return tuple(offers)
 
 
 def _socket_limit_at_level(schedule: object, level: int) -> int:
@@ -990,7 +1195,11 @@ def load_shop_offers(
         offers = cms_offers + offers
         if "smith" in str(shop["Id"]).casefold():
             present_items = {offer.item_id for offer in offers}
-            for item in _smith_equipment_rows(database, class_name):
+            for item in _smith_equipment_rows(
+                database,
+                class_name,
+                include_a0200_extras=str(shop["Id"]) == "smith_hub_a0200",
+            ):
                 template_id = str(item["Id"])
                 cat = str(item["ItemCategory"] or "")
                 slot = str(item["SlotType"] or "").lower()
@@ -1196,6 +1405,16 @@ def load_shop_offers(
                 )
                 if OFFER_CATEGORY_IDS["ItemGemCe55"] not in categories:
                     categories.append(OFFER_CATEGORY_IDS["ItemGemCe55"])
+        materi_offers = _pw_materi_trader_offers(
+            database,
+            str(shop["Id"]),
+            class_name,
+            existing_item_ids={offer.item_id for offer in offers},
+        )
+        for offer in materi_offers:
+            offers.append(offer)
+            if offer.category not in categories:
+                categories.append(offer.category)
         return OfferCommand(
             str(shop["Id"]),
             False,

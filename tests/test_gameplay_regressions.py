@@ -99,6 +99,65 @@ def test_real_initialization_sends_previews_before_notification_and_read_skill_b
         case.doCleanups()
 
 
+def test_release225_replays_skill_book_after_player_ready(monkeypatch):
+    """R225 rebuilds SkillBook during map handoffs and needs a late snapshot."""
+    from dso_server.protocol.player_init_protocol import QUICK_SLOTS_INFO_COMMAND
+    from dso_server.services import player_init_world
+
+    case = unittest.TestCase()
+    try:
+        server = character_server(case, (character_profile(),))
+        session = Session(('127.0.0.1', 40994), Mock())
+        session.gameplay_character = server.character_selection.active_character
+        state = server._resolve_initialization_character(session)
+        server._resolve_initialization_inventory(state)
+        server._encode_initialization_new_player(state)
+        server._resolve_initialization_talents(state)
+        server._resolve_initialization_persistent_effects(session, state)
+        server._resolve_initialization_vitals(state)
+        server._apply_initialization_state(session, state)
+        session.gameplay_quick_slots = QuickSlotsInfo((
+            (QuickSlotInfo(0, 'magicmissile'),)
+            + tuple(QuickSlotInfo(0xFFFFFFFF, None) for _ in range(17)),
+        ))
+
+        class InertTimer:
+            def __init__(self, *_args, **_kwargs):
+                self.daemon = False
+
+            def cancel(self):
+                pass
+
+            def start(self):
+                pass
+
+        sent = []
+        with patch.object(player_init_world, 'is_release225', return_value=True), \
+                patch.object(
+                    type(server), '_send_stickerbook_commands',
+                    side_effect=lambda _session, commands, **_kwargs: sent.extend(commands),
+                ), \
+                patch.object(type(server), '_seasonal_send_initial_hatch_info'), \
+                patch.object(player_init_world.threading, 'Timer', InertTimer):
+            server._send_initialization_followups(session, state)
+
+        command_ids = [command.command_id for command in sent]
+        assert QUICK_SLOTS_INFO_COMMAND in command_ids
+        assert SKILL_BOOK_INFO_COMMAND in command_ids
+        assert command_ids.index(SKILL_BOOK_INFO_COMMAND) > command_ids.index(
+            QUICK_SLOTS_INFO_COMMAND
+        )
+        book = sent[command_ids.index(SKILL_BOOK_INFO_COMMAND)].value
+        assert book.skills
+        assert all(not entry.flags[2] for entry in book.skills)
+        skill_book_command = sent[command_ids.index(SKILL_BOOK_INFO_COMMAND)]
+        assert decode_server_command_batch(
+            *encode_server_command_batch((skill_book_command,))
+        ) == (skill_book_command,)
+    finally:
+        case.doCleanups()
+
+
 @pytest.mark.parametrize('class_name', ['warrior', 'mage', 'ranger', 'dwarf'])
 def test_each_daily_preview_contains_exactly_the_claimable_items(class_name):
     offers = daily_login_offers(DB, class_name)
@@ -113,7 +172,10 @@ def test_each_daily_preview_contains_exactly_the_claimable_items(class_name):
 
 def warrior_skill_id(resource):
     with sqlite3.connect(DB) as db:
-        row = db.execute('SELECT rowid FROM _Template_Skill WHERE Id=?', (resource,)).fetchone()
+        row = db.execute(
+            'SELECT rowid FROM _Template_Skill WHERE Id=?',
+            (f'warrior_{resource}_default',),
+        ).fetchone()
     return row[0] + CLIENT_SKILL_MANAGER_ROW_OFFSET
 
 

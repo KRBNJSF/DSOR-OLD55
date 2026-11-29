@@ -200,6 +200,103 @@ class PresenceIdentityService:
             seen_characters.add(int(peer_character.character_id))
         return tuple(result)
 
+    def _boss_encounter_player_count(self, source) -> int:
+        """Count active players sharing the boss's current map instance.
+
+        Private dungeon bosses scale to members of the same group and run.
+        Public map bosses scale to players on the same selected map access.
+        The count is captured when the shared combat state is first built and
+        clamped to the retail five-player party limit.
+        """
+
+        from dso_server.gameplay.boss_balance import (
+            MAX_BOSS_PARTY_SIZE,
+            normalize_boss_player_count,
+        )
+
+        character = getattr(source, "gameplay_character", None)
+        if character is None:
+            return 1
+        store = getattr(self, "social_store", None)
+        group = (
+            store.group_for(int(character.character_id))
+            if store is not None else None
+        )
+        group_id = int(group.group_id) if group is not None else 0
+        instance_key = self._gameplay_instance_key(source)
+        instance_id = str(
+            getattr(source, "gameplay_instance_id", "") or ""
+        )
+        private_instance = bool(instance_id)
+        map_id = str(getattr(source, "gameplay_map", "") or "")
+        for peer in self._map_session_candidates(map_id):
+            if (
+                peer is source
+                or not peer.connected
+                or not peer.gameplay_mode
+                or peer.gameplay_presence_departed
+                or self._gameplay_instance_key(peer) != instance_key
+                or str(getattr(peer, "gameplay_instance_id", "") or "")
+                != instance_id
+            ):
+                continue
+            peer_character = getattr(peer, "gameplay_character", None)
+            if peer_character is None:
+                continue
+            if private_instance:
+                peer_group = store.group_for(
+                    int(peer_character.character_id)
+                ) if store else None
+                if (
+                    not group_id
+                    or peer_group is None
+                    or int(peer_group.group_id) != group_id
+                ):
+                    continue
+            combat = getattr(peer, "gameplay_combat_state", None)
+            encounter = getattr(combat, "encounter", None)
+            if encounter is not None and str(encounter.map_id) == map_id:
+                return normalize_boss_player_count(
+                    getattr(encounter, "boss_player_count", 1)
+                )
+        count = 0
+        seen = set()
+        for peer in (source, *self._map_session_candidates(
+            getattr(source, "gameplay_map", None)
+        )):
+            peer_character = getattr(peer, "gameplay_character", None)
+            if peer_character is None:
+                continue
+            if peer is not source and (
+                not peer.connected
+                or not peer.gameplay_mode
+                or peer.gameplay_presence_departed
+            ):
+                continue
+            character_id = int(peer_character.character_id)
+            if character_id in seen:
+                continue
+            if self._gameplay_instance_key(peer) != instance_key:
+                continue
+            peer_instance_id = str(
+                getattr(peer, "gameplay_instance_id", "") or ""
+            )
+            if peer_instance_id != instance_id:
+                continue
+            if private_instance:
+                peer_group = store.group_for(character_id) if store else None
+                if (
+                    not group_id
+                    or peer_group is None
+                    or int(peer_group.group_id) != group_id
+                ):
+                    continue
+            seen.add(character_id)
+            count += 1
+            if count >= MAX_BOSS_PARTY_SIZE:
+                break
+        return normalize_boss_player_count(count)
+
     def _active_gameplay_sessions(
             self, *, map_id: str | None = None,
             excluding: Session | None = None,

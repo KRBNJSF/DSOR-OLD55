@@ -566,7 +566,6 @@ def free_inventory_location(info: InventoryInfo) -> tuple[str, int] | None:
 
 def inventory_armament_state(
     info: InventoryInfo, *, class_id: int | None = None,
-    derive_for_remote: bool = False,
 ) -> int:
     """Return the GamePlayer armament enum implied by hand allocations.
 
@@ -579,15 +578,15 @@ def inventory_armament_state(
     a state of 0 at spawn leaves a two-handed weapon posed like a one-handed
     one until the inventory is opened.  Send the resulting state directly:
 
+    For classes whose pose uses the hand-state enum:
+
     * a two-slot weapon (allocated to both hands) -> 5 (two-handed),
     * a right-hand-only weapon -> 3,
     * separate right- and off-hand items -> 4,
     * nothing equipped -> 0.
 
-    ``derive_for_remote`` is for the ``RemotePlayerInfo``/``NewRemotePlayer``
-    armament field. No ``OnEquipedItem`` callback ever runs for another
-    player's actor, so the wire value is the only source of its pose and the
-    Ranger special case below does not apply.
+    Ranger keeps this enum at 0; its small/large weapon pose is selected by
+    the class-specific animation set instead.
     """
 
     hand_allocations = tuple(
@@ -595,9 +594,10 @@ def inventory_armament_state(
         for slots in info.equipment_slots.values()
         if 5 in slots or 6 in slots
     )
-    # Class 2 (Ranger) derives its state from the equipped weapon/quiver
-    # records in OnEquipedItem and rejects an explicit non-zero initial value.
-    if not derive_for_remote and class_id is not None and int(class_id) == 2:
+    # Class 2 (Ranger) keeps this enum at 0. Its weapon/quiver equip callback
+    # derives the local state, while remote actors get their small/large weapon
+    # animation set directly from the equipment allocation.
+    if class_id is not None and int(class_id) == 2:
         return 0
     if any(5 in slots and 6 in slots for slots in hand_allocations):
         return 5

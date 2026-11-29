@@ -138,6 +138,13 @@ class SocketEffectService:
                 server_tick=int(server_tick),
                 event_seed=int(event_seed),
             )
+            # Dragon Weapons uses a separate authored condition name for its
+            # low-health skill conversions, with OFF:EquippedNoOffenseLH.
+            from dso_server.services.item_set_events import dispatch_item_set_event
+            dispatch_item_set_event(
+                s, "equippedoffenselh", server_tick=int(server_tick),
+                event_seed=int(event_seed),
+            )
         elif previous and not low_health:
             from dso_server.services.item_set_events import stop_item_set_condition
             try:
@@ -147,6 +154,9 @@ class SocketEffectService:
             finally:
                 stop_item_set_condition(
                     s, "notlowhealth", server_tick=int(server_tick)
+                )
+                stop_item_set_condition(
+                    s, "equippednooffenselh", server_tick=int(server_tick)
                 )
 
     @staticmethod
@@ -396,8 +406,13 @@ class SocketEffectService:
                         not rule.skill_group
                         or (
                             geometry is not None
-                            and combat_state._skill_scope_matches(
-                                geometry, (rule.skill_group,)
+                            and any(
+                                combat_state._skill_scope_matches(
+                                    geometry, (scope,)
+                                )
+                                for scope in (
+                                    rule.skill_groups or (rule.skill_group,)
+                                )
                             )
                         )
                     )

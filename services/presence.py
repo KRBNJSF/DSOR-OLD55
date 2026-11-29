@@ -203,7 +203,6 @@ class PresenceService:
             armament_state=inventory_armament_state(
                 inventory,
                 class_id=character.class_id,
-                derive_for_remote=True,
             ),
             title_type=int(session.gameplay_title_type),
             achievement_title=str(session.gameplay_achievement_title),
@@ -434,6 +433,11 @@ class PresenceService:
         if isinstance(event, tuple) and event[0] == "pvp_hostile":
             return CharacterService._presence_pvp_hostility(
                 self, session, event[1]
+            )
+        if isinstance(event, tuple) and event[0] == "group_peers_in_instance":
+            peers = event[1] if len(event) > 1 else ()
+            return CharacterService._group_peers_in_instance(
+                self, session, peers
             )
         # Map-local scripted events: raised from static combat/movement code
         # that has no server handle.  They need the instance registry, not
@@ -814,6 +818,20 @@ class PresenceService:
             return None
         if (
             isinstance(event, tuple)
+            and event[0] == "player_summon_set_despawn"
+        ):
+            retirements = tuple(event[1])
+            for viewer in (session, *peers):
+                if (
+                    viewer.gameplay_combat_state
+                    is session.gameplay_combat_state
+                ):
+                    CharacterService._send_player_summon_set_despawn_to(
+                        viewer, retirements
+                    )
+            return None
+        if (
+            isinstance(event, tuple)
             and event[0] == "player_summon_aura_refresh"
         ):
             commands = tuple(event[1])
@@ -933,9 +951,37 @@ class PresenceService:
             isinstance(event, tuple)
             and event[0] in {"player_bullet", "player_skill"}
         ):
-            CharacterService._send_remote_player_skill(
-                session, event, vicinity_peers, source_move
-            )
+            deferred = False
+            if event[0] == "player_bullet":
+                pending = event[2] if len(event) > 2 else None
+                impact_at = getattr(pending, "due_at", None)
+                enough_flight_time = (
+                    pending is None
+                    or not isinstance(impact_at, (int, float))
+                    or float(impact_at) - time.perf_counter() > 0.25
+                )
+                batch_lock = getattr(
+                    session, "gameplay_remote_skill_batch_lock", None,
+                )
+                flush_batch = False
+                if enough_flight_time and batch_lock is not None:
+                    with batch_lock:
+                        queue = getattr(
+                            session, "gameplay_remote_skill_batch", None,
+                        )
+                        if queue is not None:
+                            queue.append((event, vicinity_peers, source_move))
+                            deferred = True
+                            flush_batch = len(queue) >= 2
+                if flush_batch:
+                    CharacterService._flush_remote_player_skill_batch(session)
+            if not deferred:
+                # Preserve cast order when an immediate impact or a spatial
+                # skill follows projectiles collected earlier in this slice.
+                CharacterService._flush_remote_player_skill_batch(session)
+                CharacterService._send_remote_player_skill(
+                    session, event, vicinity_peers, source_move
+                )
             return None
         if (
             isinstance(event, tuple)
@@ -1093,6 +1139,17 @@ class PresenceService:
                         viewer,
                         label="world-loot-spawn",
                     )
+                    # AutoPickUp=All drops are often generated directly
+                    # beneath a player who is standing still during the
+                    # lethal cast. Re-run the same validated range pickup
+                    # after NewItem registration so those drops do not wait
+                    # for an unrelated future MoveCommand.
+                    with viewer.flow_lock:
+                        last_move = viewer.gameplay_last_move
+                    if last_move is not None:
+                        CharacterService._pickup_nearby_auto_loot(
+                            viewer, last_move.relative_position,
+                        )
             return None
         if (
             isinstance(event, tuple)

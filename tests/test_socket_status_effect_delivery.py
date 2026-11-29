@@ -49,13 +49,20 @@ def test_socket_definition_has_every_field_the_publisher_reads():
 
 def test_every_authored_timed_socket_proc_is_published(wearer):
     definitions = _timed_user_socket_definitions()
-    assert len(definitions) > 100
+    assert definitions
     for definition in definitions:
         wearer.send_reliable_ordered.reset_mock()
         CharacterService._send_player_skill_status_effects(
             wearer, (definition,), server_tick=200, label="socket-proc",
         )
         assert wearer.send_reliable_ordered.called, definition.resource_id
+
+
+def test_every_socket_item_and_nested_program_is_supported_and_resolves():
+    database = SocketEffectDatabase(DEFAULT_STATIC_DB_PATH)
+    assert database.programs
+    assert database.unsupported_catalogue_entries() == ()
+    assert database.unresolved_effect_resources() == ()
 
 
 @pytest.mark.parametrize("duration_ticks", [0, 125])

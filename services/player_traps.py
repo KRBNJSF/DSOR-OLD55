@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from dso_server.gameplay.combat_entities import CLIENT_AREA_HEIGHT_TOLERANCE
 from dso_server.gameplay.pvp_match_state import MatchPhase
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -15,6 +16,25 @@ TRAP_TRIGGER_VISUAL_SECONDS = 0.50
 
 class PlayerTrapService:
     """Run authored ``TrapOnHit`` skills as shared map-world objects."""
+
+    @staticmethod
+    def _within_player_trap_trip_radius(
+        trap_position: tuple[float, float, float],
+        target_position: tuple[float, float, float],
+        trip_radius: float,
+        target_radius: float,
+    ) -> bool:
+        """Match the client's flat area query, including its height tolerance."""
+
+        return (
+            abs(float(target_position[1]) - float(trap_position[1]))
+            <= CLIENT_AREA_HEIGHT_TOLERANCE
+            and math.hypot(
+                float(target_position[0]) - float(trap_position[0]),
+                float(target_position[2]) - float(trap_position[2]),
+            )
+            <= max(0.0, float(trip_radius)) + max(0.0, float(target_radius))
+        )
 
     @staticmethod
     def _send_player_trap_spawn_to(viewer: Session, trap) -> None:
@@ -190,12 +210,13 @@ class PlayerTrapService:
                     # An arena team's own structures do not spring its traps.
                     and combat.monster_hostile_to_player(
                         actor_id, active.owner_actor_id)
-                    and math.dist(
-                        active.position, combat.monster_positions[actor_id]
-                    )
-                    <= (
-                        active.definition.trip_radius
-                        + combat.monsters[actor_id].collision_radius
+                    and PlayerTrapService._within_player_trap_trip_radius(
+                        active.position,
+                        combat.monster_positions[actor_id],
+                        active.definition.trip_radius,
+                        combat._monster_bullet_shape_radius(
+                            combat.monsters[actor_id]
+                        ),
                     )
                     for actor_id in combat.living_actor_ids
                 )
@@ -216,8 +237,15 @@ class PlayerTrapService:
         pvp_tripped = bool(
             not expired
             and any(
-                math.dist(active.position, entity.position)
-                <= active.definition.trip_radius + entity.collision_radius
+                PlayerTrapService._within_player_trap_trip_radius(
+                    active.position,
+                    entity.position,
+                    active.definition.trip_radius,
+                    max(
+                        float(entity.collision_radius),
+                        float(entity.target_radius or 0.0),
+                    ),
+                )
                 for entity in pvp_snapshot[1]
             )
         )

@@ -40,6 +40,44 @@ def test_legacy_route_keeps_authored_map_and_level_bounds(tmp_path):
     assert result.monster_level == 55
 
 
+def test_legacy_secret_lair_uses_authored_monster_level_context(tmp_path):
+    path = tmp_path / 'legacy.db'
+    with sqlite3.connect(path) as db:
+        db.execute('''CREATE TABLE _Template_MapConfig
+            (Id TEXT,MapTemplate TEXT,AccessGroup TEXT,Difficulty INTEGER,
+             MapType TEXT,MonsterScaleLevel INTEGER,LevelRangeMin INTEGER,
+             LevelRangeMax INTEGER,Region TEXT,ItemDropLevelContext TEXT)''')
+        db.executemany(
+            'INSERT INTO _Template_MapConfig VALUES (?,?,?,?,?,?,?,?,?,?)',
+            [
+                ('i0002_andermagic_big_dun_event_balor_diff_05',
+                 'i0002_andermagic_big_dun', 'i0002_andermagic_big_dun', 5,
+                 'Standard', 1, 1, 1, 'SecretLairAndermagic', 'Player'),
+                ('i0001_andermagic_small_dun_balor_diff_00',
+                 'i0001_andermagic_small_dun', 'i0001_andermagic_small_dun', 0,
+                 'Standard', 50, 1, 1, 'SecretLairAndermagic', 'Monster'),
+            ],
+        )
+        db.execute('CREATE TABLE _Template_DifficultyFactors (Id TEXT)')
+        db.executemany(
+            'INSERT INTO _Template_DifficultyFactors VALUES (?)',
+            [('0',), ('5',)],
+        )
+
+    scaled = resolve_map_access(
+        path, 'i0002_andermagic_big_dun_event_balor_diff_05',
+        player_level=55,
+    )
+    fixed = resolve_map_access(
+        path, 'i0001_andermagic_small_dun_balor_diff_00',
+        player_level=55,
+    )
+    assert scaled.map_difficulty == 5
+    assert scaled.monster_level == 55
+    assert scaled.monster_scaling_difficulty == 5
+    assert fixed.monster_level == 50
+
+
 def test_legacy_skill_groups_match_complete_tokens(tmp_path):
     path = tmp_path / 'legacy.db'
     with sqlite3.connect(path) as db:

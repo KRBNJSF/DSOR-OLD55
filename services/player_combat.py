@@ -25,6 +25,30 @@ class PlayerCombatService(PlayerCastTimingService):
     """Player skill validation, targeting, projectiles, and impacts."""
 
     @staticmethod
+    def _cast_clock_anchor(s: Session, wall_now: float) -> float:
+        """Anchor cast impact timing to packet arrival and measured client RTT.
+
+        The client starts playback at input time (one-way transit before the
+        server receives the packet) and observes the authoritative Hit/Kill
+        command one-way transit after the server sends it. Compensating for
+        ingress queue wait and bounded network RTT aligns server damage with
+        the visual impact on screen.
+        """
+
+        wall = float(wall_now)
+        received_at = getattr(s, "current_message_received_at", None)
+        anchor = (
+            min(wall, float(received_at))
+            if isinstance(received_at, (int, float))
+            else wall
+        )
+        lead_ms = getattr(s, "client_clock_lead_ms", None)
+        if isinstance(lead_ms, (int, float)) and lead_ms < 0:
+            one_way = min(0.10, max(0.0, -float(lead_ms) / 1000.0))
+            anchor -= 2.0 * one_way
+        return max(wall - 0.25, anchor)
+
+    @staticmethod
     def _accept_player_skill_timing(
         s, combat, *, skill_index, modifier_sources, speed, now,
         pay_resources=True,
@@ -288,6 +312,7 @@ class PlayerCombatService(PlayerCastTimingService):
         # Using a skill consumes the post-respawn invulnerability shield.
         CharacterService._cancel_respawn_protection(s)
         now = time.perf_counter()
+        cast_now = CharacterService._cast_clock_anchor(s, now)
         phase = latency_stats.PhaseTimer("bullet-skill")
         timers = []
         old_timers = []
@@ -479,14 +504,14 @@ class PlayerCombatService(PlayerCastTimingService):
                         require_explicit_target=isinstance(client_skill, TargetBulletSkill),
                         modifier_sources=modifier_effect_ids, eligible_actor_ids=eligible_actor_ids,
                         visible_actor_positions=visible_actor_positions, additional_entities=pvp_snapshot[1],
-                        attack_speed_multiplier=skill_speed_multiplier, now=now,
+                        attack_speed_multiplier=skill_speed_multiplier, now=cast_now,
                     )
                     pending_hits = combat.start_bullet_skill_hits(
                         skill,
                         position,
                         hit_plan=entity_plan,
                         source_actor_id=source_actor_id,
-                        now=now,
+                        now=cast_now,
                         attack_speed_multiplier=skill_speed_multiplier,
                         explicit_target_actor_ids=(
                             (
@@ -513,7 +538,7 @@ class PlayerCombatService(PlayerCastTimingService):
                     pending = combat.start_bullet_skill(
                         skill,
                         position,
-                        now=now,
+                        now=cast_now,
                         attack_speed_multiplier=skill_speed_multiplier,
                     )
                     pending_hits = (
@@ -617,7 +642,7 @@ class PlayerCombatService(PlayerCastTimingService):
                     if isinstance(client_skill, TargetPointBulletSkill)
                     else None
                 ),
-                now=now,
+                now=cast_now,
             )
             timers.extend(pvp_timers)
         for old_timer in old_timers:
@@ -669,8 +694,63 @@ class PlayerCombatService(PlayerCastTimingService):
                 s, combat, encounter, skill, client_skill, position,
                 int(source_actor_id), trail_specs, player_damage_range,
                 attack_speed_multiplier=skill_speed_multiplier,
-                modifier_sources=modifier_effect_ids, cast_started_at=now,
+                modifier_sources=modifier_effect_ids, cast_started_at=cast_now,
             )
+            if target_position_wire is not None:
+                death_geometry = combat._load_player_skill_geometry(
+                    skill.skill_index
+                )
+                if death_geometry is not None and modifier_effect_ids:
+                    death_geometry = combat._modified_player_skill_geometry(
+                        death_geometry, tuple(modifier_effect_ids)
+                    )
+                if (
+                    death_geometry is not None
+                    and death_geometry.bullet_death_visual_effects
+                ):
+                    covered_projectiles = {
+                        int(hit.projectile_index) for hit in pending_hits
+                    }
+                    origin_world = encounter.coordinate_frame.wire_to_world(
+                        position
+                    )
+                    target_world = encounter.coordinate_frame.wire_to_world(
+                        target_position_wire
+                    )
+                    max_range = max(
+                        0.0,
+                        float(death_geometry.projectile_range)
+                        or float(death_geometry.attack_range),
+                    )
+                    dx = float(target_world[0]) - float(origin_world[0])
+                    dz = float(target_world[2]) - float(origin_world[2])
+                    distance = math.hypot(dx, dz)
+                    if max_range > 0.0 and distance > max_range and distance > 1e-6:
+                        ratio = max_range / distance
+                        target_world = (
+                            float(origin_world[0]) + dx * ratio,
+                            float(target_world[1]),
+                            float(origin_world[2]) + dz * ratio,
+                        )
+                        distance = max_range
+                    velocity = max(0.0, float(death_geometry.projectile_velocity))
+                    flight_delay = (
+                        distance / velocity
+                        if velocity > 0.0 else float(death_geometry.projectile_lifetime)
+                    )
+                    for proj_idx in range(max(1, int(death_geometry.bullet_count))):
+                        if proj_idx in covered_projectiles:
+                            continue
+                        CharacterService._schedule_player_projectile_death_auras_at_point(
+                            s,
+                            skill_index=int(skill.skill_index),
+                            cast_id=int(skill.cast_id),
+                            projectile_index=int(proj_idx),
+                            source_actor_id=int(source_actor_id),
+                            server_tick=int(skill.server_tick),
+                            center=tuple(target_world),
+                            remaining_delay=float(flight_delay),
+                        )
         phase.mark("trail")
         for timer in timers:
             timer.start()
@@ -781,6 +861,7 @@ class PlayerCombatService(PlayerCastTimingService):
         # Using a skill consumes the post-respawn invulnerability shield.
         CharacterService._cancel_respawn_protection(s)
         now = time.perf_counter()
+        cast_now = CharacterService._cast_clock_anchor(s, now)
         timers = []
         old_timers = []
         pending_hits = ()
@@ -1017,7 +1098,7 @@ class PlayerCombatService(PlayerCastTimingService):
                         explicit_target_actor_ids=explicit_target_actor_ids,
                         modifier_sources=modifier_effect_ids, eligible_actor_ids=eligible_actor_ids,
                         visible_actor_positions=visible_actor_positions, additional_entities=pvp_snapshot[1],
-                        attack_speed_multiplier=skill_speed_multiplier, now=now,
+                        attack_speed_multiplier=skill_speed_multiplier, now=cast_now,
                     )
                     if SKILL_TRACE or (
                         entity_plan is not None
@@ -1046,7 +1127,7 @@ class PlayerCombatService(PlayerCastTimingService):
                         target_position=target_position,
                         aim_angle=client_skill.aim_angle,
                         source_actor_id=source_actor_id,
-                        now=now,
+                        now=cast_now,
                         attack_speed_multiplier=skill_speed_multiplier,
                         modifier_effect_ids=modifier_effect_ids,
                         eligible_actor_ids=eligible_actor_ids,
@@ -1190,7 +1271,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 modifier_sources=modifier_effect_ids,
                 explicit_target_actor_ids=explicit_target_actor_ids,
                 target_position=target_position,
-                now=now,
+                now=cast_now,
             )
         for timer in old_timers:
             timer.cancel()
@@ -1226,6 +1307,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 server_tick=client_skill.server_tick,
                 label="player-skillstart-status-effects",
                 effect_position=(location_position_world if command_id == SHIFTED_SKILL_COMMAND else None),
+                effect_yaw=float(client_skill.aim_angle),
             )
             if pending_hits or pvp_timers:
                 CharacterService._send_attack_speed_bonus_stack(
@@ -1251,7 +1333,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 combat,
                 trap_definition,
                 delay_seconds=location_visual_delay,
-                cast_started_at=now,
+                cast_started_at=cast_now,
                 owner_actor_id=int(source_actor_id),
                 skill_index=int(client_skill.skill_index),
                 cast_id=int(client_skill.cast_id),
@@ -1294,6 +1376,10 @@ class PlayerCombatService(PlayerCastTimingService):
                     receiver_status_effects=location_receivers,
                     source_skill_index=int(client_skill.skill_index),
                     player_damage_range=player_damage_range,
+                    player_pvp_damage_range=player_pvp_damage_range,
+                    critical_hit_chance=player_critical_hit_chance,
+                    critical_damage_multiplier=player_critical_damage_multiplier,
+                    cast_started_at=cast_now,
                 )
         for timer in timers:
             timer.start()

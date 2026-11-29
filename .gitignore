@@ -13,6 +13,7 @@ logs/
 !.env.example
 account-states*.json
 social-states*.json
+admin_sessions.json
 *.json.tmp
 data/db/accounts.sqlite3*
 data/db/players.sqlite3*

@@ -11,6 +11,7 @@ from dso_server.protocol.world_loot_protocol import (
     REALM_FRAGMENT_ITEM_TEMPLATE,
     inventory_loot_text_type,
 )
+from dso_server.protocol.currency_protocol import GAME_CURRENCY_BY_WIRE_ID
 from dso_server.protocol.gameplay_protocol import MOVE_COMMAND
 from dso_server.protocol.command_ids import is_release225
 from dso_server.protocol.membership_protocol import (
@@ -770,10 +771,9 @@ class WorldService:
                         frame.world_to_wire(s.gameplay_spawn_position),
                         0.0, 0.0, 0.0, move.start_tick, 0,
                     )
-                # Keep learning the client clock even while its position is
-                # locked, so subsequent round effects use a current tick.
-                if ((int(move.start_tick) - int(s.gameplay_chase_server_tick)) & 0xFFFFFFFF) < 0x80000000:
-                    s.gameplay_chase_server_tick = move.start_tick
+                s.gameplay_chase_server_tick = CharacterService._next_session_tick(
+                    s.gameplay_chase_server_tick
+                )
                 revive_lock_until = float(
                     getattr(s, "gameplay_revive_movement_until", 0.0)
                 )
@@ -876,8 +876,9 @@ class WorldService:
                         move.scalar_byte > 0 and elapsed > 0.15
                     ):
                         cancel_home_teleport = True
-            if ((int(move.start_tick) - int(s.gameplay_chase_server_tick)) & 0xFFFFFFFF) < 0x80000000:
-                s.gameplay_chase_server_tick = move.start_tick
+            s.gameplay_chase_server_tick = CharacterService._next_session_tick(
+                s.gameplay_chase_server_tick
+            )
         if cancel_home_teleport:
             CharacterService._cancel_home_teleport(s, "player movement")
         if refusal is not None:
@@ -1837,6 +1838,15 @@ class WorldService:
             wisdom_pickup = (
                 drop.item.template_id == WISDOM_ITEM_TEMPLATE
             )
+            auto_loot_text_type = None
+            if automatic and not health_globe:
+                auto_loot_text_type = inventory_loot_text_type(
+                    drop.item_category
+                )
+                if auto_loot_text_type is None:
+                    # Unclassified automatic pickups use the generic item
+                    # toast. Equipment keeps its own PickupInfo presentation.
+                    auto_loot_text_type = 7
             try:
                 if wisdom_pickup:
                     points = tuple(s.gameplay_talent_category_points)
@@ -1862,6 +1872,10 @@ class WorldService:
                     )
                 elif (
                     drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
+                    or (
+                        drop.item_category == 'ItemCurrency'
+                        and drop.item.template_id in GAME_CURRENCY_BY_WIRE_ID
+                    )
                 ):
                     if currency is None:
                         raise ValueError('player currency state is unavailable')
@@ -1919,6 +1933,8 @@ class WorldService:
                         encode_world_pickup_response(
                             drop,
                             actor_id=pickup_actor_id,
+                            loot_text_type=auto_loot_text_type,
+                            suppress_pickup_info=health_globe,
                         )
                     )
                     if healed is not None and inventory is not None:
@@ -1945,12 +1961,9 @@ class WorldService:
                             drop,
                             actor_id=pickup_actor_id,
                             inventory=mutation,
-                            # Retail announced auto-picked keys and Draken;
-                            # a clicked pickup stayed silent.
-                            loot_text_type=(
-                                inventory_loot_text_type(drop.item_category)
-                                if automatic else None
-                            ),
+                            # A clicked bag pickup stays silent; automatic
+                            # pickups announce the item before it is removed.
+                            loot_text_type=auto_loot_text_type,
                         )
                     )
                     s.gameplay_inventory = mutation.inventory
@@ -2166,6 +2179,7 @@ class WorldService:
                             and drop.item_category in {
                                 'Currency', 'InstantConsumable', 'Key',
                                 'NoAutoUseCurrency', 'IngredientItem',
+                                'ItemCurrency',
                             }
                         )
                         or drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE

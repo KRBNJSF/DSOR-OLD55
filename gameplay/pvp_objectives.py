@@ -24,6 +24,7 @@ order of ``_Template_TeamAttributes`` (``PvPTeam1``/``PvPTeam2``).
 from __future__ import annotations
 
 import math
+import sqlite3
 import struct
 from dataclasses import dataclass
 from functools import lru_cache
@@ -58,6 +59,8 @@ class BattlegroundSettings:
     wait_for_players_seconds: float
     is_live: bool
     visible: bool
+    banned_status_effect_groups: tuple[str, ...] = ()
+    banned_item_categories: tuple[str, ...] = ()
 
     def respawn_delay_seconds(self, deaths: int, elapsed_seconds: float = 0.0) -> float:
         """Respawn wait for a player's ``deaths``-th death.
@@ -95,6 +98,13 @@ def _settings_rows(database_path: str) -> dict[str, BattlegroundSettings]:
             except (TypeError, ValueError):
                 return float(default)
 
+        def tokens(name):
+            return tuple(
+                part.strip()
+                for part in str(row.get(name) or "").replace(",", ";").split(";")
+                if part.strip()
+            )
+
         settings = BattlegroundSettings(
             battleground_id=str(row.get("Id") or ""),
             map_name=str(row.get("MapName") or ""),
@@ -114,6 +124,8 @@ def _settings_rows(database_path: str) -> dict[str, BattlegroundSettings]:
             wait_for_players_seconds=number("WaitForPlayersDuration"),
             is_live=bool(int(number("IsLive"))),
             visible=bool(int(number("Visible"))),
+            banned_status_effect_groups=tokens("BanStatusEffectGroup"),
+            banned_item_categories=tokens("BanItemCategory"),
         )
         result[settings.battleground_id.casefold()] = settings
     return result
@@ -127,6 +139,92 @@ def load_battleground_settings(
     return _settings_rows(str(static_database_path)).get(
         str(battleground_id).casefold()
     )
+
+
+@lru_cache(maxsize=4096)
+def load_item_category(static_database_path: str, template_id: str) -> str:
+    """Return one item's authored ``ItemCategory`` from ``static.db4``."""
+
+    template_id = str(template_id or "").strip()
+    if not template_id:
+        return ""
+    database = connect(str(static_database_path))
+    try:
+        row = database.execute(
+            "SELECT ItemCategory FROM _Template_Item WHERE Id=? LIMIT 1",
+            (template_id,),
+        ).fetchone()
+        return str(row[0] or "") if row is not None else ""
+    except sqlite3.Error:
+        return ""
+    finally:
+        database.close()
+
+
+@lru_cache(maxsize=128)
+def _status_effect_ids_for_groups(
+        static_database_path: str, groups: tuple[str, ...]) -> frozenset[int]:
+    """Resolve the authored status-effect ids carrying any requested group."""
+
+    wanted = frozenset(str(group).casefold() for group in groups if group)
+    if not wanted:
+        return frozenset()
+    database = connect(str(static_database_path))
+    try:
+        rows = database.execute(
+            "SELECT rowid - 1, COALESCE(Groups, '') "
+            "FROM _Template_StatusEffect"
+        ).fetchall()
+    except sqlite3.Error:
+        return frozenset()
+    finally:
+        database.close()
+    return frozenset(
+        int(effect_id)
+        for effect_id, raw_groups in rows
+        if wanted.intersection(
+            part.strip().casefold()
+            for part in str(raw_groups or "").replace(",", ";").split(";")
+            if part.strip()
+        )
+    )
+
+
+def battleground_banned_status_effect_ids(
+        static_database_path: str | Path, battleground_id: str) -> frozenset[int]:
+    """Status-effect ids excluded by this battleground's authored group ban."""
+
+    settings = load_battleground_settings(static_database_path, battleground_id)
+    if settings is None:
+        return frozenset()
+    groups = tuple(sorted({
+        str(group).strip().casefold()
+        for group in settings.banned_status_effect_groups
+        if str(group).strip()
+    }))
+    return _status_effect_ids_for_groups(str(static_database_path), groups)
+
+
+def battleground_bans_item_category(
+        static_database_path: str | Path, battleground_id: str,
+        template_id: str) -> bool:
+    """Whether a battleground bans the category of one item template."""
+
+    settings = load_battleground_settings(static_database_path, battleground_id)
+    if settings is None:
+        return False
+    banned = {
+        str(category).strip().casefold()
+        for category in settings.banned_item_categories
+        if str(category).strip()
+    }
+    category = load_item_category(str(static_database_path), str(template_id))
+    categories = {
+        part.strip().casefold()
+        for part in str(category or "").replace(",", ";").split(";")
+        if part.strip()
+    }
+    return bool(categories & banned)
 
 
 def authored_battleground_maps(static_database_path: str | Path) -> frozenset[str]:

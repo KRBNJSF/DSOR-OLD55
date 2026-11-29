@@ -12,6 +12,7 @@ from dso_server.gameplay.local_map_state import (
     load_local_event_set_flags,
     load_local_npc_definitions,
     local_npc_actor_id,
+    select_local_npc_difficulty_variants,
 )
 from dso_server.gameplay.map_event_state import map_key
 from dso_server.protocol.gameplay_protocol import (
@@ -592,6 +593,10 @@ class InventoryInteractionService:
                 include_inactive_event_sets=False,
                 active_event_flags=active,
             )
+            definitions = select_local_npc_difficulty_variants(
+                definitions,
+                getattr(s, "gameplay_map_difficulty", 0),
+            )
             if NPC_TRACE:
                 print(
                     f"[NPC-TRACE] _active_npc_definitions(runtime=None) "
@@ -640,6 +645,13 @@ class InventoryInteractionService:
             self.static_database_path, gameplay_map,
             include_inactive_event_sets=False,
             active_event_flags=active,
+        )
+        selected_difficulty = max(
+            int(getattr(s, "gameplay_map_difficulty", 0) or 0),
+            int(getattr(runtime, "scaling_difficulty", 0) or 0),
+        )
+        definitions = select_local_npc_difficulty_variants(
+            definitions, selected_difficulty,
         )
         definitions = tuple(definition for definition in definitions
                             if local_npc_actor_id(definition) not in defended_npcs)

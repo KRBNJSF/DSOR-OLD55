@@ -5,16 +5,23 @@ from dataclasses import replace
 import http.client
 import json
 from pathlib import Path
+import random
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server import paths
 from dso_server.persistence.account_registry import AccountRegistry
 from dso_server.persistence.account_state import AccountState, AccountStateStore, CharacterProfile
 from dso_server.protocol.inventory_codec import InventoryInfo
 from dso_server.protocol.player_init_protocol import CurrencyChanged, QuickbarInfo, TalentCategorySelection
+from dso_server.protocol.world_loot_protocol import (
+    EQUIPMENT_ITEM_CATEGORIES,
+    generate_monster_loot,
+    possible_reward_rates,
+)
 from dso_server.services.admin import AdminError, AdminService
 
 
@@ -105,12 +112,157 @@ def test_cookie_csrf_origin_logout_and_login_do_not_create_game_sessions(cms):
     assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
 
 
+def restart(cms):
+    # The cookie name embeds the port, so a restart keeps its port like a
+    # running server does.
+    port = cms.service.port
+    cms.service.stop()
+    service = AdminService(registry=cms.registry, store=cms.store,
+                           static_database_path=DEFAULT_STATIC_DB_PATH, port=port)
+    service.start()
+    return SimpleNamespace(service=service, registry=cms.registry, store=cms.store)
+
+
+def test_remembered_login_survives_service_restart(cms):
+    status, data, headers = request(cms, "POST", "/api/login",
+                                    {"username": "Operator", "password": "secret123",
+                                     "remember": True})
+    assert status == 200
+    assert "Max-Age=2592000" in headers["Set-Cookie"]
+    cookie = headers["Set-Cookie"].split(";", 1)[0]
+    fresh = restart(cms)
+    try:
+        code, document, _ = request(fresh, "GET", "/api/me", cookie=cookie)
+        assert code == 200
+        assert document["csrf"] == data["csrf"]
+        assert request(fresh, "POST", "/api/logout", {}, cookie, document["csrf"])[0] == 200
+        assert request(fresh, "GET", "/api/me", cookie=cookie)[0] == 401
+        again = restart(fresh)
+        try:
+            assert request(again, "GET", "/api/me", cookie=cookie)[0] == 401
+        finally:
+            again.service.stop()
+    finally:
+        fresh.service.stop()
+
+
+def test_short_login_is_not_remembered_across_restart(cms):
+    status, _, headers = request(cms, "POST", "/api/login",
+                                 {"username": "Operator", "password": "secret123"})
+    assert status == 200
+    assert "Max-Age=14400" in headers["Set-Cookie"]
+    cookie = headers["Set-Cookie"].split(";", 1)[0]
+    fresh = restart(cms)
+    try:
+        assert request(fresh, "GET", "/api/me", cookie=cookie)[0] == 401
+    finally:
+        fresh.service.stop()
+
+
 def test_cross_origin_login_and_form_posts_are_rejected(cms):
     data = {"username": "Operator", "password": "secret123"}
     assert request(cms, "POST", "/api/login", data, headers={"Origin": "null"})[0] == 403
     assert request(cms, "POST", "/api/login", data, headers={"Content-Type": "text/plain"})[0] == 415
     assert request(cms, "POST", "/api/login", ["not an object"])[0] == 400
     assert request(cms, "POST", "/api/login", {"password": "x" * 20000})[0] == 413
+
+
+def test_loot_rate_cms_save_is_used_by_live_loot_calculation(cms, tmp_path, monkeypatch):
+    config_path = tmp_path / "loot_rates.json"
+    cms.service.loot_rates.config_path = config_path
+    monkeypatch.setattr(paths, "DEFAULT_LOOT_RATES_CONFIG_PATH", config_path)
+
+    cookie, csrf = login(cms)
+    status, overview, _ = request(
+        cms, "GET", "/api/loot-rates", cookie=cookie,
+    )
+    assert status == 200
+    assert overview["defaults"] == {
+        "map_reward": 100.0,
+        "unique_set": 100.0,
+        "gem": 100.0,
+        "ingredient": 100.0,
+    }
+
+    defaults = {
+        "map_reward": 100.0,
+        "unique_set": 0.0,
+        "gem": 25.0,
+        "ingredient": 75.0,
+    }
+    status, saved, _ = request(
+        cms, "POST", "/api/loot-rates", {
+            "revision": overview["revision"],
+            "defaults": defaults,
+            "access_id": "",
+            "access_rates": {},
+            "reason": "Verify loot rates",
+        }, cookie, csrf,
+    )
+    assert status == 200, saved
+    assert saved["ok"] is True
+    assert possible_reward_rates() == {
+        "map_reward": 1.0,
+        "unique_set": 0.0,
+        "gem": 0.25,
+        "ingredient": 0.75,
+    }
+
+    status, search, _ = request(
+        cms, "GET", "/api/loot-rates?q=a0000_char", cookie=cookie,
+    )
+    assert status == 200
+    access_id = search["maps"][0]["access_id"]
+    base_loot = generate_monster_loot(
+        DEFAULT_STATIC_DB_PATH,
+        "a0301_normal_g_gen_skeleton_warrior",
+        class_name="Dragonknight",
+        player_level=55,
+        monster_level=55,
+        position=(0.0, 0.0, 0.0),
+        next_item_id=1,
+        rng=random.Random(42),
+    )
+    assert any(
+        drop.item_category in EQUIPMENT_ITEM_CATEGORIES
+        for drop in base_loot.drops
+    )
+    status, saved, _ = request(
+        cms, "POST", "/api/loot-rates", {
+            "revision": search["revision"],
+            "defaults": defaults,
+            "access_id": access_id,
+            "access_rates": {
+                "map_reward": 0.0,
+                "unique_set": None,
+                "gem": None,
+                "ingredient": None,
+            },
+            "reason": "Verify map override",
+        }, cookie, csrf,
+    )
+    assert status == 200, saved
+    assert possible_reward_rates(access_id) == {
+        "map_reward": 0.0,
+        "unique_set": 0.0,
+        "gem": 0.25,
+        "ingredient": 0.75,
+    }
+    overridden_loot = generate_monster_loot(
+        DEFAULT_STATIC_DB_PATH,
+        "a0301_normal_g_gen_skeleton_warrior",
+        class_name="Dragonknight",
+        player_level=55,
+        monster_level=55,
+        position=(0.0, 0.0, 0.0),
+        next_item_id=1,
+        rng=random.Random(42),
+        map_access_id=access_id,
+    )
+    assert not any(
+        drop.item_category in EQUIPMENT_ITEM_CATEGORIES
+        for drop in overridden_loot.drops
+    )
 
 
 def test_login_throttle(cms):

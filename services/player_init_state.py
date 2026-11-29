@@ -62,6 +62,10 @@ from dso_server.gameplay.membership_effects import (
     membership_status_effect,
     membership_status_effect_ids,
 )
+from dso_server.gameplay.guild_bonus import (
+    guild_activity_status_effect,
+    guild_activity_status_effect_id,
+)
 from dso_server.gameplay.skin_unlocks import repair_skin_source_inventory
 from dso_server.services.admin_effects import restore_admin_effects, limited_admin_speed_entries
 
@@ -1182,6 +1186,24 @@ class PlayerInitializationStateService:
             str(persisted_state.membership_premium_expires_at)
             if persisted_state is not None else ""
         )
+        membership_store = getattr(self, "account_store", None)
+        if membership_store is not None:
+            shared_membership = membership_store.membership_for_character(
+                int(getattr(character, "character_id", 0)),
+                (
+                    starter_membership_type,
+                    starter_membership_expiry,
+                    starter_membership_active,
+                    membership_premium_expires_at,
+                ),
+            )
+            if shared_membership is not None:
+                (
+                    membership_type,
+                    membership_expires_at,
+                    membership_active,
+                    membership_premium_expires_at,
+                ) = shared_membership
         membership_active = membership_is_active(
             membership_type, membership_active, membership_expires_at,
         )
@@ -1343,6 +1365,17 @@ class PlayerInitializationStateService:
             for instance_id, effect in persistent_status_effects.items()
             if effect.effect_id not in membership_effect_ids
         }
+        guild_activity_effect_id = guild_activity_status_effect_id(
+            self.static_database_path
+        )
+        if guild_activity_effect_id is not None:
+            # The guild bonus is derived from current activity, so never
+            # restore its old member-count value from a previous session.
+            persistent_status_effects = {
+                instance_id: effect
+                for instance_id, effect in persistent_status_effects.items()
+                if int(effect.effect_id) != int(guild_activity_effect_id)
+            }
         next_status_effect_instance_id = max(
             s.gameplay_next_status_effect_instance_id,
             (
@@ -1367,6 +1400,25 @@ class PlayerInitializationStateService:
             )
             if membership_effect is not None:
                 persistent_status_effects[membership_effect.field_04] = membership_effect
+                next_status_effect_instance_id += 1
+        social_store = getattr(self, "social_store", None)
+        guild = (
+            social_store.guild_for(int(character.character_id))
+            if social_store is not None else None
+        )
+        if guild is not None:
+            active_member_count = CharacterService._guild_active_member_count(
+                self, guild
+            )
+            guild_effect = guild_activity_status_effect(
+                self.static_database_path,
+                active_member_count,
+                instance_id=next_status_effect_instance_id,
+                actor_id=state.local_actor_id,
+                causer_level=int(character.level),
+            )
+            if guild_effect is not None:
+                persistent_status_effects[guild_effect.field_04] = guild_effect
                 next_status_effect_instance_id += 1
         if persisted_state is not None:
             for resource_id in (

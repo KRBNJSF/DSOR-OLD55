@@ -34,6 +34,7 @@ from dso_server.gameplay.fractured_planes_layout import (
     is_tower_controller, is_tower_hardware, is_tower_layout,
     is_tower_mechanism,
 )
+from dso_server.gameplay.map_unlocks import gate_unlocked_maps
 from dso_server.gameplay.local_map_state import (
     LOCAL_NPC_ACTOR_BASE,
     _active_client_map_database_path,
@@ -47,9 +48,11 @@ from dso_server.gameplay.local_map_state import (
     map_database_path,
     native_scene_exit_variation_entries,
     native_scene_npc_variation_entries,
+    select_local_npc_difficulty_variants,
 )
 from dso_server.gameplay.boss_encounter_policy import (
     APPROACH_BOSS_MAPS,
+    _is_concrete_boss,
     is_boss_rank,
     is_boss_spawn_template,
     load_map_close_signals,
@@ -165,7 +168,11 @@ from dso_server.gameplay.prop_loot import (
 )
 from dso_server.gameplay.quest_content import load_quest_catalog
 from dso_server.paths import DEFAULT_QUESTS_PATH
-from dso_server.gameplay.mortis_arena import select_spawn_rows as select_mortis_spawn_rows
+from dso_server.gameplay.mortis_arena import (
+    LEGACY_MAP_ID as LEGACY_MORTIS_MAP_ID,
+    LEGACY_PHASE2 as LEGACY_MORTIS_PHASE2,
+    select_spawn_rows as select_mortis_spawn_rows,
+)
 from dso_server.services.mortis_arena import arena as mortis_arena
 
 
@@ -738,6 +745,50 @@ _FORCE_ANNOUNCE_EVENT_ACTORS = frozenset({
     # can be outside the ordinary vicinity radius from the entry point.
     "fp_boss_01_lythira",
 })
+
+
+def _deduplicate_overlapping_boss_spawn_rows(static_database_path, rows):
+    """Keep one concrete boss per authored location in an event spawn batch.
+
+    Some maps expose both an entry boss and a gated boss variant, and a few
+    extracted EventSets contain repeated rows for that same spot. Variant
+    selection handles known difficulty families; this is the final guard for
+    co-located boss templates that use different IDs.
+    """
+
+    result = []
+    boss_positions = []
+    for row in rows:
+        if not _is_concrete_boss(static_database_path, row.template_id):
+            result.append(row)
+            continue
+        position = tuple(float(value) for value in row.position[:3])
+        if any(
+            math.hypot(
+                position[0] - other[0], position[2] - other[2],
+            ) <= EVENT_SPAWN_DUPLICATE_RADIUS
+            for other in boss_positions
+        ):
+            continue
+        boss_positions.append(position)
+        result.append(row)
+    return tuple(result)
+
+
+def _co_located_live_boss_actor_ids(
+        static_database_path, bosses, position, *, radius):
+    """Return live concrete bosses already occupying a requested spawn point."""
+
+    target = tuple(float(value) for value in position[:3])
+    return tuple(sorted(
+        int(actor_id)
+        for actor_id, template_id, boss_position in bosses
+        if _is_concrete_boss(static_database_path, template_id)
+        and math.hypot(
+            target[0] - float(boss_position[0]),
+            target[2] - float(boss_position[2]),
+        ) <= float(radius)
+    ))
 _TUTORIAL_CULTIST_TEMPLATE = "a0001_champion_undead_mage_01"
 
 
@@ -850,6 +901,16 @@ _PARALLEL_WORLD_BOSS_REWARD_CHESTS = {
     "pw027_gorga_01_boss": (
         "boss_gorga", "pw027_spawn_chest",
     ),
+}
+_PARALLEL_WORLD_MATERI_TRADER_BOSSES = {
+    "pw003_grimmag_01_boss": ("boss_grimmag", "pw003_spawn_npc"),
+    "pw006_arachna_01_boss": ("boss_arachna", "pw006_spawn_npc"),
+    "pw009_heredur_01_boss": ("boss_heredur", "pw009_spawn_npc"),
+    "pw012_bearach_01_boss": ("boss_bearach", "pw012_spawn_npc"),
+    "pw015_khalys_boss_01": ("boss_khalys", "pw015_spawn_npc"),
+    "pw018_herold_01_boss": ("boss_herald", "pw018_spawn_npc"),
+    "pw021_sigrismarr_01_boss": ("boss_sigrismarr", "pw021_spawn_npc"),
+    "pw024_medusa_01_boss": ("boss_medusa", "pw024_spawn_npc"),
 }
 _BLOOD_CHEST_GEM_TEMPLATES = (
     "gem_amethyst_e", "gem_cyanit_e", "gem_diamond_e",
@@ -1766,7 +1827,8 @@ class MapEventService:
     def _attach_map_event_runtime(
             self, s: Session, *, map_id: str, initial_flags,
             monster_level, scaling_difficulty: int,
-            fresh_instance: bool) -> MapEventRuntime | None:
+            fresh_instance: bool,
+            boss_player_count: int = 1) -> MapEventRuntime | None:
         """Join the instance's runtime, or start one for a new instance."""
 
         try:
@@ -1815,6 +1877,9 @@ class MapEventService:
                     initial_flags=flags,
                     monster_level=monster_level,
                     scaling_difficulty=int(scaling_difficulty),
+                    boss_player_count=max(
+                        1, min(5, int(boss_player_count or 1))
+                    ),
                 )
                 runtime.scheduler = s.gameplay_deadline_scheduler
                 registry[key] = runtime
@@ -1929,7 +1994,8 @@ class MapEventService:
 
     @staticmethod
     def _map_event_encounter_fallback(
-            static_database_path, map_id: str, *, scaling_difficulty: int = 0):
+            static_database_path, map_id: str, *, scaling_difficulty: int = 0,
+            boss_player_count: int = 1):
         """A player-only encounter for maps whose monsters all come from events."""
 
         try:
@@ -1948,6 +2014,7 @@ class MapEventService:
         return replace(
             load_local_player_only_encounter(static_database_path, map_id),
             scaling_difficulty=max(0, int(scaling_difficulty)),
+            boss_player_count=max(1, min(5, int(boss_player_count or 1))),
         )
 
     # ------------------------------------------------------------------
@@ -2014,25 +2081,15 @@ class MapEventService:
         if kind == "playerhittrigger":
             CharacterService._quest_on_triggers(self, s, params)
         with s.flow_lock:
-            unlocked_maps = frozenset(s.gameplay_unlocked_maps)
+            unlocked_maps = gate_unlocked_maps(
+                self.static_database_path, s.gameplay_unlocked_maps,
+                admin_all_maps=s.gameplay_admin_all_maps,
+            )
         if kind == "playerenteredmap":
             # A map instance can outlive the session that first entered it.
             # Restore any quest-gated exits for this character from the same
             # authored signal conditions used by map initialization.
-            try:
-                durable_exit_flags = CharacterService._quest_exit_reveal_flags(
-                    self, s, runtime.map_id,
-                )
-            except Exception:
-                durable_exit_flags = frozenset()
-            for flag in durable_exit_flags:
-                definition = runtime.catalog.event(flag)
-                if definition is None:
-                    continue
-                with runtime.lock:
-                    already_active = flag in runtime.active_flags()
-                if not already_active:
-                    self._start_map_local_event(runtime, definition)
+            self._reveal_durable_exit_events(s, runtime)
             # Ashen Plains' Varnok exit is authored behind a client-only
             # trigger gated by ce2025-main-quest-11. The optional "World of
             # Varnok" chain can independently direct the player to that boss.
@@ -2101,6 +2158,27 @@ class MapEventService:
                 s, runtime, context.params,
             )
         rules = runtime.catalog.evaluate(kind, context)
+        if (
+            kind == "playerkilledmonster"
+            and map_key(runtime.map_id) in _PARALLEL_WORLD_BOSS_REWARD_CHESTS
+        ):
+            # This global boss rule opens the Circus of Horrors reward chest
+            # event for every ``boss_grimmag`` kill. Parallel World arenas
+            # already publish their own difficulty-selected ``pw_run_lootchest``;
+            # starting the generic event stacks a second chest on top of it.
+            duplicate_boss_chest_signal = "e_bos_02_chests_01_start_signal"
+            if any(
+                rule.signal_id.casefold() == duplicate_boss_chest_signal
+                for rule in rules
+            ):
+                _log(
+                    "suppressed generic boss reward chest signal on "
+                    f"Parallel World arena {runtime.map_id}"
+                )
+            rules = tuple(
+                rule for rule in rules
+                if rule.signal_id.casefold() != duplicate_boss_chest_signal
+            )
         if (
             kind == "playerenteredmap"
             and map_key(runtime.map_id) == "g0004_corrupted_jungle_01_pve"
@@ -2958,6 +3036,7 @@ class MapEventService:
                             runtime, current_score
                         )
         self._fire_map_signal(s, "PlayerKilledMonster", templates)
+        self._start_parallel_world_materi_trader(runtime, templates)
         self._unlock_parallel_world_boss_reward_chest(
             runtime, templates,
         )
@@ -2986,10 +3065,11 @@ class MapEventService:
     def _unlock_parallel_world_boss_reward_chest(
             self, runtime: MapEventRuntime | None, templates: tuple[str, ...],
     ) -> None:
-        """Allow interaction with the arena reward chests after the boss dies.
+        """Open the boss gate for reward-task holders after the kill.
 
-        Their PropInfo is published on map entry alongside the boss. This
-        runtime flag keeps the visible chest from being consumed too early.
+        The player's active quest switch is checked separately during prop
+        interaction. This runtime flag keeps the chest from being consumed
+        before its arena boss dies.
         """
 
         if runtime is None:
@@ -3002,6 +3082,39 @@ class MapEventService:
         _log(
             f"boss reward chest unlocked on {runtime.map_id} after "
             f"{gate[0]} was defeated"
+        )
+
+    def _start_parallel_world_materi_trader(
+            self, runtime: MapEventRuntime | None,
+            templates: tuple[str, ...],
+    ) -> None:
+        """Reveal the selected Materi Trader after its PW boss dies."""
+
+        if runtime is None:
+            return
+        gate = _PARALLEL_WORLD_MATERI_TRADER_BOSSES.get(
+            map_key(runtime.map_id)
+        )
+        if gate is None or gate[0] not in templates:
+            return
+        difficulty = int(getattr(runtime, "scaling_difficulty", 0) or 0)
+        if not 1 <= difficulty <= 10:
+            _log(
+                f"no Materi Trader variant for {runtime.map_id} "
+                f"difficulty {difficulty}"
+            )
+            return
+        definition = runtime.catalog.event(gate[1])
+        if definition is None or not definition.applies_to(runtime.map_id):
+            _log(
+                f"Materi Trader event {gate[1]!r} is missing for "
+                f"{runtime.map_id}"
+            )
+            return
+        self._start_map_local_event(runtime, definition)
+        _log(
+            f"Materi Trader event {gate[1]} started on {runtime.map_id} "
+            f"after {gate[0]} was defeated at difficulty {difficulty}"
         )
 
     def _ensure_parallel_world_boss_reward_chest_visible(
@@ -3157,6 +3270,24 @@ class MapEventService:
             s.gameplay_map, s.gameplay_map_access_id, s.gameplay_map_access_group_id,
         )) | saved_quest_map_unlocks(self.static_database_path, persisted_state)
         s.gameplay_admin_all_maps = bool(getattr(persisted_state, "admin_all_maps", False))
+
+    def _reveal_durable_exit_events(self, s: Session, runtime) -> None:
+        """Start authored exit events this character's access already satisfies."""
+
+        try:
+            flags = CharacterService._quest_exit_reveal_flags(
+                self, s, runtime.map_id,
+            )
+        except Exception:
+            return
+        for flag in flags:
+            definition = runtime.catalog.event(flag)
+            if definition is None:
+                continue
+            with runtime.lock:
+                already_active = flag in runtime.active_flags()
+            if not already_active:
+                self._start_map_local_event(runtime, definition)
 
     def _on_map_entered(self, s: Session) -> None:
         with s.flow_lock:
@@ -4479,19 +4610,30 @@ class MapEventService:
                 chest_definition is not None
                 and chest_definition.instance_id.casefold()
                 in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
-                and not chest_unlocked
             ):
-                # Keep the chest visible and restore its closed state after a
-                # premature click. Do this before IndividualUsage consumes
-                # the one-shot prop.
-                self._restore_prop_for_viewer(
-                    s, chest_definition, label="boss-chest-locked",
-                )
-                _log(
-                    f"locked boss reward chest {chest_definition.instance_id!r} "
-                    f"until {reward_gate[0]} dies"
-                )
-                return
+                # The matching repeatable quest's final reward switch is the
+                # per-character authorization. Reject forged/stale clicks
+                # before touching IndividualUsage or the loot path.
+                if not CharacterService._quest_prop_operation(
+                    s, chest_definition,
+                ):
+                    _log(
+                        f"rejected boss reward chest interaction for a player "
+                        f"without its active reward task on {runtime.map_id}"
+                    )
+                    return
+                if not chest_unlocked:
+                    # Keep the chest visible and restore its closed state after
+                    # a premature click, before IndividualUsage can consume it.
+                    self._restore_prop_for_viewer(
+                        s, chest_definition, label="boss-chest-locked",
+                    )
+                    _log(
+                        f"locked boss reward chest "
+                        f"{chest_definition.instance_id!r} until "
+                        f"{reward_gate[0]} dies"
+                    )
+                    return
         with runtime.lock:
             keyed = runtime.props.get(int(request.prop_id))
             keyed_first_use = bool(
@@ -5483,19 +5625,6 @@ class MapEventService:
             self._publish_map_exits(runtime, sessions)
         if transition.active and transition.event.key == "boss_spawn":
             self._publish_entrance_bosses(runtime, sessions)
-            if map_key(runtime.map_id) in _PARALLEL_WORLD_BOSS_REWARD_CHESTS:
-                # The arena boss is spawned by its BOSS_spawn EventSet after
-                # the client enters. Publish the reward props again after
-                # _spawn_event_monsters has sent the boss actor, so the chest
-                # is created in the loaded scene alongside the boss.
-                for viewer in sessions:
-                    self._publish_parallel_world_boss_reward_chest_props(
-                        viewer, runtime,
-                    )
-                _log(
-                    f"published boss reward chests after boss spawn on "
-                    f"{runtime.map_id} to {len(sessions)} player(s)"
-                )
         if transition.active and transition.event.key == "boss_death":
             self._silence_arena_hazards(runtime, sessions)
         mortis = mortis_arena(self, runtime)
@@ -5838,9 +5967,23 @@ class MapEventService:
                 definitions,
                 selected_map_access_id=selected_access_id,
                 selected_map_difficulty=selected_tier,
+                map_db_path=(
+                    _active_client_map_database_path(runtime.map_id)
+                    or map_database_path(
+                        self.static_database_path, runtime.map_id,
+                    )
+                ),
             )
             native_exit_entries = native_scene_exit_variation_entries(
-                runtime.map_id, viewer_definitions,
+                runtime.map_id,
+                viewer_definitions,
+                map_db_path=(
+                    _active_client_map_database_path(runtime.map_id)
+                    or map_database_path(
+                        self.static_database_path, runtime.map_id,
+                    )
+                ),
+                selected_map_difficulty=selected_tier,
             )
             native_exit_guids = {
                 entry.instance_guid for entry in native_exit_entries
@@ -5880,13 +6023,17 @@ class MapEventService:
             for definition in viewer_definitions:
                 if (
                     active_override is False
-                    and definition.instance_guid in native_exit_guids
+                    and (
+                        definition.instance_guid in native_exit_guids
+                        or int(getattr(definition, "event_set_row", -1)) >= 0
+                    )
                 ):
                     # This is the pre-EventUpdate snapshot. The client has
-                    # not created these native scene exits yet, so asking it
-                    # to update them now only produces an UpdateExitState
-                    # "entity not found" warning. The post-event refresh
-                    # publishes them after VariationInfo creates the entity.
+                    # not created event-bound or native scene exits yet, so
+                    # asking it to update them now only produces an
+                    # UpdateExitState "entity not found" warning. The
+                    # post-event refresh publishes them after EventUpdate and
+                    # VariationInfo create the entity.
                     continue
                 is_active = definition.active
                 if active_override is not None:
@@ -6067,13 +6214,16 @@ class MapEventService:
         if not wanted:
             return
         try:
-            definitions = tuple(
-                definition
-                for definition in load_local_npc_definitions(
-                    self.static_database_path, runtime.map_id,
-                    include_inactive_event_sets=True,
-                )
-                if int(getattr(definition, "event_set_row", -1)) in wanted
+            definitions = select_local_npc_difficulty_variants(
+                (
+                    definition
+                    for definition in load_local_npc_definitions(
+                        self.static_database_path, runtime.map_id,
+                        include_inactive_event_sets=True,
+                    )
+                    if int(getattr(definition, "event_set_row", -1)) in wanted
+                ),
+                getattr(runtime, "scaling_difficulty", 0),
             )
         except Exception as exc:
             _log(f"event NPC hide failed on {runtime.map_id}: {type(exc).__name__}: {exc}")
@@ -6122,13 +6272,16 @@ class MapEventService:
 
         wanted = {int(value) for value in event_sets}
         try:
-            definitions = tuple(
-                definition
-                for definition in load_local_npc_definitions(
-                    self.static_database_path, runtime.map_id,
-                    include_inactive_event_sets=True,
-                )
-                if int(getattr(definition, "event_set_row", -1)) in wanted
+            definitions = select_local_npc_difficulty_variants(
+                (
+                    definition
+                    for definition in load_local_npc_definitions(
+                        self.static_database_path, runtime.map_id,
+                        include_inactive_event_sets=True,
+                    )
+                    if int(getattr(definition, "event_set_row", -1)) in wanted
+                ),
+                getattr(runtime, "scaling_difficulty", 0),
             )
         except Exception as exc:
             _log(f"event NPCs unavailable on {runtime.map_id}: {type(exc).__name__}: {exc}")
@@ -6468,6 +6621,15 @@ class MapEventService:
         # (Mortis phase 2 keeps 1530 rows in EventSet 4216), so collapsing
         # them at load time left the selections nothing to spawn.
         rows = deduplicate_parallel_world_gatekeeper_rows(runtime.map_id, rows)
+        selected_rows = _deduplicate_overlapping_boss_spawn_rows(
+            self.static_database_path, rows,
+        )
+        if len(selected_rows) != len(rows):
+            _log(
+                f"suppressed {len(rows) - len(selected_rows)} co-located "
+                f"boss spawn row(s) on {runtime.map_id}"
+            )
+        rows = selected_rows
         combat = self._map_event_combat_state(sessions)
         if combat is None:
             _log(
@@ -6564,10 +6726,19 @@ class MapEventService:
         with combat.lock:
             alive_actor_ids = set(combat.alive_actor_ids)
             alive_bosses_by_template: dict[str, list[int]] = {}
+            alive_bosses_by_position = []
             for aid in alive_actor_ids:
                 m = combat.monsters.get(aid)
                 if m is not None and is_boss_spawn_template(database_path, m.template_id):
                     alive_bosses_by_template.setdefault(m.template_id.casefold(), []).append(aid)
+                if m is not None and _is_concrete_boss(
+                    database_path, m.template_id,
+                ):
+                    alive_bosses_by_position.append((
+                        aid,
+                        m.template_id,
+                        combat.monster_positions.get(aid) or m.position,
+                    ))
 
             existing_by_row = {}
             for row in rows:
@@ -6577,6 +6748,15 @@ class MapEventService:
                         radius=EVENT_SPAWN_DUPLICATE_RADIUS,
                     )) & alive_actor_ids
                 ))
+                if not existing and _is_concrete_boss(
+                    database_path, row.template_id,
+                ):
+                    existing = _co_located_live_boss_actor_ids(
+                        database_path,
+                        alive_bosses_by_position,
+                        row.position,
+                        radius=EVENT_SPAWN_DUPLICATE_RADIUS,
+                    )
                 if not existing and is_boss_spawn_template(database_path, row.template_id):
                     existing = tuple(sorted(alive_bosses_by_template.get(row.template_id.casefold(), ())))
                 existing_by_row[row.row_id] = existing
@@ -6759,6 +6939,7 @@ class MapEventService:
                     monster_level=runtime.monster_level,
                     scaling_difficulty=runtime.scaling_difficulty,
                     coefficient_stats=coefficient_stats,
+                    boss_player_count=runtime.boss_player_count,
                     non_targetable=is_tower_hardware(
                         database_path, runtime.map_id, row.template_id
                     ),
@@ -6782,6 +6963,11 @@ class MapEventService:
                         monster, template_id=mirror_visual_template,
                     )
             if mounted:
+                monster = replace(monster, field_a0=float(row.rotation))
+            if (
+                map_key(runtime.map_id) == LEGACY_MORTIS_MAP_ID
+                and row.template_id.casefold() == LEGACY_MORTIS_PHASE2
+            ):
                 monster = replace(monster, field_a0=float(row.rotation))
             if scripted_cultist:
                 monster = replace(monster, field_a0=float(row.rotation))

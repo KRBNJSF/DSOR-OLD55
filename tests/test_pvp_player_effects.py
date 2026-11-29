@@ -75,7 +75,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
         with sqlite3.connect(DEFAULT_STATIC_DB_PATH) as database:
             return LocalCombatState._load_victim_status_effects(database, encoded)[0]
 
-    def impact(self, damage=0, effects=()):
+    def impact(self, damage=0, effects=(), *, critical_hit=False, blocked=False):
         key = ("pvp-hit", 1)
         pending = SimpleNamespace(
             round_token=None, combat=self.combat, target_session=self.target,
@@ -86,7 +86,7 @@ class PVPPlayerEffectTests(unittest.TestCase):
             position=self.frame.world_to_wire((10.0, 0.0, 10.0)),
             damage=damage, victim_status_effects=effects, user_status_effects=(),
             frost_hit=False, damage_type="Fire", player_damage_range=(100.0, 100.0),
-            critical_hit=False, blocked=False,
+            critical_hit=critical_hit, blocked=blocked,
         )
         self.source.gameplay_pending_pvp_hits[key] = pending
         CharacterService._resolve_pvp_skill_hit(
@@ -139,19 +139,43 @@ class PVPPlayerEffectTests(unittest.TestCase):
         self.assertIn(entry, CharacterService._active_skill_modifier_sources(self.target))
         self.assertNotIn(entry, CharacterService._active_skill_modifier_sources(self.source))
 
-    def test_effects_are_from_caster_only_and_reach_distant_victim(self):
+    def test_impact_uses_the_cast_effects_without_rereading_viewer_sets(self):
         caster_effect = self.effect()
-        victim_effect = self.effect("Frost,D:5")
         self.move(self.target, (1000.0, 0.0, 1000.0))
         with patch.object(CharacterService, "_item_set_procs_for_skill",
-                          side_effect=lambda s, _: {"victim": (caster_effect if s is self.source
-                                                               else victim_effect,)}) as procs:
-            self.impact()
-        procs.assert_called_once_with(self.source, 0)
+                          side_effect=AssertionError("impact must use its cast snapshot")) as procs:
+            self.impact(damage=10, effects=(caster_effect,))
+        procs.assert_not_called()
         self.assertEqual({key[1] for key in self.target.gameplay_victim_status_effect_instances},
                          {caster_effect.effect_id})
-        self.assertEqual({key[1] for key in self.source.gameplay_victim_status_effect_instances},
-                         {caster_effect.effect_id})
+
+    def test_skill_effect_triggers_are_checked_at_pvp_impact(self):
+        critical_only = self.effect("Stun,D:5,DP:2,ON:HitCritical")
+        self.impact(damage=10, effects=(critical_only,), critical_hit=False)
+        self.assertFalse(self.target.gameplay_victim_status_effect_instances)
+
+        self.source.gameplay_victim_status_effect_instances.clear()
+        self.target.gameplay_victim_status_effect_instances.clear()
+        self.impact(damage=10, effects=(critical_only,), critical_hit=True)
+        self.assertIn(
+            (self.target.gameplay_remote_actor_id, critical_only.effect_id),
+            self.target.gameplay_victim_status_effect_instances,
+        )
+
+    def test_kill_triggered_skill_effect_is_resolved_after_lethal_damage(self):
+        kill_only = self.effect("Stun,D:5,DP:2,ON:Kill")
+        resolutions = []
+        self.source.gameplay_presence_callback = lambda _session, event: (
+            resolutions.append(event[1])
+            if event[0] == "pvp_combat_resolution" else None
+        )
+        self.impact(damage=1000, effects=(kill_only,))
+        self.assertEqual(len(resolutions), 1)
+        self.assertTrue(resolutions[0].killed)
+        self.assertEqual(
+            tuple(effect.resource_id for effect in resolutions[0].victim_status_effects),
+            (kill_only.resource_id,),
+        )
 
     def test_immunity_acquired_after_cast_blocks_status_at_impact(self):
         effect = self.effect()

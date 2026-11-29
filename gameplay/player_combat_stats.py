@@ -121,6 +121,7 @@ class PlayerCombatStats:
     # talent resolution without applying a PvE-only factor to arena targets.
     pvp_minimum_damage: float | None = None
     pvp_maximum_damage: float | None = None
+    pvp_damage_taken_multiplier: float = 1.0
 
     @property
     def pvp_damage_range(self) -> tuple[float, float]:
@@ -152,16 +153,28 @@ class PlayerCombatStats:
             1.0,
         )
 
-    def life_leech_fraction(self, skill_resource_id: str) -> float:
-        """Return additive damage-to-health conversion for a cast skill."""
+    def life_leech_fraction(
+        self, skill_resource_id: str, skill_scopes: tuple[str, ...] = (),
+    ) -> float:
+        """Return damage-to-health conversion matching a skill's DB scopes.
 
-        wanted = str(skill_resource_id or "").casefold()
+        Authored LifeLeech scopes use skill group ids such as ``angrystrike``;
+        the skill row's resource id is usually class-prefixed and suffixed
+        (``warrior_angrystrike_default``). Include both so those authored
+        scopes resolve against the same groups as SkillStatusEffect rules.
+        """
+
+        wanted = {
+            str(skill_resource_id or "").casefold(),
+            *(str(scope).casefold() for scope in skill_scopes),
+        }
+        wanted.discard("")
         return max(
             0.0,
             sum(
                 fraction
                 for fraction, skill_ids in self.life_leech_programs
-                if not skill_ids or wanted in skill_ids
+                if not skill_ids or wanted.intersection(skill_ids)
             ),
         )
 
@@ -1256,6 +1269,9 @@ def _status_instructions(
     while cursor < len(result) and cursor < 256:
         instruction = result[cursor]
         cursor += 1
+        actor_variables = _apply_variable_programs(
+            tuple(result[:cursor]), database.actor_variables,
+        )
         modifier = instruction.modifier
         if (
             modifier.kind.casefold() != "actorstatuseffect"
@@ -1301,7 +1317,9 @@ def _status_instructions(
                     parent_index = int(value_token[1:])
                     value = float(instruction.details[parent_index])
                 else:
-                    value = float(value_token)
+                    value = float(actor_variables.get(
+                        value_token.casefold(),
+                    )) if value_token.casefold() in actor_variables else float(value_token)
             except (ValueError, IndexError):
                 value = 0.0
             indexed[index] = value
@@ -2961,6 +2979,8 @@ def _calculate_player_combat_stats(
     weapon_factor_relative = 0.0
     pve_factor_absolute = 0.0
     pve_factor_relative = 0.0
+    pvp_permeability_absolute = 0.0
+    pvp_permeability_relative = 0.0
     critical_value_absolute = equipped_item_critical
     critical_value_relative = 0.0
     critical_damage_absolute = 0.0
@@ -2999,6 +3019,12 @@ def _calculate_player_combat_stats(
                 pve_factor_relative += sum(amount) / 2.0
             else:
                 pve_factor_absolute += sum(amount) / 2.0
+        elif kind == "damagepermeabilitypvp":
+            value = sum(amount) / 2.0
+            if operation == "relative":
+                pvp_permeability_relative += value
+            else:
+                pvp_permeability_absolute += value
         elif (
             kind in {"criticalvalue", "itemcriticalvalue", "critical", "itemcritical"}
             or (
@@ -3149,6 +3175,11 @@ def _calculate_player_combat_stats(
         maximum_damage=maximum,
         pvp_minimum_damage=pvp_minimum,
         pvp_maximum_damage=pvp_maximum,
+        pvp_damage_taken_multiplier=max(
+            0.0,
+            (1.0 + pvp_permeability_absolute)
+            * (1.0 + pvp_permeability_relative),
+        ),
         class_base_damage=class_base,
         equipment_minimum_damage=equipment_minimum,
         equipment_maximum_damage=equipment_maximum,

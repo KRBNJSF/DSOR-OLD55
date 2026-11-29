@@ -120,8 +120,9 @@ async function render() {
     }
     else if (name === "loot-rates") result = await lootRatesPage(route);
     else if (name === "monster-drops") {
-      const {monsterDropsPage} = await import("./admin_monster_drops.js");
-      result = await monsterDropsPage(route);
+      const region = route.params.region;
+      location.replace("#loot-rates" + (region ? `?region=${encodeURIComponent(region)}` : ""));
+      return;
     }
     else if (name === "cash-shop") result = await npcShopPage(route, {cashShop: true});
     else if (name === "dungeon-elites") result = await dungeonElitesPage(route);

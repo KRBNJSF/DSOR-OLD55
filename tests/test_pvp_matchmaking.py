@@ -593,19 +593,17 @@ class BattlegroundTests(unittest.TestCase):
         # no match, and every later PvP command lands on something that is
         # not running one.
         from dso_server.protocol.pvp_match_protocol import (
-            PVP_MATCH_DESCRIPTION_COMMAND,
-            decode_match_description,
+            SET_BATTLEGROUND_ID_COMMAND,
+            decode_battleground_announcement,
         )
 
         self._arrive(self.home)
-        ids = self.home.recorder.ids()
-        self.assertIn(PVP_MATCH_DESCRIPTION_COMMAND, ids)
-        self.assertLess(
-            ids.index(0x00CB), ids.index(PVP_MATCH_DESCRIPTION_COMMAND)
+        announcement = self.home.recorder.find(SET_BATTLEGROUND_ID_COMMAND)
+        self.assertIsNotNone(announcement)
+        battleground, description = decode_battleground_announcement(
+            *announcement
         )
-        description = decode_match_description(
-            *self.home.recorder.find(PVP_MATCH_DESCRIPTION_COMMAND)
-        )
+        self.assertEqual(battleground.battleground_id, "BestOf3_1v1_01_default")
         self.assertTrue(description.active)
 
     def test_a_new_round_revives_and_refills_each_participant(self):
@@ -889,7 +887,7 @@ class BattlegroundTests(unittest.TestCase):
             moved, actor_id = decode_force_transform_batch(
                 *session.recorder.find(FORCE_TRANSFORM_COMMAND)
             )
-            self.assertEqual(actor_id, 1)
+            self.assertEqual(actor_id, session.gameplay_remote_actor_id)
             self.assertEqual(moved.position, entries[team].arena_position)
             # And it is not the staging position they arrived on.
             self.assertNotEqual(

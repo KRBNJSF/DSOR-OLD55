@@ -575,6 +575,116 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(resolution.damage, 200)
         self.assertEqual(resolution.current_health, previous - 200)
 
+    def test_party_member_armor_break_scales_another_players_hit(self):
+        player_world = (-70.0, 2.0, 29.0)
+        cast = BulletSkill(
+            0,
+            skill_database_index("dwarf_SimpleShot_default"),
+            0.0,
+            2000,
+            3210,
+            (1.0, 0.0, 0.0, 0.0),
+            0,
+        )
+        geometry = self.state._load_player_skill_geometry(cast.skill_index)
+        self.state._player_skill_geometry[cast.skill_index] = replace(
+            geometry,
+            bullet_count=1,
+            impact_count=1,
+            reproduction_count=0,
+            damage_modifier=2.0,
+        )
+        (pending,) = self.state.start_bullet_skill_hits(
+            cast,
+            self._wire(player_world),
+            source_actor_id=2001,
+            now=100.0,
+            player_damage_range=(100.0, 100.0),
+        )
+        with sqlite3.connect(self.encounter.static_database_path) as database:
+            armor_break, = LocalCombatState._load_victim_status_effects(
+                database,
+                "warrior_lacerating_strike_debuff_armor,C:1.0,D:5.0,$0:-0.85",
+            )
+        # Player 2 applied the break after player 1's shot began. Shared map
+        # combat state must use it when that already-scheduled hit resolves.
+        self.state._record_monster_status_effects(
+            pending.target_actor_id,
+            (armor_break,),
+            now=100.0,
+            source_actor_id=2002,
+        )
+
+        resolution = self.state.resolve_runtime_player_hit(
+            pending.source_actor_id,
+            pending.cast_id,
+            pending.impact_index,
+            now=pending.due_at,
+        )
+
+        self.assertEqual(resolution.damage, 370)
+
+    def test_party_member_resistance_break_scales_elemental_hit(self):
+        player_world = (-70.0, 2.0, 29.0)
+        cast = BulletSkill(
+            0,
+            skill_database_index("dwarf_SimpleShot_default"),
+            0.0,
+            2000,
+            3211,
+            (1.0, 0.0, 0.0, 0.0),
+            0,
+        )
+        geometry = self.state._load_player_skill_geometry(cast.skill_index)
+        self.state._player_skill_geometry[cast.skill_index] = replace(
+            geometry,
+            bullet_count=1,
+            impact_count=1,
+            reproduction_count=0,
+            damage_modifier=2.0,
+        )
+        (pending,) = self.state.start_bullet_skill_hits(
+            cast,
+            self._wire(player_world),
+            source_actor_id=2001,
+            now=100.0,
+            player_damage_range=(100.0, 100.0),
+        )
+        pending_key = (
+            pending.source_actor_id,
+            pending.cast_id,
+            pending.impact_index,
+        )
+        self.state.pending_runtime_player_hits[pending_key] = replace(
+            pending, damage_type="Fire",
+        )
+        with sqlite3.connect(self.encounter.static_database_path) as database:
+            resistance_break, = LocalCombatState._load_victim_status_effects(
+                database,
+                "mage_singularity_resistance_reduce_aura_effect,C:1.0,D:5.0,$0:-0.2",
+            )
+        self.state._record_monster_status_effects(
+            pending.target_actor_id,
+            (resistance_break,),
+            now=100.0,
+            source_actor_id=2002,
+        )
+        self.assertAlmostEqual(
+            self.state.monster_incoming_damage_multiplier(
+                pending.target_actor_id, "Fire", now=pending.due_at,
+            ),
+            1.2,
+        )
+
+        resolution = self.state.resolve_runtime_player_hit(
+            pending.source_actor_id,
+            pending.cast_id,
+            pending.impact_index,
+            now=pending.due_at,
+        )
+
+        self.assertEqual(resolution.damage, 240)
+
     def test_runtime_overkill_reports_rolled_damage_not_remaining_health(self):
         player_world = (-70.0, 2.0, 29.0)
         cast = BulletSkill(
@@ -1882,6 +1992,12 @@ class LocalCombatStateTests(unittest.TestCase):
             ].duration_ticks,
             200,
         )
+        self.assertGreater(
+            effects[
+                "mage_singularity_resistance_reduce_aura_effect"
+            ].duration_ticks,
+            0,
+        )
         resolution = self.state.resolve_runtime_player_hit(
             pending[0].source_actor_id,
             pending[0].cast_id,
@@ -1891,6 +2007,14 @@ class LocalCombatStateTests(unittest.TestCase):
         self.assertEqual(resolution.damage, 0)
         self.assertFalse(resolution.killed)
         self.assertIn(resolution.target_actor_id, self.state.living_actor_ids)
+        self.assertGreater(
+            self.state.monster_incoming_damage_multiplier(
+                resolution.target_actor_id,
+                "Fire",
+                now=pending[0].due_at + 0.05,
+            ),
+            1.0,
+        )
 
     def test_living_monster_animates_then_damages_at_database_hit_frame(self):
         world_position = (-60.86, 2.0, 30.1)
@@ -3339,6 +3463,90 @@ class LocalCombatStateTests(unittest.TestCase):
                 before,
             )
 
+
+    def test_guardian_retaliation_and_summon_health(self):
+        """A construction that damages a monster becomes its target."""
+        now = time.perf_counter()
+        monster_position = self.state.monster_positions[
+            self.state.living_actor_ids[0]
+        ]
+        definition = self.state.player_summon_definition(
+            skill_database_index("mage_arcanemanifestation_default")
+        )
+        spawn = self.state.spawn_player_summon(
+            definition,
+            owner_actor_id=1,
+            position=(monster_position[0] + 2.0, *monster_position[1:]),
+            yaw=0.0,
+            level=100,
+            server_tick=900,
+            player_damage_range=(40.0, 40.0),
+            now=now,
+        )
+        guardian = spawn.actors[0]
+        self.state.player_summon_health[guardian.actor_id] = [500, 500]
+
+        # The Guardian's shot wounds the monster; the wound is what makes
+        # the monster turn on the construction.
+        self.assertTrue(self.state.maybe_start_player_summon_attacks(
+            {}, server_tick=901, now=guardian.attack_ready_at + 0.001,
+        ))
+        self.state.resolve_due_player_summon_attacks(
+            now=guardian.attack_ready_at + 5.0, server_tick=950,
+        )
+        self.assertTrue(self.state.player_summon_threat)
+        (monster_id,) = tuple(self.state.player_summon_threat)
+        (assigned_summon, assigned_ids), = (
+            self.state.player_summon_aggro_assignments(
+                now=guardian.attack_ready_at + 5.1
+            )
+        )
+        self.assertEqual(assigned_summon.actor_id, guardian.actor_id)
+        self.assertEqual(assigned_ids, frozenset({monster_id}))
+
+        # The pack now strikes the Guardian itself, and its own health bar
+        # takes the damage instead of the player's.
+        attacks = ()
+        for delay in (0.0, 5.0, 10.0):
+            attacks = self.state.maybe_start_monster_attacks(
+                self._wire(guardian.position),
+                server_tick=960,
+                now=guardian.attack_ready_at + 5.1 + delay,
+                eligible_actor_ids={monster_id},
+                target_actor_id=guardian.actor_id,
+            )
+            if attacks:
+                break
+        self.assertTrue(attacks)
+        attack = replace(
+            attacks[0],
+            definition=replace(
+                attacks[0].definition
+                or self.state.monsters[monster_id].attack,
+                damage_modifier=100000.0,
+            ),
+        )
+        self.state.pending_monster_attacks[monster_id] = attack
+        self.state.pending_monster_projectile_attacks.clear()
+        hits = self.state.resolve_due_player_summon_aggro_attacks(
+            now=attack.due_at + 1.0
+        )
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].target_actor_id, guardian.actor_id)
+        self.assertTrue(hits[0].killed)
+        self.assertEqual(self.state.player_summon_health[guardian.actor_id][0], 0)
+        self.assertEqual(self.state.player_health[1], [1000, 1000])
+        self.assertNotIn(guardian.actor_id, self.state.player_health)
+
+        # Destroying the construction clears the aggro it had drawn.
+        self.state.expire_player_summon(guardian.actor_id)
+        self.assertNotIn(monster_id, self.state.player_summon_threat)
+        self.assertEqual(
+            self.state.player_summon_aggro_assignments(
+                now=attack.due_at + 2.0
+            ),
+            (),
+        )
 
     def test_dwarf_turret_definition_uses_authored_summon_fields(self):
         definition = self.state.player_summon_definition(skill_database_index("dwarf_CombatTurret_default"))

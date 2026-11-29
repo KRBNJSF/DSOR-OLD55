@@ -219,6 +219,71 @@ class BossEncounterRuntimeTests(unittest.TestCase):
             self.actor_id, resistance_break.resource_id, now=101.0,
         ))
 
+    def test_player_armor_and_resistance_breaks_amplify_shared_mob_damage(self):
+        """A debuff applied by one player affects every hit on that mob."""
+        with sqlite3.connect(
+            f"file:{Path(DEFAULT_STATIC_DB_PATH).as_posix()}?mode=ro", uri=True
+        ) as database:
+            armor_break, = LocalCombatState._load_victim_status_effects(
+                database,
+                "warrior_lacerating_strike_debuff_armor,C:1.0,D:5.0,$0:-0.85",
+            )
+            resistance_break, = LocalCombatState._load_victim_status_effects(
+                database,
+                "warrior_lacerating_strike_debuff_resistance,C:1.0,D:5.0,$0:-0.85",
+            )
+
+        self.assertEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Physical", now=100.0,
+            ),
+            1.0,
+        )
+        # The combat state is shared by party members. Applying these effects
+        # with player 2 as their source still changes the next player's hit.
+        self.state._record_monster_status_effects(
+            self.actor_id,
+            (armor_break, resistance_break),
+            now=100.0,
+            source_actor_id=2002,
+        )
+        self.assertAlmostEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Physical", now=104.9,
+            ),
+            1.85,
+        )
+        self.assertAlmostEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Fire", now=104.9,
+            ),
+            1.85,
+        )
+        self.assertAlmostEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Ice", now=104.9,
+            ),
+            1.85,
+        )
+        self.assertEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "DarkMagic", now=104.9,
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Physical", now=105.1,
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            self.state.monster_incoming_damage_multiplier(
+                self.actor_id, "Fire", now=105.1,
+            ),
+            1.0,
+        )
+
     def test_incident_death_advances_gwenfara_and_minion_counts_are_honored(self):
         monster = self._use_template("e_bos_02_gwenfara_phase_01")
         self.state._apply_monster_incident_events(

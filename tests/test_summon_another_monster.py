@@ -156,5 +156,13 @@ def test_the_resolved_cast_publishes_both_companions(map_world):
             or label.startswith(f"player-summon-{actor_id}-")
             for label in labels
         )
+    # Mobile summons register NewMonster before ActorsEnterVicinity: the
+    # vicinity announcement creates the client's placeholder for the id, and
+    # a NewMonster that arrives afterwards is dropped as a duplicate.
+    order = [label for *_packet, label in s.recorder.messages]
+    for actor_id in owned:
+        assert order.index(f"player-summon-spawn-{actor_id}") < order.index(
+            f"player-summon-vicinity-{actor_id}"
+        )
     # Neither companion has a lifetime, so no expiry timer was armed.
     assert not any(key[0] == "player-summon-expire" for key in s.gameplay_projectile_timers)

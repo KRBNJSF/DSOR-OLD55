@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from dso_server.runtime.context import *
+from dso_server.protocol.gameplay_protocol import (
+    ActorStatsUpdate,
+    encode_actor_stats_update_batch,
+)
 
 
 class PlayerOwnedResolutionDispatchService:
@@ -65,11 +71,105 @@ class PlayerOwnedResolutionDispatchService:
             if application.remove:
                 CharacterService._remove_managed_player_aura_effects(wearer, application.status_effects)
             else:
-                CharacterService._send_player_skill_status_effects(
-                    wearer, application.status_effects, server_tick=application.server_tick,
-                    label="player-managed-aura-status-effects",
-                    force_fresh_effect_ids={effect.effect_id for effect in application.status_effects},
+                owner = target_sessions.get(
+                    int(application.source_actor_id)
                 )
+                hostile_pvp = bool(
+                    owner is not None
+                    and owner is not wearer
+                    and owner.gameplay_combat_state is not None
+                    and owner.gameplay_combat_state
+                    is wearer.gameplay_combat_state
+                    and CharacterService._pvp_target_is_hostile(
+                        owner, wearer
+                    )
+                )
+                if hostile_pvp:
+                    combat = owner.gameplay_combat_state
+                    with combat.lock:
+                        health = combat.player_health.get(
+                            int(application.target_actor_id), (1, 1)
+                        )
+                        current, maximum = map(int, health)
+                    resolution = DamageResolution(
+                        target_actor_id=int(application.target_actor_id),
+                        attacker_actor_id=int(application.source_actor_id),
+                        current_health=current,
+                        maximum_health=maximum,
+                        damage=0,
+                        killed=False,
+                        position=tuple(
+                            application.position or (0.0, 0.0, 0.0)
+                        ),
+                        server_tick=int(application.server_tick)
+                        & 0xFFFFFFFF,
+                        hit_tags=(),
+                        skill_index=int(application.source_skill_index),
+                        victim_status_effects=tuple(
+                            application.status_effects
+                        ),
+                        source_actor_id=int(application.source_actor_id),
+                    )
+                    callback = owner.gameplay_presence_callback
+                    if callback is not None:
+                        # A zero-damage resolution still serializes the
+                        # victim's status effect with the real aura owner as
+                        # causer, which lets PvP DoT timers bind to the
+                        # installed effect instance.
+                        callback(
+                            owner,
+                            ("pvp_combat_resolution", resolution),
+                        )
+                    else:
+                        CharacterService._send_combat_resolution(
+                            wearer,
+                            resolution,
+                            label="player-pvp-aura-status-effects",
+                            include_item_set_procs=False,
+                        )
+                    pending = SimpleNamespace(
+                        target_session=wearer,
+                        target_actor_id=int(application.target_actor_id),
+                        source_actor_id=int(application.source_actor_id),
+                        skill_index=int(application.source_skill_index),
+                        position=tuple(
+                            application.position or (0.0, 0.0, 0.0)
+                        ),
+                        player_damage_range=tuple(
+                            application.player_damage_range
+                        ),
+                        combat=combat,
+                        round_token=CharacterService._pvp_round_token(
+                            owner
+                        ),
+                    )
+                    CharacterService._schedule_pvp_status_damage(
+                        owner,
+                        owner.gameplay_chase_generation,
+                        pending,
+                        application.status_effects,
+                    )
+                else:
+                    CharacterService._send_player_skill_status_effects(
+                        wearer,
+                        application.status_effects,
+                        server_tick=application.server_tick,
+                        label="player-managed-aura-status-effects",
+                        managed_aura=bool(
+                            getattr(application, "managed_aura", False)
+                        ),
+                        managed_aura_refresh=bool(
+                            getattr(
+                                application,
+                                "managed_aura_refresh",
+                                False,
+                            )
+                        ),
+                        force_fresh_effect_ids={
+                            effect.effect_id
+                            for effect in application.status_effects
+                        },
+                    )
         actor_applications = tuple(
             (
                 int(application.target_actor_id),
@@ -94,6 +194,27 @@ class PlayerOwnedResolutionDispatchService:
                 server_tick=server_tick,
                 label="player-location-aura-status-effects",
             )
+        for application in applications:
+            if (
+                int(getattr(application, "healed_amount", 0)) <= 0
+                or int(application.target_actor_id) in target_sessions
+            ):
+                continue
+            packet = encode_actor_stats_update_batch(
+                ActorStatsUpdate(
+                    max(0, int(application.current_health)), 0.0,
+                ),
+                actor_id=int(application.target_actor_id),
+            )
+            for target_session in viewers.values():
+                try:
+                    target_session.send_reliable_ordered(
+                        packet,
+                        track=True,
+                        label="monster-location-aura-heal",
+                    )
+                except OSError:
+                    continue
 
     @staticmethod
     def _dispatch_player_owned_resolutions(
@@ -130,6 +251,36 @@ class PlayerOwnedResolutionDispatchService:
 
         for owner_session, owner_values in grouped_by_owner.values():
             owner_resolutions = tuple(owner_values)
+            if any(
+                getattr(resolution, "triggered_location_effects", ())
+                for resolution in owner_resolutions
+            ):
+                with owner_session.flow_lock:
+                    owner_character = owner_session.gameplay_character
+                    owner_inventory = owner_session.gameplay_inventory
+                if owner_character is not None:
+                    owner_stats = calculate_player_combat_stats(
+                        combat.encounter.static_database_path,
+                        cache_owner=owner_session,
+                        class_name=CLASS_NAMES.get(
+                            int(owner_character.class_id), "mage"
+                        ),
+                        level=max(1, int(owner_character.level)),
+                        inventory=owner_inventory,
+                        modifier_sources=(
+                            CharacterService._active_skill_modifier_sources(
+                                owner_session
+                            )
+                        ),
+                    )
+                    for resolution in owner_resolutions:
+                        CharacterService._activate_triggered_location_effects(
+                            owner_session, combat, resolution,
+                            player_damage_range=(
+                                owner_stats.minimum_damage,
+                                owner_stats.maximum_damage,
+                            ),
+                        )
             CharacterService._apply_player_damage_healing(
                 owner_session,
                 owner_resolutions,
@@ -201,6 +352,12 @@ class PlayerOwnedResolutionDispatchService:
 
             callback = owner_session.gameplay_presence_callback
             if callback is not None:
+                CharacterService._apply_caster_hosted_hit_effects(
+                    owner_session, owner_resolutions
+                )
+                CharacterService._apply_receiver_hosted_hit_auras(
+                    owner_session, owner_resolutions
+                )
                 event = (
                     (
                         "player_combat_resolution",

@@ -7,8 +7,10 @@ from unittest.mock import Mock, patch
 
 from dso_server.gameplay.local_mount_state import BLACK_BEAR_MOUNT
 from dso_server.gameplay.map_unlocks import saved_quest_map_unlocks, unlocked_travel_map_ids
-from dso_server.gameplay.quest_content import QuestProgress, QUEST_STATE_FINISHED, QUEST_STATE_CLOSED
-from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server.gameplay.quest_content import (
+    QuestProgress, QUEST_STATE_FINISHED, QUEST_STATE_CLOSED, load_quest_catalog,
+)
+from dso_server.paths import DEFAULT_QUESTS_PATH, DEFAULT_STATIC_DB_PATH
 from dso_server.persistence.account_state import _state_from_document, _state_to_document
 from dso_server.protocol.gameplay_protocol import MapTravelRequest, NEW_NPC_COMMAND
 from dso_server.protocol.player_init_protocol import (
@@ -189,6 +191,59 @@ class MapUnlockTests(unittest.TestCase):
                 patch.object(CharacterServer, "_begin_map_transfer", return_value=True) as transfer:
             self.server._perform_map_travel(s, request, command_id=0x61)
             transfer.assert_not_called()
+
+    def test_admin_grant_opens_quest_gated_hub_doors(self):
+        # The hub portals are separate events from travel access: they run
+        # when a quest is accepted. An all-maps grant must open them in the
+        # loaded instance and keep them open on relog.
+        doors = {
+            "pw000_unlock_pw001_exit", "pw000_unlock_pw004_exit",
+            "pw000_unlock_pw022_exit", "pw000_unlock_pw_mortis",
+            "pw000_spawn_exit_to_h0001",
+        }
+        s, _ = self.enter("pw000_hub")
+        self.assertFalse(
+            doors & set(self.server._quest_exit_reveal_flags(s, "pw000_hub")))
+        self.server._unlock_all_maps(s)
+        self.assertTrue(
+            doors <= set(self.server._quest_exit_reveal_flags(s, "pw000_hub")))
+        runtime = s.gameplay_map_event_runtime
+        with runtime.lock:
+            self.assertTrue(doors <= set(runtime.active_flags()))
+        restored, _ = self.enter("pw000_hub")
+        self.assertTrue(
+            doors <= set(self.server._quest_exit_reveal_flags(restored, "pw000_hub")))
+
+    def test_completed_pw_quests_restore_hub_doors_including_mortis(self):
+        # The CMS completes the Ammon quests and the map-gate unlock quests.
+        # Taking an unlock quest opens a hub door and turn-in must keep it
+        # open, including the Mortis portal opened by the kill quest.
+        s, _ = self.enter("pw000_hub")
+        catalog = load_quest_catalog(DEFAULT_QUESTS_PATH)
+        quests = [
+            quest for quest in catalog.quests.values()
+            if quest.quest_id.casefold().startswith("pw")
+            and not quest.repeatable
+            and ("ammon" in f"{quest.giver} {quest.goal}".casefold()
+                 or "-unlock-" in quest.quest_id)
+        ]
+        self.assertTrue(quests)
+        for quest in quests:
+            s.gameplay_quest_log[quest.quest_id] = QuestProgress(
+                quest.quest_id, state=QUEST_STATE_CLOSED,
+                finished_mask=sum(1 << task.index for task in quest.tasks),
+                completed_at="2026-01-01 00:00:00",
+            )
+            self.server._quest_unlock_maps(s, quest.quest_id)
+        doors = {
+            "pw000_unlock_pw001_exit", "pw000_unlock_pw022_exit",
+            "pw000_unlock_pw_mortis",
+        }
+        self.assertTrue(
+            doors <= set(self.server._quest_exit_reveal_flags(s, "pw000_hub")))
+        self.server._reveal_durable_exit_events(s, s.gameplay_map_event_runtime)
+        with s.gameplay_map_event_runtime.lock:
+            self.assertTrue(doors <= set(s.gameplay_map_event_runtime.active_flags()))
 
     def test_quest_lock_is_checked_before_consuming_a_travel_item(self):
         s, _ = self.enter("a0001_start_tutorial_dun")

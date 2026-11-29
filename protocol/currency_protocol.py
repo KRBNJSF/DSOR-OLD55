@@ -15,7 +15,7 @@ protocol resource IDs, not guesses based on their often misleading names.
 
 from __future__ import annotations
 
-from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.command_ids import command_id, is_release225
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -80,9 +80,39 @@ GAME_CURRENCY_BY_WIRE_ID = {
     definition.wire_id: definition
     for definition in GAME_CURRENCY_DEFINITIONS
 }
+
+# The wallet UI can only render resources the client was shipped with.  In
+# release225_13 the only ``_Template_Item`` rows with
+# ``ItemCategory='ItemCurrency'`` among the definitions above are these six;
+# the remaining eight were added by later builds (the two extra
+# ``e_new_item_currency_*`` rows are event currencies this wallet table does
+# not know about).  Keeping the absent entries in saved state or the CMS
+# presents balances the client silently drops.
+RELEASE225_GAME_CURRENCY_WIRE_IDS = frozenset({
+    "e_item_teleport_change_01",
+    "gilded_clover",
+    "materi_fragment_01",
+    "e_anniversary_cot",
+    "currency_stickerbook_upgrade",
+    "currency_bone_coins_01",
+})
+
+
+def active_game_currency_definitions() -> tuple[GameCurrencyDefinition, ...]:
+    """Definitions whose resource exists in the selected client content."""
+
+    if not is_release225():
+        return GAME_CURRENCY_DEFINITIONS
+    return tuple(
+        definition
+        for definition in GAME_CURRENCY_DEFINITIONS
+        if definition.wire_id in RELEASE225_GAME_CURRENCY_WIRE_IDS
+    )
+
+
 DEFAULT_GAME_CURRENCY_BALANCES = {
     definition.wire_id: definition.default_balance
-    for definition in GAME_CURRENCY_DEFINITIONS
+    for definition in active_game_currency_definitions()
 }
 
 
@@ -111,7 +141,26 @@ def named_game_currency_balances(
 
     return {
         definition.name: int(balances.get(definition.wire_id, 0))
-        for definition in GAME_CURRENCY_DEFINITIONS
+        for definition in active_game_currency_definitions()
+    }
+
+
+def purge_unsupported_game_currency_balances(
+    balances: Mapping[str, int],
+) -> dict[str, int]:
+    """Drop defined currencies this client build has no resource for.
+
+    Wire IDs unknown to this server are kept, so data written by a newer
+    content revision still round-trips after switching command tables.
+    """
+
+    if not is_release225():
+        return dict(balances)
+    return {
+        str(wire_id): int(amount)
+        for wire_id, amount in balances.items()
+        if str(wire_id) not in GAME_CURRENCY_BY_WIRE_ID
+        or str(wire_id) in RELEASE225_GAME_CURRENCY_WIRE_IDS
     }
 
 

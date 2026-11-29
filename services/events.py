@@ -13,7 +13,10 @@ import time
 import uuid
 
 from dso_server.gameplay.map_event_state import load_map_event_content, map_key
-from dso_server.gameplay.map_difficulty_state import RELEASE225_MAX_MAP_DIFFICULTY
+from dso_server.gameplay.map_difficulty_state import (
+    RELEASE225_MAX_MAP_DIFFICULTY,
+    RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY,
+)
 from dso_server.persistence.account_registry import DEFAULT_SESSION_TTL_SECONDS
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -55,7 +58,7 @@ def _epoch_seconds(moment: datetime | None) -> int:
 def _release225_difficulty_key_state(
     static_database_path,
 ) -> tuple[tuple[EventUpdateEntry, ...], EventProgressInfo]:
-    """Expose R225 Hell I–III with their authored key costs visible.
+    """Expose R225 Parallel World tiers through Infernal VII.
 
     Rows for difficulties 4–6 gate their visibility behind shared unlock
     events (``pw_difficulty_unlock``, ``scaling_difficulty_unlock``).  Each
@@ -65,6 +68,11 @@ def _release225_difficulty_key_state(
     are activated here.  The ``*_no_key`` counterparts stay off: retail turns
     them on only for the scheduled free-access promotions, and the server
     waives the cost exactly when they are active.
+
+    The extracted R225 Parallel World MapConfig also authors tiers 7–10 with
+    matching ``season_difficulty_07_key`` through ``season_difficulty_10_key``
+    events. Those rows are PW-only; the general scaling-difficulty unlock
+    remains at the non-PW cap of 6.
     """
 
     if not is_release225():
@@ -76,7 +84,9 @@ def _release225_difficulty_key_state(
             key_cost_events: set[str] = set()
             for map_event, key_id, teleport_key_id in database.execute(
                 "SELECT EventId, KeyId, TeleportKeyId FROM _Template_MapConfig "
-                "WHERE CAST(Difficulty AS INTEGER) BETWEEN 4 AND 6"
+                "WHERE CAST(Difficulty AS INTEGER) BETWEEN 4 AND 6 "
+                "OR (LOWER(MapTemplate) LIKE 'pw%' "
+                "AND CAST(Difficulty AS INTEGER) BETWEEN 7 AND 10)"
             ):
                 if str(map_event or "").strip():
                     access_events.add(str(map_event).strip().casefold())
@@ -88,13 +98,6 @@ def _release225_difficulty_key_state(
                             "_no_key"
                         ):
                             key_cost_events.add(event_id)
-            # The R225 client has seven selectable difficulty indexes. Some
-            # newer MapConfig exports reuse pw_difficulty_unlock for rows 7–10
-            # as well. Activating that shared event exposes tiers outside the
-            # client's lookup table, which can assert while opening Parallel
-            # World before the server even receives a travel request. Keep
-            # the R225 tier-specific gates, but only force the shared
-            # visibility gate when this catalog itself stops at the R225 cap.
             if not access_events:
                 return (), EventProgressInfo(())
             wanted_events = access_events | key_cost_events
@@ -110,16 +113,18 @@ def _release225_difficulty_key_state(
     starts_at = (2000, 1, 1, 0, 0, 0)
     ends_at = (2099, 12, 31, 23, 59, 59)
     updates = []
-    difficulty_tag = (str(RELEASE225_MAX_MAP_DIFFICULTY),)
+    pw_difficulty_tag = (str(RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY),)
+    scaling_difficulty_tag = (str(RELEASE225_MAX_MAP_DIFFICULTY),)
     for event_id, resource_id in sorted(event_rows):
         resource_id = str(resource_id)
-        tags = (
-            difficulty_tag
-            if resource_id in ("pw_difficulty_unlock", "scaling_difficulty_unlock")
-            else ()
-        )
+        if resource_id == "pw_difficulty_unlock":
+            tags = pw_difficulty_tag
+        elif resource_id == "scaling_difficulty_unlock":
+            tags = scaling_difficulty_tag
+        else:
+            tags = ()
         updates.append(EventUpdateEntry(
-            int(event_id), resource_id, (True, False, False, True),
+            int(event_id), resource_id, (True, False, False, False),
             starts_at, ends_at, tags,
         ))
     return tuple(updates), EventProgressInfo(())

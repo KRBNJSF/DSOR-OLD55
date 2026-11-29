@@ -19,7 +19,7 @@ from dso_server.gameplay.starter_config import (
     normalize_starter_config,
     EQUIPMENT_SLOT_NAMES,
 )
-from dso_server.protocol.currency_protocol import GAME_CURRENCY_DEFINITIONS
+from dso_server.protocol.currency_protocol import active_game_currency_definitions
 from dso_server.protocol.membership_protocol import (
     NO_MEMBERSHIP,
     PREMIUM_MEMBERSHIP,
@@ -102,7 +102,7 @@ class StarterGrantsAdministration:
                 "label": d.name.replace("_", " ").title(),
                 "default_balance": d.default_balance,
             }
-            for d in GAME_CURRENCY_DEFINITIONS
+            for d in active_game_currency_definitions()
         ]
 
         membership_options = [

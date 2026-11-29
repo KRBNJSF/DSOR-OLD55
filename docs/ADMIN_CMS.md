@@ -35,8 +35,7 @@ CMS roles do not change in-game character powers or name colors.
 | Characters | Full pages for overview, searchable inventory containers, item details, progression, structured state, live effects/map transfers, bookings and raw diagnostics |
 | Bookings | Full-page recipient selection, template search, equipment configuration and review; inspect delivery history/errors and cancel pending grants |
 | Events | Search global event templates, start new runs, deactivate or reactivate retained runs, inspect settings and audit history |
-| Loot rates | Tune supported monster and ingredient drop rates globally or by map/difficulty; add guaranteed loot for Guardian, Leader, Champion, Boss and Worldboss kills |
-| Monster drops | Edit guaranteed unique/set drops by map region, boss unique-drop rules and difficulty drop bonuses |
+| Loot and drops | Tune monster and ingredient drop rates globally or by map/difficulty; add guaranteed loot per monster rank; edit boss unique-drop rules, region unique/set pools and difficulty drop bonuses |
 | Item catalog | Search actual static database templates and start item bookings |
 | Sessions | Inspect issued game sessions and revoke all login sessions for an account |
 | Audit log | Search durable actor, action, target, reason and change history |
@@ -50,7 +49,7 @@ confirmation dialog after you press its button; the dialog asks for the audit
 reason (3 to 500 characters; Enter confirms, Shift+Enter adds a line). Going back
 leaves the page as it was. There are no data-heavy popup editors.
 
-The Loot rates page also edits additional guaranteed item stacks by monster
+The Loot and drops page also edits additional guaranteed item stacks by monster
 rank. Search the item catalog, add a template to one or more ranks, set a stack
 amount within that template's maximum, then save with an audit reason. These
 stacks are added on every matching kill alongside the existing rank and boss
@@ -185,12 +184,15 @@ Both traversed the login and gameplay reconnects successfully, with no repeated
 
 The character **Main quests** page can complete all eligible World story quests,
 complete only campaign Acts 0–8 plus the Land of Immortals storyline, or remove
-completed main-quest records so they can be replayed. Quest actions require an
-audit reason and do not grant or reverse quest rewards. Completion saves
-quest-gated map access and refreshes live quest gates. Undo leaves saved map
-access and rewards intact. The Parallel Worlds introduction is included in the
-all-main action, not the Act-only action. CE 2026 story quests are excluded;
-Act-only completion also skips event quests.
+completed main-quest records so they can be replayed. Both completion scopes
+also close the one-time Local, Heroic and Event quests linked to the selection
+through authored required/followup chains; repeatable quests stay open. Quest
+actions require an audit reason and do not grant or reverse quest rewards.
+Completion saves quest-gated map access and refreshes live quest gates and the
+door events they start. Undo removes the same main and linked-branch records and
+leaves saved map access and rewards intact. The Parallel Worlds introduction is
+included in the all-main action, not the Act-only action. CE 2026 story quests
+are excluded; Act-only completion also skips event quests.
 
 ## Active game events
 
@@ -272,7 +274,14 @@ listener remains HTTP. With plain HTTP, passwords and cookies travel unencrypted
 The CMS uses four-hour, HttpOnly, SameSite=Strict cookies, checks account access
 on every request, rate-limits failed logins, and requires a CSRF token plus
 same-origin requests for writes. It never accepts the account API's service token
-or game session GUID as CMS credentials. CMS sessions expire on process restart.
+or game session GUID as CMS credentials. Signing in with **Remember me on this
+browser** instead issues a 30-day cookie and persists that session (account id,
+credential stamp, CSRF token and absolute expiry) to `admin_sessions.json` next
+to the account registry, so it survives server and CMS restarts. The file is
+written owner-only and every request still rechecks administrator rights and the
+credential stamp, so a password reset, disabled account or removed CMS role
+invalidates the cookie immediately. Logging out deletes both the cookie and its
+stored session. Short four-hour sessions are never written to disk.
 No passwords, password hashes, or game bearer tokens are returned by CMS APIs.
 
 Stopping the game server stops and drains the CMS before closing shared stores.
