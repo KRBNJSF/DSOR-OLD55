@@ -997,6 +997,11 @@ class Session:
         # Serialize NewMonster reservation/write with DiscardMonster retirement
         # so a concurrent vicinity cull cannot overtake an in-flight spawn.
         self.gameplay_monster_publication_lock = threading.RLock()
+        # Keep current-health/resource ActorStatsUpdate packets ordered with
+        # maximum-health snapshots. Resource ticks carry current HP too, so a
+        # delayed snapshot from before an equipment/status change can
+        # otherwise overwrite the HUD after its new current/max pair arrived.
+        self.gameplay_player_vitals_publication_lock = threading.RLock()
         # Last transform actually submitted to this client's socket for each
         # registered monster. Shared combat positions advance even when an
         # unreliable movement frame is skipped behind another outbound write;
@@ -1362,6 +1367,8 @@ class Session:
             return None
         try:
             data = self.fb.reliable_ordered(payload, channel)
+            if SEND_TRACE:
+                print(f"[Send] {label} bytes={len(data)}")
             backpressure_began, socket_seconds = self._send_locked(
                 data, track=track, label=label
             )
@@ -1393,6 +1400,8 @@ class Session:
         send_health = []
 
         def send_fragment(data: bytes, fragment_label: str) -> None:
+            if SEND_TRACE:
+                print(f"[Send] {fragment_label} bytes={len(data)}")
             send_health.append(
                 (
                     data,
@@ -1567,6 +1576,8 @@ class Session:
         send_health = []
 
         def send_fragment(data: bytes, label: str) -> None:
+            if SEND_TRACE:
+                print(f"[Send] {label} bytes={len(data)}")
             backpressure_began, socket_seconds = self._send_locked(
                 data,
                 track=track,

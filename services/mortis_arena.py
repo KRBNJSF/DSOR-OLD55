@@ -20,6 +20,8 @@ from dso_server.protocol.gameplay_protocol import (
     MonsterUpdate, StatusEffect, encode_monster_update, encode_status_effect,
 )
 
+LEGACY_PHASE1_STARTUP_SECONDS = 5.0
+
 
 @lru_cache(maxsize=128)
 def _lifetime(static_path, template):
@@ -148,8 +150,14 @@ class MortisArena:
 
     def resume(self):
         if self.is_legacy:
-            if not self.started and not self.completed and self.legacy_phase_event is None:
-                self._set_legacy_phase(0)
+            if not self.started and not self.completed:
+                # The legacy PW Mortis map has no server-visible trigger
+                # volume for BOSS_start_trigger. Start the encounter when a
+                # player enters its dedicated arena so it cannot remain in
+                # the dormant phase waiting for a trigger the server cannot
+                # observe. A later client trigger is harmless because start
+                # is idempotent.
+                self._start_legacy_boss()
             if self.started and not self.completed and self.phase == "phase1":
                 self._wake(LEGACY_PHASE1)
             self._schedule()
@@ -299,17 +307,38 @@ class MortisArena:
             for viewer in sessions:
                 if group is not None:
                     self.server._announce_runtime_group(viewer, combat, group, force_actor_ids=(actor,))
+            frozen_effect_ids = freeze_effect_ids(
+                str(combat.encounter.static_database_path)
+            )
             effects = tuple(
                 effect for effect in load_monster_permanent_status_effects(
                     combat.encounter.static_database_path, template, actor,
-                ) if effect.effect_id not in freeze_effect_ids(str(combat.encounter.static_database_path))
+                ) if effect.effect_id not in frozen_effect_ids
             )
             now = time.perf_counter()
             with combat.lock:
+                active_effects = combat.monster_status_effects.get(actor)
+                removed_freeze = 0
+                if active_effects:
+                    for resource_id, (definition, _expires_at) in tuple(
+                        active_effects.items()
+                    ):
+                        if int(definition.effect_id) in frozen_effect_ids:
+                            del active_effects[resource_id]
+                            removed_freeze += 1
+                    if not active_effects:
+                        combat.monster_status_effects.pop(actor, None)
                 combat.mortis_released_actor_ids.add(actor)
                 combat.scripted_dormant_actor_ids.discard(actor)
                 combat.monster_spawn_started_at.pop(actor, None)
-                combat.begin_monster_spawn((actor,), now=now)
+                startup_overrides = (
+                    {actor: LEGACY_PHASE1_STARTUP_SECONDS}
+                    if self.is_legacy and template.casefold() == LEGACY_PHASE1
+                    else None
+                )
+                combat.begin_monster_spawn(
+                    (actor,), now=now, startup_overrides=startup_overrides,
+                )
                 ready = combat.monster_skill_unblock_at.get(actor, now)
                 self.awakening[actor] = ready
                 combat.activate_monsters((actor,))
@@ -319,7 +348,10 @@ class MortisArena:
                         encode_status_effect(StatusEffect(True, effects), actor_id=actor),
                         track=True, label="mortis-dragon-awakening",
                     )
-            print(f"[mortis-arena] awakening {template}, actor={actor}")
+            print(
+                f"[mortis-arena] awakening {template}, actor={actor}; "
+                f"removed {removed_freeze} initial-freeze effect(s) from combat state"
+            )
 
     def _spawn(self, entries):
         sessions, combat = self._context()

@@ -866,6 +866,14 @@ VERBOSE_PACKET_LOGGING = (
     os.getenv('DSO_VERBOSE_PACKET_LOGGING', '0').strip().lower()
     not in {'0', 'false', 'no', 'off'}
 )
+# Print one line per outgoing reliable frame with its label. The client reacts
+# to some commands with a sound, a flash or an animation and the reaction has
+# no server-side counterpart, so matching a visible/audible event to the packet
+# that caused it needs the send order. Off by default: it is verbose.
+SEND_TRACE = (
+    os.getenv('DSO_SEND_TRACE', '0').strip().lower()
+    not in {'0', 'false', 'no', 'off'}
+)
 GAMEPLAY_SERVICE_NAME = 'DrasaOnlineMapServer'
 DEFAULT_GAMEPLAY_MAP = 'a0200_kingscity'
 

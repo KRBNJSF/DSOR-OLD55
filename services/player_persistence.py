@@ -130,9 +130,21 @@ class PlayerPersistenceService:
             )
         with combat.lock:
             health = combat.player_health.get(int(actor_id))
-            live_health = (
-                max(0, int(health[0])) if health is not None else None
-            )
+            if health is None:
+                live_health = None
+            else:
+                # The pool can keep a current above its maximum until the next
+                # reconcile (a buff expires, equipment lowers the maximum). Save
+                # the clamped pair: a stored current above the maximum is what
+                # made initialization report `persisted_current=155402` against
+                # a 155401 maximum.
+                live_health = max(
+                    0,
+                    min(
+                        int(health[1] if len(health) > 1 else health[0]),
+                        int(health[0]),
+                    ),
+                )
         if live_health is None:
             return target
         if inventory is None:

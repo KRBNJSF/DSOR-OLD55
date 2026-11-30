@@ -116,28 +116,18 @@ class ConsumableService:
         if recovered <= 0:
             return 0
 
+        published = CharacterService._publish_player_vitals_update(
+            s, combat, actor_id, label=label,
+        )
+        if published is None:
+            return 0
+        current, maximum, _current_resource = published
         with s.flow_lock:
-            if s.gameplay_inventory is None:
-                return 0
-            s.gameplay_inventory.health_points = float(current)
-            current_resource = float(
-                s.gameplay_inventory.secondary_resource
-            )
             update_tick = max(
                 int(server_tick),
                 int(s.gameplay_last_heal_server_tick) + 1,
             ) & 0xFFFFFFFF
             s.gameplay_last_heal_server_tick = update_tick
-        s.send_reliable_ordered(
-            encode_actor_stats_update_batch(
-                ActorStatsUpdate(current, current_resource),
-                actor_id=(
-                    actor_id
-                ),
-            ),
-            track=True,
-            label=label,
-        )
         CharacterService._update_low_health_socket_state(
             s,
             current_health=current,
@@ -269,20 +259,12 @@ class ConsumableService:
             current_health = combat.player_health.get(
                 int(actor_id), [max(1, int(round(inventory.health_points)))]
             )[0]
-        with s.flow_lock:
-            if s.gameplay_inventory is not inventory:
-                return 0.0
-            inventory.secondary_resource = float(current)
-        s.send_reliable_ordered(
-            encode_actor_stats_update_batch(
-                ActorStatsUpdate(current_health, current),
-                actor_id=(
-                    actor_id
-                ),
-            ),
-            track=True,
-            label=label,
+        published = CharacterService._publish_player_vitals_update(
+            s, combat, actor_id, label=label,
         )
+        if published is None:
+            return 0.0
+        _current_health, _maximum_health, current = published
         return float(current)
 
     @staticmethod

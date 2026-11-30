@@ -279,8 +279,15 @@ class PVPCombatService:
         """
 
         match = getattr(s, "gameplay_match", None)
-        if match is not None and match.phase != MatchPhase.RUNNING:
-            return frozenset({"movement", "skills", "damage"})
+        if match is not None:
+            if match.phase in (MatchPhase.OVER, MatchPhase.CANCELLED):
+                # Keep combat disabled while the result is open, but don't
+                # trap the player in the arena after PVPMatchOver. The old
+                # non-RUNNING check kept correcting every Move forever, so
+                # the exit/requeue controls could never finish their flow.
+                return frozenset({"skills", "damage"})
+            if match.phase != MatchPhase.RUNNING:
+                return frozenset({"movement", "skills", "damage"})
         if getattr(s, "gameplay_death_pending", False):
             return frozenset({"movement", "skills", "damage", "targetable"})
         revival_locks = (

@@ -49,7 +49,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 
 
-JOIN_MATCH_QUEUE_1V1 = bytes.fromhex("8bce00000000000000")
+JOIN_MATCH_QUEUE_1V1 = bytes.fromhex("8bcd00000000000000")
 
 
 def _status_effect_id(resource_id):
@@ -253,6 +253,7 @@ class BattlegroundTests(unittest.TestCase):
         # so arrival is what binds the roster.
         for session in (self.home, self.away):
             session.gameplay_map = "b1102_dm"
+            session.gameplay_presence_callback = lambda *_args: None
             session.recorder.messages.clear()
 
     def _arrive(self, session):
@@ -284,9 +285,9 @@ class BattlegroundTests(unittest.TestCase):
         self.assertEqual(len(info.teams), 2)
         home_row = info.teams[0].players[0]
         away_row = info.teams[1].players[0]
-        # Our local NewPlayer has actor 1; only peers have remote actor IDs.
-        self.assertEqual(home_row.actor_id, 1)
-        self.assertEqual(away_row.actor_id, 0x10002)
+        # Score Overview finds the local row by NewPlayer's arena actor ID.
+        self.assertEqual(home_row.actor_id, self.home.gameplay_remote_actor_id)
+        self.assertEqual(away_row.actor_id, self.away.gameplay_remote_actor_id)
         self.assertFalse(home_row.enemy)
         self.assertTrue(away_row.enemy)
         self.assertEqual(home_row.name, "Home")
@@ -572,19 +573,16 @@ class BattlegroundTests(unittest.TestCase):
         )
 
     def test_the_arena_is_announced_with_the_battleground_ruleset(self):
-        # Retail loaded b1102_dm with ruleset 14, where it loads a hub with 5
-        # and an ordinary PvE map with 1. The map template calls the arena
-        # ClosedPVE, so the value cannot come from there -- and without it the
-        # client never brings its PvP subsystem up, leaving the countdown, its
-        # movement lock and the overview inert.
+        # R225 uses BestOfX = 12 for duels and team elimination. It rejects
+        # the later client's BestOfX value (14) and clears the arena flag.
         from dso_server.protocol.pvp_match_protocol import (
             BATTLEGROUND_RULESET,
             battleground_ruleset,
         )
 
-        self.assertEqual(BATTLEGROUND_RULESET, 14)
-        self.assertEqual(battleground_ruleset("b1102_dm"), 14)
-        self.assertEqual(battleground_ruleset("pvp_tdm_01"), 14)
+        self.assertEqual(BATTLEGROUND_RULESET, 12)
+        self.assertEqual(battleground_ruleset("b1102_dm"), 12)
+        self.assertEqual(battleground_ruleset("pvp_tdm_01"), 12)
         self.assertIsNone(battleground_ruleset(DEFAULT_GAMEPLAY_MAP))
 
     def test_the_arena_announces_a_match_not_just_a_battleground_id(self):
@@ -790,8 +788,16 @@ class BattlegroundTests(unittest.TestCase):
                                 for owner, event in callbacks))
 
     def test_each_viewer_resolves_their_result_and_exact_honor_for_either_winner(self):
+        from dso_server.gameplay.guild_bonus import guild_activity_status_effect
+
         self._arrive(self.home)
         self._arrive(self.away)
+        guild_effect = guild_activity_status_effect(
+            self.server.static_database_path, 50, instance_id=1,
+            actor_id=self.home.gameplay_remote_actor_id, causer_level=55,
+        )
+        self.assertIsNotNone(guild_effect)
+        self.home.gameplay_persistent_status_effects[guild_effect.field_04] = guild_effect
         for winning_team in (0, 1):
             with self.subTest(winning_team=winning_team):
                 self.match.phase = MatchPhase.OVER
@@ -812,14 +818,21 @@ class BattlegroundTests(unittest.TestCase):
                 for session in (self.home, self.away):
                     info = decode_match_info(*session.recorder.find(PVP_MATCH_INFO_COMMAND))
                     result = decode_match_over(*session.recorder.find(PVP_MATCH_OVER_COMMAND))
-                    own_team, own_row = next((team, row) for team in info.teams
-                                             for row in team.players if row.actor_id == 1)
+                    own_team, own_row = next(
+                        (team, row) for team in info.teams for row in team.players
+                        if row.actor_id == session.gameplay_remote_actor_id
+                    )
                     self.assertEqual(own_team.team_id, session.gameplay_match_team)
                     self.assertEqual(own_row.class_id,
                                      self.match.participant(session.gameplay_character.character_id).class_id)
                     self.assertEqual(own_team.team_id == result.winning_team,
                                      session.gameplay_match_team == winning_team)
-                    self.assertEqual(own_row.honor_total,
+                    displayed_honor = (
+                        own_row.honor_total + own_row.event_honor_bonus
+                        + own_row.alt_character_honor_bonus
+                        + own_row.privileged_honor_bonus + own_row.guild_honor_bonus
+                    )
+                    self.assertEqual(displayed_honor,
                                      session.gameplay_honor_points - before[session.addr])
                     self.assertEqual(session.gameplay_pvp_kills - before_kd[session.addr][0],
                                      own_row.kills)
@@ -827,8 +840,11 @@ class BattlegroundTests(unittest.TestCase):
                                      own_row.deaths)
                     for team in info.teams:
                         entry = self.match.team_members(team.team_id)[0]
-                        self.assertEqual(team.players[0].honor_total, entry.honor_earned(
-                            3, match_won=entry.team == winning_team))
+                        base_honor = entry.honor_earned(3, match_won=entry.team == winning_team)
+                        row = team.players[0]
+                        self.assertEqual(row.honor_total, base_honor)
+                        expected_guild_bonus = int(base_honor * 0.05 + 0.5) if entry.session is self.home else 0
+                        self.assertEqual(row.guild_honor_bonus, expected_guild_bonus)
                 credited = [s.gameplay_honor_points for s in (self.home, self.away)]
                 credited_kd = [(s.gameplay_pvp_kills, s.gameplay_pvp_deaths)
                                for s in (self.home, self.away)]

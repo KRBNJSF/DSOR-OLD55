@@ -1,5 +1,5 @@
 {
-  "note": "Contents of the loot lists named by map StateObjects (_Template_StateObject.LootListId / _Instance_StateObject.LootListId). The retail server owned these lists and the client data only names them, so they are authored here (gameplay/prop_loot.py). Each entry is one roll: 'item' with 'amount' [min, max], or 'per_level' [low, high] = player level times a uniform factor per stack; 'stacks' separate ground objects; 'chance' (default 1). 'event_progress': true drops the current page collectible of every event whose progress applies on the map, for this player. 'event' limits an entry to maps where that event's progress applies. Aliases map event-specific amphora lists onto the three generic tiers by key cost (1 key normal, 5 keys golden, free small).",
+  "note": "Contents of the loot lists named by map StateObjects (_Template_StateObject.LootListId / _Instance_StateObject.LootListId). The retail server owned these lists and the client data only names them, so they are authored here (gameplay/prop_loot.py). Each entry is one roll: 'item' with 'amount' [min, max], or 'per_level' [low, high] = player level times a uniform factor per stack; 'stacks' separate ground objects; 'chance' (default 1). 'map_difficulty_multiplier': true multiplies the rolled amount by map difficulty + 1 (Normal x1, Painful x2). 'event_progress': true drops the current page collectible of every event whose progress applies on the map, for this player. 'event' limits an entry to maps where that event's progress applies. Aliases map event-specific amphora lists onto the three generic tiers by key cost (1 key normal, 5 keys golden, free small).",
   "loot_lists": {
     "CHEST_lootlist_MAGIC": {
       "comment": "Locked scaling magic chests spend five lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
@@ -12,6 +12,58 @@
     "CHEST_lootlist_EPIC": {
       "comment": "Locked scaling epic chests spend 100 lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
       "entries": []
+    },
+    "CHEST_lootlist_killAll_CLOVER_low": {
+      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "entries": [
+        {
+          "item": "gilded_clover",
+          "amount": [1, 1],
+          "map_difficulty_multiplier": true
+        }
+      ]
+    },
+    "CHEST_lootlist_killAll_CLOVER_med": {
+      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "entries": [
+        {
+          "item": "gilded_clover",
+          "amount": [1, 1],
+          "map_difficulty_multiplier": true
+        }
+      ]
+    },
+    "CHEST_lootlist_killAll_CLOVER_high": {
+      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "entries": [
+        {
+          "item": "gilded_clover",
+          "amount": [1, 1],
+          "map_difficulty_multiplier": true
+        }
+      ]
+    },
+    "CHEST_lootlist_FREE": {
+      "comment": "Abandoned Treasure chests (freeChestTitle) scattered through the elemental Secret Lairs. Retail owned these lists server-side and the client only names them, so they are authored here: coins scaled with map difficulty, with a 15% chance for one extraordinary (Rare) item. The item itself is rolled from the static equipment tables in services/map_events.py at the character's level and the map's difficulty tier.",
+      "entries": [
+        {
+          "item": "money_vc",
+          "stacks": 3,
+          "per_level": [2.8, 4.0],
+          "map_difficulty_multiplier": true
+        }
+      ]
+    },
+    "CHEST_lootlist_FREE_ED": {
+      "comment": "Elemental-lair variant of the abandoned treasure (72 authored spots). Same contract as CHEST_lootlist_FREE; the extraordinary item roll is applied in services/map_events.py.",
+      "entries": [
+        {
+          "item": "money_vc",
+          "stacks": 3,
+          "per_level": [2.8, 4.0],
+          "map_difficulty_multiplier": true
+        }
+      ]
     },
     "CHEST_amphora_normal_MAIN": {
       "comment": "Retail sample 2026-10-28 (Dragan, e_dra_03_dun_01): 10 Draken, gold 276/234/208, progress key x3 and x50, 1 e_dra_03_hardmode_bosskey. Chances of the second progress stack and the boss key are not known from one sample.",

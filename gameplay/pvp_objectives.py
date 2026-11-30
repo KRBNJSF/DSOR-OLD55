@@ -157,8 +157,6 @@ def load_item_category(static_database_path: str, template_id: str) -> str:
         return str(row[0] or "") if row is not None else ""
     except sqlite3.Error:
         return ""
-    finally:
-        database.close()
 
 
 @lru_cache(maxsize=128)
@@ -177,8 +175,6 @@ def _status_effect_ids_for_groups(
         ).fetchall()
     except sqlite3.Error:
         return frozenset()
-    finally:
-        database.close()
     return frozenset(
         int(effect_id)
         for effect_id, raw_groups in rows

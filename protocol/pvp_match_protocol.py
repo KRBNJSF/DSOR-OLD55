@@ -192,26 +192,16 @@ ACHIEVEMENT_MODE_NAMES = {
     MATCH_MODE_LAST_MAN_STANDING_8FFA: "LastManStanding_8ffa",
 }
 
-# The 0x86 map load announces a ruleset, and a battleground needs its own.
-# Retail loaded ``b1102_dm`` with **14** where it loads a hub with 5 and an
-# ordinary PvE map with 1; ``_Template_MapTemplate`` calls the arena
-# ``ClosedPVE`` and so cannot be used to derive this. Without it the client
-# never brings its PvP subsystem up on the map, and the match countdown, its
-# movement lock and the end-of-match overview are all silently inert -- the
-# commands arrive and are dropped because nothing is listening for them.
-#
-# The value is the client's ``Ruleset`` enum: ``HandleClientInfo``
-# (0x140ab0670) reads it as a ``uint32`` into ``DrasaClientBase::SetRuleSet``,
-# and the string->enum function 0x140839c34 numbers the names below. 14 is
-# ``bestofx``, the ``Ruleset`` of BestOf3_1v1. The client branches on it:
-# CTF jingles only play under 8, the scoreboard's Score column is flags under
-# 8 and castle points under 13, the stage bar and its warnings need 13, and
-# the score widget runs free-for-all under 9 and 15 (ScoreWidget 0x14031380c).
+# The 0x86 map load carries an R225 GameRuleSet value (FromString at
+# 0x140741ae0). R225 treats the later client's BestOfX value 14 as invalid.
+# Both the PvP shortcut and the automatic result panel check the arena flag
+# from this ruleset. The arena's MapTemplate area type is ClosedPVE, so use
+# the ruleset authored in BattlegroundSettings instead.
 RULESET_VALUES = {
-    "closedpve": 0, "openpve": 1, "scalingpve": 2, "scalingpvp": 3,
-    "pvp": 4, "hub": 5, "privatehub": 6, "teamdeathmatch": 7,
-    "capturetheflag": 8, "deathmatchffa": 9, "bossmap": 10, "eventmap": 11,
-    "survival": 12, "castlerush": 13, "bestofx": 14, "holdflag": 15,
+    "closedpve": 0, "openpve": 1, "pvp": 2, "hub": 3, "privatehub": 4,
+    "teamdeathmatch": 5, "capturetheflag": 6, "deathmatchffa": 7,
+    "bossmap": 8, "eventmap": 9, "survival": 10, "castlerush": 11,
+    "bestofx": 12, "holdflag": 13,
 }
 BATTLEGROUND_RULESET = RULESET_VALUES["bestofx"]
 RULESET_CAPTURE_THE_FLAG = RULESET_VALUES["capturetheflag"]
@@ -1330,12 +1320,11 @@ def honor_level_for(honor_points: int) -> int:
 
 @dataclass(frozen=True)
 class MatchPlayer:
-    """One scoreboard row, serialized by 0x140aa11d4 / decoded by 0x140aa0e94.
+    """One scoreboard row (R225 decoder at 0x140964c74).
 
-    Ten ``uint32`` fields, a float, a ``uint32``, a ``uint16``, a bool, the
-    player name, a ``uint32`` (class_id), an array of ``uint32`` (stats), and
-    finally the member at +0x28 (rounds_lost). That ordering consumes the
-    exact bit stream expected by the client.
+    Score Overview adds the four honor bonus fields to ``honor_total``.
+    ``honor_total`` includes match points and any achievement points, but
+    excludes bonuses sent in those separate fields (R225 at 0x1402b9f4c).
 
     RE of ``ScoreboardWidget::FillTable`` and
     ``ClientBattlegroundManager::HandlePVPMatchInfoCommand`` shows that
@@ -1358,10 +1347,10 @@ class MatchPlayer:
 
     actor_id: int = 0
     honor_total: int = 0
-    honor_rounds_won: int = 0
-    honor_participation: int = 0
-    honor_bonus: int = 0
-    rounds_won: int = 0
+    event_honor_bonus: int = 0
+    alt_character_honor_bonus: int = 0
+    privileged_honor_bonus: int = 0
+    guild_honor_bonus: int = 0
     kills: int = 0
     deaths: int = 0
     damage_dealt: int = 0
@@ -1377,8 +1366,8 @@ class MatchPlayer:
 
     def write(self, writer: BitWriter) -> None:
         for value in (self.actor_id, self.honor_total,
-                      self.honor_rounds_won, self.honor_participation,
-                      self.honor_bonus, self.rounds_won,
+                      self.event_honor_bonus, self.alt_character_honor_bonus,
+                      self.privileged_honor_bonus, self.guild_honor_bonus,
                       self.kills, self.deaths,
                       self.damage_dealt, self.score):
             writer.write_uint32_le(int(value))

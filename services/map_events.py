@@ -64,7 +64,11 @@ from dso_server.gameplay.local_monster_state import (
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
 from dso_server.gameplay.map_event_state import (
     CLIENT_REPORTED_SIGNAL_TYPES,
+    ELEMENTAL_SECRET_LAIR_MAP_IDS,
+    EventTransition,
     GatedSpawnRow,
+    SECRET_LAIR_LEADER_DUPLICATE_RADIUS,
+    deduplicate_secret_lair_leader_spawn_rows,
     PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS,
     deduplicate_parallel_world_gatekeeper_rows,
     WIRE_PROP_OPERATION,
@@ -75,6 +79,7 @@ from dso_server.gameplay.map_event_state import (
     TriggerVolumeDefinition,
     ZERO_GUID,
     is_ingredient_prop,
+    is_secret_lair_leader,
     load_map_event_content,
     load_map_signal_catalog,
     map_key,
@@ -297,6 +302,110 @@ HAZARD_ROOM_BIND_RADIUS = 60.0
 
 
 MAP_EVENT_LOG_PREFIX = f"[{GAMEPLAY_SERVICE_NAME}] map-event"
+# The elemental lair scenes author one final chest per difficulty family.
+# Big scenes ship only the high variant; small scenes author a low and a med
+# chest (the med rows are duplicated across the scene for each route).
+_SECRET_LAIR_CLEAR_CHEST_PREFIX = "ed_clover_killall_lootchest_"
+_SECRET_LAIR_CLEAR_CHEST = "ed_clover_killall_lootchest_high"
+_SECRET_LAIR_CLEAR_CHEST_FALLBACKS = (
+    "ed_clover_killall_lootchest_med",
+    "ed_clover_killall_lootchest_med_01",
+    "ed_clover_killall_lootchest_low",
+    "ed_clover_killall_lootchest_low_01",
+)
+_SECRET_LAIR_CLEAR_CHEST_FLAG = "ed_killallchest_spawn"
+_SECRET_LAIR_CLEAR_CHEST_START_SIGNAL = "ed_killallchest_spawn_start_signal"
+# Abandoned Treasure chests (``freeChestTitle``) beside the lair routes.
+_ABANDONED_TREASURE_LOOT_LISTS = frozenset({
+    "chest_lootlist_free", "chest_lootlist_free_ed",
+})
+# Chance for one extraordinary (client tooltip name -> internal ``Rare``) item
+# in an abandoned treasure chest.
+_ABANDONED_TREASURE_EXTRAORDINARY_CHANCE = 0.15
+
+
+def _secret_lair_kill_all_templates(
+        runtime, killed_templates: frozenset[str],
+) -> frozenset[str]:
+    """Lair templates the authored all-mobs-dead rule requires for this run.
+
+    The global selector names every lair monster template, so on a big event
+    run the PW templates of the same map are listed too. They never spawn on
+    that route, and requiring them would keep the chest hidden forever.
+    Narrow the selector to the route prefixes of the templates actually
+    killed here (``event``, ``pw``, ``scaling`` or ``normal``).
+    """
+
+    rule = runtime.catalog.rules_by_signal_id.get(
+        _SECRET_LAIR_CLEAR_CHEST_START_SIGNAL
+    )
+    if rule is None:
+        return frozenset()
+    listed = frozenset(str(value).casefold() for value in rule.params)
+    killed = frozenset(str(value).casefold() for value in killed_templates)
+    # Lair templates are prefixed with the scene's short id
+    # (``i0006_ice_big_dun`` -> ``i0006_event_...``), not the full map id.
+    prefix = f"{map_key(runtime.map_id).split('_', 1)[0]}_"
+    in_map = frozenset(
+        value for value in listed
+        if value.startswith(prefix)
+    )
+    if not in_map:
+        return frozenset()
+    killed_routes = {
+        value.split("_", 2)[1]
+        for value in killed
+        if value.startswith(prefix) and value.count("_") >= 2
+    }
+    if not killed_routes:
+        return frozenset()
+    narrowed = frozenset(
+        value for value in in_map
+        if value.split("_", 2)[1] in killed_routes
+    )
+    # A selector row can name a route prefix the scene does not use
+    # (``normalld`` typo in i0003). Falling back to the whole map keeps the
+    # chest reachable when the prefix set cannot be matched.
+    return narrowed or in_map
+
+
+def _secret_lair_kill_all_complete(
+        runtime, sessions, killed_templates: frozenset[str],
+) -> bool:
+    """Whether every lair monster participating in the run is now dead.
+
+    The scenes reveal their final chest from the global ``MonstersEliminated``
+    rule ``ed_killallchest_spawn_start_signal``, whose parameter list names
+    every lair monster template (normal, scaling, event and PW variants). The
+    rule itself can be rejected for the killing character (level, map
+    whitelist), so the chest never appeared even though the accessible rooms
+    were cleared. Evaluate the rule's own template contract against the
+    combat state instead; the alive set also prevents publishing in the
+    short gap between waves.
+    """
+
+    listed = _secret_lair_kill_all_templates(runtime, killed_templates)
+    if not listed:
+        return False
+    for session in sessions:
+        combat = getattr(session, "gameplay_combat_state", None)
+        if combat is None:
+            continue
+        with combat.lock:
+            _present, alive = combat.monster_template_counts()
+        if listed & frozenset(str(value).casefold() for value in alive):
+            return False
+    return True
+
+
+_SARGON_LAIR_STAGE_MAP = "e_a0305_dun_sar_01"
+_SARGON_LAIR_STAGE_FLAGS = tuple(
+    f"sargon_event_{stage:02d}" for stage in range(1, 6)
+)
+_SARGON_LAIR_STAGE_EVENT_SETS = {
+    event: 300 + stage
+    for stage, event in enumerate(_SARGON_LAIR_STAGE_FLAGS, start=1)
+}
 # How far a gated spawn transform may be moved to reach walkable ground.
 EVENT_SPAWN_SNAP_DISTANCE = 4.0
 # Authored rows whose template already stands within this distance are the
@@ -361,6 +470,50 @@ def _co_located_live_boss_actor_ids(
         ) <= float(radius)
     ))
 _TUTORIAL_CULTIST_TEMPLATE = "a0001_champion_undead_mage_01"
+
+
+@lru_cache(maxsize=8)
+def _sargon_lair_event_wire_ids(static_database_path: str) -> dict[str, int]:
+    """Resolve the global EventUpdate IDs for Sacred Lair's wave flags."""
+
+    path = resident_content.resolved(static_database_path)
+    try:
+        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as db:
+            rows = db.execute(
+                "SELECT rowid - 1, Id FROM _Template_Events "
+                "WHERE lower(Id) IN ({}) AND COALESCE(MapLocal, 0)=0".format(
+                    ",".join("?" for _event in _SARGON_LAIR_STAGE_FLAGS)
+                ),
+                _SARGON_LAIR_STAGE_FLAGS,
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(name).casefold(): int(wire_id) for wire_id, name in rows}
+
+
+def _sargon_lair_stage(active_flags) -> int:
+    active = {str(value).casefold() for value in active_flags}
+    return max((
+        stage for stage, event in enumerate(_SARGON_LAIR_STAGE_FLAGS, start=1)
+        if event in active
+    ), default=0)
+
+
+def _sargon_lair_event_update_entries(static_database_path, active_flags):
+    active = {str(value).casefold() for value in active_flags}
+    wire_ids = _sargon_lair_event_wire_ids(str(static_database_path))
+    return tuple(
+        EventUpdateEntry(
+            event_id=wire_ids[event],
+            event_name=event,
+            flags=(event in active, False, False, False),
+            starts_at=None,
+            ends_at=None,
+            tags=(),
+        )
+        for event in _SARGON_LAIR_STAGE_FLAGS
+        if event in wire_ids
+    )
 
 
 def _a_mighty_threat_goblin_template(map_id: object) -> str:
@@ -1940,6 +2093,11 @@ class MapEventService:
         # fallback. A cleared wave can schedule the next wave through those
         # signals; checking first would open the boss gate in the short gap
         # between waves.
+        self._track_secret_lair_kill_positions(runtime, monsters)
+        self._advance_secret_lair_after_clear(
+            s, runtime, frozenset(templates),
+        )
+        self._advance_sargon_lair_after_clear(runtime)
 
     def _unlock_parallel_world_boss_reward_chest(
             self, runtime: MapEventRuntime | None, templates: tuple[str, ...],
@@ -2269,6 +2427,269 @@ class MapEventService:
         # fully loaded client scene.
         self._ensure_parallel_world_boss_reward_chest_visible(runtime)
         self._publish_parallel_world_boss_reward_chest_props(s, runtime)
+        self._ensure_sargon_lair_wave(s, runtime)
+
+    def _ensure_sargon_lair_wave(self, s: Session, runtime) -> None:
+        """Start or replay the Sargon wave state for this Sacred Lair run."""
+
+        if map_key(runtime.map_id) != _SARGON_LAIR_STAGE_MAP:
+            return
+        with runtime.lock:
+            active_flags = runtime.active_flags()
+        stage = _sargon_lair_stage(active_flags)
+        if stage == 0:
+            self._set_sargon_lair_stage(
+                runtime, {_SARGON_LAIR_STAGE_FLAGS[0]},
+            )
+            return
+
+        self._send_sargon_lair_event_update((s,), active_flags)
+        active_stage_set = _SARGON_LAIR_STAGE_EVENT_SETS[
+            _SARGON_LAIR_STAGE_FLAGS[stage - 1]
+        ]
+        self._publish_event_props(
+            runtime, (s,), (active_stage_set,), refresh_existing=True,
+        )
+        self._publish_map_exits(runtime, (s,))
+
+    def _send_sargon_lair_event_update(self, sessions, active_flags) -> None:
+        entries = _sargon_lair_event_update_entries(
+            self.static_database_path, active_flags,
+        )
+        if not entries:
+            _log("Sargon wave EventUpdate IDs are missing from static.db4")
+            return
+        packet, packet_bits = encode_event_update(EventUpdate(entries))
+        for viewer in sessions:
+            CharacterService._send_world_loot_state_batch(
+                viewer, packet, packet_bits, label="sargon-lair-event-update",
+            )
+
+    def _set_sargon_lair_stage(self, runtime, active_stage_flags) -> None:
+        """Apply one Sargon wave transition using its authored EventSets."""
+
+        if map_key(runtime.map_id) != _SARGON_LAIR_STAGE_MAP:
+            return
+        wanted = frozenset(
+            str(value).casefold() for value in active_stage_flags
+        )
+        next_stage = _sargon_lair_stage(wanted)
+        if not next_stage:
+            return
+        event_key = _SARGON_LAIR_STAGE_FLAGS[next_stage - 1]
+        definition = MapLocalEventDefinition(
+            event_id=event_key,
+            wire_id=0,
+            start_signals=(),
+            end_signals=(),
+            start_delay=0.0,
+            duration=0.0,
+            maps=frozenset({_SARGON_LAIR_STAGE_MAP}),
+            client_only=False,
+        )
+        with runtime.transition_lock:
+            with runtime.lock:
+                enabled, disabled = runtime.replace_global_flags(
+                    _SARGON_LAIR_STAGE_FLAGS, wanted,
+                )
+            if not enabled and not disabled:
+                return
+            transition = EventTransition(
+                event=definition,
+                active=True,
+                enabled_sets=enabled,
+                disabled_sets=disabled,
+                announce=True,
+            )
+            self._apply_map_event_transition(runtime, transition)
+            if next_stage == 5:
+                # Keep event 04 active so its exit remains usable, while the
+                # final boss wave replaces the repeated event-04 chest props.
+                self._unpublish_event_props(
+                    runtime, self._map_event_sessions(runtime),
+                    (_SARGON_LAIR_STAGE_EVENT_SETS[
+                        _SARGON_LAIR_STAGE_FLAGS[3]
+                    ],),
+                )
+
+    def _advance_sargon_lair_after_clear(self, runtime) -> None:
+        if runtime is None or map_key(runtime.map_id) != _SARGON_LAIR_STAGE_MAP:
+            return
+        sessions = self._map_event_sessions(runtime)
+        combat = self._map_event_combat_state(sessions)
+        if combat is None:
+            return
+        with runtime.transition_lock:
+            with runtime.lock:
+                current_stage = _sargon_lair_stage(runtime.active_flags())
+                run_completed = runtime.run_completed
+            if current_stage <= 0 or run_completed:
+                return
+            with combat.lock:
+                _present, alive = combat.monster_template_counts()
+            if alive:
+                return
+            if current_stage == 5:
+                with runtime.lock:
+                    completed_now = not runtime.run_completed
+                    runtime.run_completed = True
+                if completed_now:
+                    _log(f"Sargon final wave cleared on {runtime.map_id}")
+                    self._announce_cleared_dungeon(runtime)
+                return
+            next_stage = current_stage + 1
+            if current_stage == 4:
+                # Event 04 also owns the door into the next lair section.
+                # Retain it while Event 05 reveals the final Sargon boss.
+                wanted = {
+                    _SARGON_LAIR_STAGE_FLAGS[3],
+                    _SARGON_LAIR_STAGE_FLAGS[4],
+                }
+            else:
+                wanted = {_SARGON_LAIR_STAGE_FLAGS[next_stage - 1]}
+            _log(
+                f"Sargon wave {current_stage} cleared on {runtime.map_id}; "
+                f"starting wave {next_stage}"
+            )
+            self._set_sargon_lair_stage(runtime, wanted)
+
+    def _track_secret_lair_kill_positions(self, runtime, monsters) -> None:
+        """Remember cleared-room locations for the lair's final chest."""
+
+        if runtime is None or map_key(runtime.map_id) not in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+            return
+        positions = []
+        for monster in monsters:
+            raw = getattr(monster, "position", None)
+            if raw is None:
+                continue
+            try:
+                positions.append((
+                    float(raw[0]), float(raw[1]), float(raw[2]),
+                ))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if not positions:
+            return
+        with runtime.lock:
+            runtime.secret_lair_clear_positions.extend(positions)
+            # Bound memory in long runs with respawning waves.
+            del runtime.secret_lair_clear_positions[:-512]
+
+    def _secret_lair_clear_chest_definition(self, runtime, content=None):
+        """Authored kill-all chest variant of a lair scene.
+
+        Big scenes ship one high chest; small scenes author a low and a med
+        variant because the same scene hosts several routes. Prefer the
+        variant the scene holds and keep its authored loot list
+        (``CHEST_lootlist_killAll_CLOVER_<tier>``).
+        """
+
+        content = content if content is not None else runtime.content
+        variants = {
+            prop.instance_id.casefold(): prop
+            for prop in content.props
+            if prop.instance_id.casefold().startswith(
+                _SECRET_LAIR_CLEAR_CHEST_PREFIX
+            )
+        }
+        return next((
+            variants[name]
+            for name in (
+                _SECRET_LAIR_CLEAR_CHEST,
+                *_SECRET_LAIR_CLEAR_CHEST_FALLBACKS,
+            )
+            if name in variants
+        ), None)
+
+    def _advance_secret_lair_after_clear(
+            self, s: Session, runtime,
+            killed_templates: frozenset[str] = frozenset(),
+    ) -> None:
+        """Place the kill-all chest in a room this character cleared.
+
+        The lair scenes author the reward behind ``ed_killAllChest_spawn`` at
+        one fixed spot, but the accessible section depends on the selected
+        route and difficulty. Instead of leaving the chest in an unreachable
+        room, choose one of the recorded kill locations (a room the player
+        actually cleared) and publish the authored chest prop there.
+        """
+
+        if runtime is None or map_key(runtime.map_id) not in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+            return
+        sessions = self._map_event_sessions(runtime)
+        with runtime.lock:
+            if runtime.secret_lair_clear_chest_position is not None:
+                return
+            if not _secret_lair_kill_all_complete(
+                runtime, sessions, killed_templates,
+            ):
+                return
+            positions = tuple(runtime.secret_lair_clear_positions)
+            if not positions:
+                return
+            definition = self._secret_lair_clear_chest_definition(runtime)
+            if definition is None:
+                _log(
+                    f"secret lair {runtime.map_id} has no "
+                    f"{_SECRET_LAIR_CLEAR_CHEST_PREFIX!r} prop"
+                )
+                return
+        if not sessions:
+            return
+        rng = random.Random(f"{runtime.instance_key}:secret-lair-clear-chest")
+        # Cluster within one room; a monster's own position is on walkable
+        # ground, so it is a safe anchor for the chest itself.
+        anchor = rng.choice(positions)
+        room = tuple(
+            position for position in positions
+            if math.hypot(
+                position[0] - anchor[0], position[2] - anchor[2],
+            ) <= 12.0
+        )
+        position = rng.choice(room or (anchor,))
+        with runtime.lock:
+            if runtime.secret_lair_clear_chest_position is not None:
+                return
+            # The authored event has already revealed its chest at the scene's
+            # fixed spot. Hide that actor and publish a relocated copy so the
+            # reward is reachable in a room this character actually cleared.
+            authored_ids = tuple(
+                prop_id for prop_id, state in runtime.props.items()
+                if state.definition.instance_id.casefold()
+                .startswith(_SECRET_LAIR_CLEAR_CHEST_PREFIX)
+            )
+            next_prop_id = max(runtime.props, default=0) + 1
+            removed = runtime.unpublish_props(authored_ids)
+            chest = replace(
+                definition,
+                prop_id=next_prop_id,
+                position=position,
+                event_set_row=-1,
+                one_shot=True,
+            )
+            runtime.secret_lair_clear_chest_position = position
+            published = runtime.publish_props((chest,))
+        if not published:
+            return
+        _log(
+            f"secret lair clear chest on {runtime.map_id} at "
+            f"{position!r} (cleared kills={len(positions)}, "
+            f"relocated={len(removed)})"
+        )
+        if removed:
+            packet, packet_bits = encode_discard_prop_batch(
+                removed, actor_id=LOCAL_PLAYER_ACTOR_ID,
+            )
+            for viewer in sessions:
+                CharacterService._send_world_loot_state_batch(
+                    viewer, packet, packet_bits,
+                    label="secret-lair-clear-chest-relocate",
+                )
+        for viewer in sessions:
+            _send_prop_info(
+                viewer, published, label="secret-lair-clear-chest",
+            )
 
     def _ensure_fyeborough_soul_collector(
             self, s: Session, runtime: MapEventRuntime,
@@ -2533,6 +2954,23 @@ class MapEventService:
                 (random.SystemRandom().choice(_BLOOD_CHEST_GEM_TEMPLATES), 1)
                 for _ in range(gem_count)
             )
+        elif loot_list_id in _ABANDONED_TREASURE_LOOT_LISTS:
+            try:
+                entries = load_prop_loot_catalog().entries(loot_list_id)
+            except (OSError, ValueError) as exc:
+                _log(f"prop loot catalog unavailable: {type(exc).__name__}: {exc}")
+                entries = None
+            if entries is None:
+                _log(
+                    f"no local loot table for chest {definition.instance_id!r} "
+                    f"({loot_list_id!r}); no rewards spawned"
+                )
+                return 0
+            # Abandoned Treasure: coins scale with map difficulty through the
+            # catalog's map_difficulty_multiplier. On top of that, retail
+            # handed out an extraordinary (Rare) item 15% of the time.
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            equipment_rolls = self._roll_abandoned_treasure_equipment(s)
         elif loot_list_id in {
             "chest_lootlist_magic", "chest_lootlist_rare",
             "chest_lootlist_epic",
@@ -2791,6 +3229,46 @@ class MapEventService:
             return f"{clean}_{rarity_str}"
         return ""
 
+    def _roll_abandoned_treasure_equipment(self, s: Session):
+        """The 15% extraordinary item of an Abandoned Treasure chest.
+
+        Retail tooltips call the tier "extraordinary"; the internal rarity is
+        ``Rare``. The item level follows the map's monster level, and the
+        difficulty tier decides how many rare candidates are rolled (the best
+        one is kept): 1 roll up to difficulty 3, 2 rolls at 4-7, 3 rolls at
+        8+. Deeper lair routes therefore have a better extraordinary
+        without changing the 15% drop chance itself.
+        """
+
+        with s.flow_lock:
+            character = getattr(s, "gameplay_character", None)
+            difficulty = selected_map_difficulty(s)
+            monster_level = selected_map_level(s)
+        if character is None:
+            return []
+        rng = random.SystemRandom()
+        if rng.random() >= _ABANDONED_TREASURE_EXTRAORDINARY_CHANCE:
+            return []
+        from dso_server.protocol.world_loot_protocol import roll_equipment_reward
+
+        class_name = CLASS_NAMES[
+            int(getattr(character, "class_id", 0))
+        ].lower()
+        item_level = max(1, int(monster_level or character.level or 1))
+        rolls = 1 + min(2, max(0, int(difficulty)) // 4)
+        candidates = [
+            roll_equipment_reward(
+                self.static_database_path,
+                class_name=class_name,
+                item_level=item_level,
+                rarity="Rare",
+                rng=rng,
+            )
+            for _ in range(rolls)
+        ]
+        best = max(candidates, key=lambda roll: (roll.item_level, -roll.rarity))
+        return [best]
+
     def _roll_map_chest_loot(self, s: Session, entries) -> tuple[tuple[str, int], ...]:
         """Roll a catalog chest list for the clicking player.
 
@@ -2810,6 +3288,7 @@ class MapEventService:
             participation = dict(s.gameplay_event_participation)
             progress = dict(getattr(s, "gameplay_event_progress", None) or {})
             event_catalog = s.gameplay_event_catalog
+            map_difficulty = selected_map_difficulty(s)
         if event_catalog is None:
             event_catalog = CharacterService._event_catalog(self)
         player_level = max(1, int(getattr(character, "level", 1) or 1))
@@ -2825,6 +3304,7 @@ class MapEventService:
             player_level=player_level,
             rng=random.SystemRandom(),
             event_collectibles=collectibles,
+            map_difficulty=map_difficulty,
         )
 
     @staticmethod
@@ -3919,7 +4399,10 @@ class MapEventService:
             self._spawn_event_monsters(runtime, sessions, transition.enabled_sets)
             self._spawn_event_npcs(runtime, sessions, transition.enabled_sets)
         if transition.enabled_sets or transition.disabled_sets:
-            self._publish_map_exits(runtime, sessions)
+            self._publish_map_exits(
+                runtime, sessions,
+                disabled_event_sets=transition.disabled_sets,
+            )
         if transition.active and transition.event.key == "boss_spawn":
             self._publish_entrance_bosses(runtime, sessions)
         if transition.active and transition.event.key == "boss_death":
@@ -4107,6 +4590,14 @@ class MapEventService:
             )
             for event_key, event in sorted(definitions.items())
         )
+        if target_map == _SARGON_LAIR_STAGE_MAP:
+            # These five stages are authored as global events (MapLocal=0),
+            # so they are intentionally absent from MapSignalCatalog. Send
+            # their real template IDs and global-event flags alongside the
+            # ordinary map-local snapshot.
+            entries += _sargon_lair_event_update_entries(
+                self.static_database_path, active_flags,
+            )
         update = EventUpdate(tuple(entries))
         packet, packet_bits = encode_event_update(update)
         for viewer in sessions:
@@ -4237,16 +4728,13 @@ class MapEventService:
             selected_access_id = str(
                 getattr(viewer, "gameplay_map_access_id", "") or ""
             )
-            selected_tier = (
-                int(tiers.get(
-                    selected_access_id,
-                    getattr(
-                        viewer, "gameplay_map_difficulty",
-                        runtime.scaling_difficulty,
-                    ),
-                ))
-                if parallel_world_tiered_exit_map else 0
-            )
+            selected_tier = int(tiers.get(
+                selected_access_id,
+                getattr(
+                    viewer, "gameplay_map_difficulty",
+                    runtime.scaling_difficulty if parallel_world_tiered_exit_map else 0,
+                ),
+            ) or 0)
             if available and selected_tier not in available:
                 _log(
                     f"no boss exit tier {selected_tier} for selected access "
@@ -4258,28 +4746,22 @@ class MapEventService:
             # Filter before the closed-gate snapshot too. The native client
             # merges ExitInfo into its Name/GUID cache; a nonselected GUID
             # cached even once allows that overlapping variation to spawn.
+            scene_path = (
+                _active_client_map_database_path(runtime.map_id)
+                or map_database_path(self.static_database_path, runtime.map_id)
+            )
             viewer_definitions = filter_parallel_world_exits_for_access(
                 self.static_database_path,
                 runtime.map_id,
                 definitions,
                 selected_map_access_id=selected_access_id,
                 selected_map_difficulty=selected_tier,
-                map_db_path=(
-                    _active_client_map_database_path(runtime.map_id)
-                    or map_database_path(
-                        self.static_database_path, runtime.map_id,
-                    )
-                ),
+                map_db_path=scene_path,
             )
             native_exit_entries = native_scene_exit_variation_entries(
                 runtime.map_id,
                 viewer_definitions,
-                map_db_path=(
-                    _active_client_map_database_path(runtime.map_id)
-                    or map_database_path(
-                        self.static_database_path, runtime.map_id,
-                    )
-                ),
+                map_db_path=scene_path,
                 selected_map_difficulty=selected_tier,
             )
             native_exit_guids = {
@@ -4789,6 +5271,25 @@ class MapEventService:
     def _spawn_event_monsters(
             self, runtime, sessions, event_sets, *, extra_rows=(),
     ) -> None:
+        event_sets = tuple(int(value) for value in event_sets)
+        if map_key(runtime.map_id) == _SARGON_LAIR_STAGE_MAP:
+            with runtime.lock:
+                active_stage = _sargon_lair_stage(runtime.active_flags())
+                run_completed = runtime.run_completed
+            active_stage_set = (
+                _SARGON_LAIR_STAGE_EVENT_SETS[
+                    _SARGON_LAIR_STAGE_FLAGS[active_stage - 1]
+                ]
+                if active_stage and not run_completed else None
+            )
+            sargon_stage_sets = frozenset(
+                _SARGON_LAIR_STAGE_EVENT_SETS.values()
+            )
+            event_sets = tuple(
+                event_set for event_set in event_sets
+                if event_set not in sargon_stage_sets
+                or event_set == active_stage_set
+            )
         rows = (*runtime.gated_spawn_rows(event_sets), *tuple(extra_rows))
         rows = select_mortis_spawn_rows(self.static_database_path, runtime, rows)
         # Resolve this map's actor templates from its fast-travelpoint kill
@@ -4908,6 +5409,9 @@ class MapEventService:
         # (Mortis phase 2 keeps 1530 rows in EventSet 4216), so collapsing
         # them at load time left the selections nothing to spawn.
         rows = deduplicate_parallel_world_gatekeeper_rows(runtime.map_id, rows)
+        rows = deduplicate_secret_lair_leader_spawn_rows(
+            runtime.map_id, rows,
+        )
         selected_rows = _deduplicate_overlapping_boss_spawn_rows(
             self.static_database_path, rows,
         )
@@ -4944,8 +5448,16 @@ class MapEventService:
             alive_actor_ids = set(combat.alive_actor_ids)
             alive_bosses_by_template: dict[str, list[int]] = {}
             alive_bosses_by_position = []
+            alive_secret_lair_leaders = []
             for aid in alive_actor_ids:
                 m = combat.monsters.get(aid)
+                if m is not None and is_secret_lair_leader(
+                    runtime.map_id, m.template_id,
+                ):
+                    alive_secret_lair_leaders.append((
+                        aid,
+                        combat.monster_positions.get(aid) or m.position,
+                    ))
                 if m is not None and is_boss_spawn_template(database_path, m.template_id):
                     alive_bosses_by_template.setdefault(m.template_id.casefold(), []).append(aid)
                 if m is not None and _is_concrete_boss(
@@ -4976,6 +5488,16 @@ class MapEventService:
                     )
                 if not existing and is_boss_spawn_template(database_path, row.template_id):
                     existing = tuple(sorted(alive_bosses_by_template.get(row.template_id.casefold(), ())))
+                if not existing and is_secret_lair_leader(
+                    runtime.map_id, row.template_id,
+                ):
+                    existing = tuple(sorted(
+                        aid for aid, position in alive_secret_lair_leaders
+                        if math.hypot(
+                            float(position[0]) - float(row.position[0]),
+                            float(position[2]) - float(row.position[2]),
+                        ) < SECRET_LAIR_LEADER_DUPLICATE_RADIUS
+                    ))
                 existing_by_row[row.row_id] = existing
 
             pending = tuple(
@@ -5103,6 +5625,9 @@ class MapEventService:
                 row.template_id,
                 actor_id,
                 stationary=scripted_mortis_mirror,
+                activate_static_strategy=is_secret_lair_leader(
+                    runtime.map_id, row.template_id,
+                ),
             )
             if scripted_mortis_mirror and mirror_owner is not None:
                 class_name = CLASS_NAMES.get(
@@ -5163,7 +5688,7 @@ class MapEventService:
                     monster = replace(
                         monster, template_id=mirror_visual_template,
                     )
-            if mounted:
+            if "mounted" in row.template_id.casefold():
                 monster = replace(monster, field_a0=float(row.rotation))
             if (
                 map_key(runtime.map_id) == LEGACY_MORTIS_MAP_ID

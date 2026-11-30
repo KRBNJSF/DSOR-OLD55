@@ -10,6 +10,9 @@ lives in a sibling module so the sequence stays readable:
 
 from __future__ import annotations
 
+import os
+import threading
+
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.services.player_init_state import PlayerInitializationStateService
@@ -178,33 +181,63 @@ class PlayerInitializationService(
         # presence-readiness signal.
         with s.flow_lock:
             s.gameplay_presence_ready = True
-        CharacterService._refresh_local_equipment_skins_after_model_load(
-            self,
-            s,
-            int(state.local_actor_id),
-            str(state.gameplay_map),
-            state.inventory,
-        )
-        # A trigger may have started a map-local event during the world-load
-        # phase, before this session could receive its scripted actor. Replay
-        # the active gated spawns now that its complete PlayerReady stream is
-        # queued; the event helper deduplicates actors already materialized.
-        runtime = getattr(s, "gameplay_map_event_runtime", None)
-        if runtime is not None and s.gameplay_combat_state is not None:
-            with runtime.lock:
-                running_event_sets = frozenset(runtime.enabled_event_sets)
-            CharacterService._spawn_event_monsters(
-                self, runtime, (s,), running_event_sets
+
+        def finish_map_entry() -> None:
+            """Everything the client receives after PlayerReady."""
+
+            CharacterService._refresh_local_equipment_skins_after_model_load(
+                self,
+                s,
+                int(state.local_actor_id),
+                str(state.gameplay_map),
+                state.inventory,
             )
-        CharacterService._quest_start_active_holdgrounds(self, s)
-        CharacterService._refresh_premium_bags(s)
-        CharacterService._announce_remote_presence(self, s)
-        CharacterService._on_map_entered(self, s)
-        # A battleground map load is the second half of a match handoff: the
-        # arriving socket is a different object from the one that accepted the
-        # invitation, so the match roster is re-bound here rather than being
-        # carried across the transfer.
-        CharacterService._bind_battleground_session(self, s)
-        maintenance = getattr(self, "maintenance", None)
-        if maintenance is not None:
-            maintenance.notify_session(s)
+            # A trigger may have started a map-local event during the world-load
+            # phase, before this session could receive its scripted actor.
+            # Replay the active gated spawns now that its complete PlayerReady
+            # stream is queued; the event helper deduplicates actors already
+            # materialized.
+            runtime = getattr(s, "gameplay_map_event_runtime", None)
+            if runtime is not None and s.gameplay_combat_state is not None:
+                with runtime.lock:
+                    running_event_sets = frozenset(runtime.enabled_event_sets)
+                CharacterService._spawn_event_monsters(
+                    self, runtime, (s,), running_event_sets
+                )
+            CharacterService._quest_start_active_holdgrounds(self, s)
+            CharacterService._refresh_premium_bags(s)
+            CharacterService._announce_remote_presence(self, s)
+            CharacterService._on_map_entered(self, s)
+            CharacterService._reconcile_world_loot_visibility(
+                s, label="map-entry-world-loot",
+            )
+            maintenance = getattr(self, "maintenance", None)
+            if maintenance is not None:
+                maintenance.notify_session(s)
+
+        # Diagnostic switch for client-side reactions (a sound or an animation
+        # on every map entry) that have no server-side counterpart: moving this
+        # block in time shows whether the reaction belongs to it or to the
+        # initialization batch that precedes it.
+        stagger_ms = 0
+        try:
+            stagger_ms = max(0, int(os.getenv("DSO_MAP_ENTRY_STAGGER_MS", "0") or 0))
+        except ValueError:
+            stagger_ms = 0
+        if stagger_ms <= 0:
+            finish_map_entry()
+            return
+        with s.flow_lock:
+            previous = getattr(s, "gameplay_map_entry_stagger_timer", None)
+            s.gameplay_map_entry_stagger_timer = None
+        if previous is not None:
+            previous.cancel()
+        timer = threading.Timer(stagger_ms / 1000.0, finish_map_entry)
+        timer.daemon = True
+        with s.flow_lock:
+            s.gameplay_map_entry_stagger_timer = timer
+        timer.start()
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] deferred the post-PlayerReady map-entry "
+            f"block by {stagger_ms}ms"
+        )

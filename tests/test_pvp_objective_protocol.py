@@ -86,10 +86,10 @@ class ObjectiveCodecTests(unittest.TestCase):
         self.assertEqual((decoded, actor), (value, 0))
 
     def test_map_rulesets_follow_the_battleground_settings(self):
-        self.assertEqual(battleground_ruleset("b1102_dm"), 14)
-        self.assertEqual(battleground_ruleset("c2103_ctf"), 8)
-        self.assertEqual(battleground_ruleset("f4103_atf"), 13)
-        self.assertEqual(battleground_ruleset("a0206_8ffa_lms"), 9)
+        self.assertEqual(battleground_ruleset("b1102_dm"), 12)
+        self.assertEqual(battleground_ruleset("c2103_ctf"), 6)
+        self.assertEqual(battleground_ruleset("f4103_atf"), 11)
+        self.assertEqual(battleground_ruleset("a0206_8ffa_lms"), 7)
         with sqlite3.connect(f"file:{DEFAULT_STATIC_DB_PATH.as_posix()}?mode=ro", uri=True) as db:
             rows = db.execute(
                 "SELECT MapName, Ruleset FROM _Template_BattlegroundSettings"

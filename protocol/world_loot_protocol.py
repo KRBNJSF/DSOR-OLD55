@@ -73,6 +73,15 @@ ANDERMANT_BASE_DROP_MULTIPLIER = 50
 CUSTOM_ELITE_REWARD_RANKS = frozenset(("guardian", "champion", "leader"))
 GENERIC_BONUS_DROP_CHANCE = 0.01
 INFERNAL_III_BOSS_WISDOM_AMOUNT = 200
+SECRET_LAIR_FIRST_INFERNAL_DIFFICULTY = 4
+SECRET_LAIR_UNIQUE_DROP_CHANCE = 0.05
+SECRET_LAIR_LESSER_RUNES = (
+    "unique_gem_materi_find_00",    # Lesser Rune of Materi Blessing
+    "unique_gem_attackspeed_00",    # Lesser Rune of Celerity
+    "unique_gem_faster_run_00",     # Lesser Rune of Acceleration
+    "unique_gem_cooldown_00",       # Lesser Rune of Focus
+    "unique_gem_armor_00",          # Lesser Rune of Fortitude
+)
 # Main actors allowed to use the configured Parallel World boss loot pool.
 # Adds, illusions, phase props, and spawners can have "boss" in their template
 # name (and some are even authored as worldboss rank), so the map's encounter
@@ -231,6 +240,19 @@ def possible_reward_rates(map_access_id: str = "") -> dict[str, float]:
     return {key: value / 100.0 for key, value in rates.items()}
 
 
+def _is_secret_lair_map(static_database_path, *map_ids: str) -> bool:
+    """Whether one of the selected map IDs belongs to an elemental lair."""
+
+    from dso_server.gameplay.monster_loot_settings import map_region
+
+    for map_id in map_ids:
+        if map_id and map_region(static_database_path, map_id).casefold().startswith(
+            "secretlair"
+        ):
+            return True
+    return False
+
+
 # Event progress dropped by an event map's final boss, in base drops.
 EVENT_FINAL_BOSS_PROGRESS_MULTIPLIER = 25
 EQUIPMENT_RARITIES = (
@@ -345,6 +367,46 @@ def build_quest_world_drops(
             item, definition.item_category, auto_pick_up, quest_id, template_id,
         ))
         remaining -= stack
+    return tuple(result)
+
+
+@lru_cache(maxsize=1024)
+def _map_item_spawnpoint_definition(
+    static_database_path: str | Path,
+    template_id: str,
+):
+    from dso_server.protocol.commerce_protocol import load_purchase_item_definition
+
+    definition = load_purchase_item_definition(static_database_path, template_id)
+    database_path = Path(static_database_path)
+    with sqlite3.connect(
+        f"file:{database_path.as_posix()}?mode=ro", uri=True,
+    ) as database:
+        row = database.execute(
+            "SELECT AutoPickUp FROM _Template_Item WHERE Id=?",
+            (template_id,),
+        ).fetchone()
+    return definition, str(row[0] or "") if row else ""
+
+
+def build_map_item_spawnpoint_drops(
+    static_database_path: str | Path,
+    spawn_points,
+) -> tuple[WorldLootDrop, ...]:
+    """Build map-authored health-globe items for the world-loot pipeline."""
+    from dso_server.protocol.commerce_protocol import _new_item
+
+    result = []
+    for point in spawn_points:
+        definition, auto_pick_up = _map_item_spawnpoint_definition(
+            str(static_database_path), str(point.item_template_id),
+        )
+        for _ in range(max(1, int(point.spawn_count))):
+            item = _new_item(definition, len(result), 1)
+            item.field_100 = tuple(float(value) for value in point.position)
+            result.append(WorldLootDrop(
+                item, definition.item_category, auto_pick_up,
+            ))
     return tuple(result)
 
 
@@ -2844,9 +2906,54 @@ def generate_monster_loot(
 
             max_uniques = max(1, int(boss_cfg.get("max_uniques_per_kill", 1)))
             guaranteed = bool(boss_cfg.get("guaranteed_unique", True))
+            secret_lair_map = _is_secret_lair_map(
+                static_database_path, map_access_id, map_id,
+            )
 
             selected_boss_templates = []
-            if additional_boss_loot:
+            selected_secret_lair_rune = ""
+            if secret_lair_map:
+                # Secret Lair Possible Rewards have a fixed 5% chance for one
+                # class- and access-tier-matched unique. Do not apply item-find,
+                # difficulty, or CMS multipliers, and never force a fallback.
+                unique_pool = [
+                    str(template)
+                    for template, _chance in additional_boss_loot
+                    if str(template) not in SECRET_LAIR_LESSER_RUNES
+                ]
+                if unique_pool and (
+                    force_drops
+                    or generator.random() < SECRET_LAIR_UNIQUE_DROP_CHANCE
+                ):
+                    selected_boss_templates.append(
+                        generator.choice(unique_pool)
+                    )
+
+                # MapConfig uses difficulties 4..10 for Infernal I..VII.
+                # Roll one of the five lesser runes independently from the
+                # unique item chance, so either reward can drop on one kill.
+                infernal_tier = max(
+                    0,
+                    min(
+                        7,
+                        int(map_difficulty)
+                        - SECRET_LAIR_FIRST_INFERNAL_DIFFICULTY + 1,
+                    ),
+                )
+                rune_chance = infernal_tier / 100.0
+                rune_pool = tuple(
+                    template
+                    for template in SECRET_LAIR_LESSER_RUNES
+                    if template in database.items_by_id
+                    and str(
+                        database.items_by_id[template].get("ItemCategory") or ""
+                    ) == "EquipmentGem"
+                )
+                if rune_pool and infernal_tier and (
+                    force_drops or generator.random() < rune_chance
+                ):
+                    selected_secret_lair_rune = generator.choice(rune_pool)
+            elif additional_boss_loot:
                 shuffled_loot = list(additional_boss_loot)
                 generator.shuffle(shuffled_loot)
 
@@ -2889,6 +2996,23 @@ def generate_monster_loot(
                     "",
                     EQUIPMENT_RARITIES.index(rarity_name)
                     if rarity_name in EQUIPMENT_RARITIES else 5,
+                ))
+
+            if selected_secret_lair_rune:
+                row = database.items_by_id[selected_secret_lair_rune]
+                specifications.append((
+                    LootItemDefinition(
+                        selected_secret_lair_rune,
+                        "EquipmentGem",
+                        str(row.get("AutoPickUp") or "None"),
+                        "0",
+                        "0",
+                        "",
+                    ),
+                    1,
+                    1,
+                    "",
+                    0,
                 ))
 
         # Apply the database's map-difficulty stack curve in one final pass so

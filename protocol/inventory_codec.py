@@ -20,8 +20,14 @@ from dso_server.protocol.character_selection import BitReader, BitWriter
 
 
 INVENTORY_INFO_COMMAND = command_id("Commands::InventoryInfoCommand", 0x0054)
-# R225's _Globals row allows 27 bank extensions with five slots each.
-R225_MAX_BANK_STORAGE_SLOTS = 135
+# R225's storage setters cap these at eight and seven full boxes.
+R225_MAX_STORAGE_SLOTS = 224
+R225_MAX_BANK_STORAGE_SLOTS = 140
+R225_STARTER_STORAGE_SLOTS = 21
+R225_STARTER_BANK_STORAGE_SLOTS = 15
+R225_STARTER_STORAGE_UPGRADE = 1
+# The original 10-slot bank starts at tier 1. The free third row uses tier 1.
+R225_STARTER_BANK_STORAGE_UPGRADE = 2
 BOOTSTRAP_ITEM_ID = 0x00F00001
 BOOTSTRAP_ITEM_TEMPLATE = "all_base_trinket_rune_01"
 BOOTSTRAP_EQUIPMENT_SLOT = 14
@@ -381,7 +387,7 @@ class InventoryInfo:
     field_1a0: list[str] = field(default_factory=list)
     storage_upgrade: int = 30
     bank_storage_upgrade: int = 53
-    storage_size: int = 224
+    storage_size: int = R225_MAX_STORAGE_SLOTS
     bank_storage_size: int = R225_MAX_BANK_STORAGE_SLOTS
     extra_bank_storage_size: int = 0
     extra_storage_size: int = 0
@@ -1339,15 +1345,18 @@ def _starter_inventory_from_config(
                 storage[item.item_id] = storage_cursor
                 storage_cursor += 1
 
-    # A usable loadout needs a main-hand weapon; otherwise the CMS config is
-    # rejected and the caller builds the known-good legacy starter inventory.
-    if 5 not in used_slots():
+    # Fall back to the legacy loadout if the CMS config lacks a main-hand
+    # weapon or its unequipped grants exceed the starting slots.
+    if 5 not in used_slots() or storage_cursor > R225_STARTER_STORAGE_SLOTS:
         return None
     return InventoryInfo(
         items=items,
         equipment_slots=allocations,
         storage_58=storage,
-        bank_storage_size=R225_MAX_BANK_STORAGE_SLOTS,
+        storage_upgrade=R225_STARTER_STORAGE_UPGRADE,
+        bank_storage_upgrade=R225_STARTER_BANK_STORAGE_UPGRADE,
+        storage_size=R225_STARTER_STORAGE_SLOTS,
+        bank_storage_size=R225_STARTER_BANK_STORAGE_SLOTS,
         actor_id=actor_id,
     )
 
@@ -1451,7 +1460,10 @@ def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) ->
     return InventoryInfo(
         items=items,
         equipment_slots=allocations,
-        bank_storage_size=R225_MAX_BANK_STORAGE_SLOTS,
+        storage_upgrade=R225_STARTER_STORAGE_UPGRADE,
+        bank_storage_upgrade=R225_STARTER_BANK_STORAGE_UPGRADE,
+        storage_size=R225_STARTER_STORAGE_SLOTS,
+        bank_storage_size=R225_STARTER_BANK_STORAGE_SLOTS,
         actor_id=actor_id,
     )
 

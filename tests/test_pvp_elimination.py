@@ -204,7 +204,7 @@ class MultiplayerEliminationTests(unittest.TestCase):
         winner.recorder.messages.clear()
         CharacterService._send_match_info(self.server, winner, match)
         info = decode_match_info(*winner.recorder.find(PVP_MATCH_INFO_COMMAND))
-        self.assertEqual(info.teams[7].players[0].actor_id, 1)
+        self.assertEqual(info.teams[7].players[0].actor_id, winner.gameplay_remote_actor_id)
         self.assertEqual(info.teams[7].players[0].kills, 7)
         self.assertFalse(info.teams[7].players[0].enemy)
 

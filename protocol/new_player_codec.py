@@ -83,6 +83,8 @@ class NewPlayerWire:
     release225_vector_1d0_count: int = 0
     release225_field_10c: int = 0
     release225_values_190: tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
+    # R225 +0x1d0: counted (resource id, balance) wallet records.
+    release225_wallet: tuple[tuple[str, int], ...] = ()
 
 
 def _read_u32s(reader: BitReader, count: int) -> tuple[int, ...]:
@@ -154,10 +156,10 @@ def read_new_player_body(reader: BitReader) -> NewPlayerWire:
     release225_values_1b8 = _read_u32s(reader, 3)
     release225_value_1c8 = reader.read_uint64_le()
     release225_vector_1d0_count = reader.read_uint32_le()
-    if release225_vector_1d0_count:
-        raise ValueError(
-            "R225 NewPlayer contains unsupported +0x1d0 records"
-        )
+    release225_wallet = tuple(
+        (reader.read_string(), reader.read_uint64_le())
+        for _ in range(release225_vector_1d0_count)
+    )
     field_150 = ()
     fields_170 = (0,) * 7
     field_190 = 0
@@ -244,6 +246,7 @@ def read_new_player_body(reader: BitReader) -> NewPlayerWire:
         release225_vector_1d0_count,
         release225_field_10c,
         release225_values_190,
+        release225_wallet,
     )
 
 
@@ -287,18 +290,19 @@ def write_new_player_body(writer: BitWriter, value: NewPlayerWire) -> None:
         writer.write_string(entry)
     _write_u32s(writer, value.release225_values_190, 6, "R225 values at +0x190")
     writer.write_uint32_le(value.field_1a8)
-    # Native R225 Decode reads a uint64, three uint32s, a uint64, then a
-    # counted record vector before player-state data. Only the empty vector
-    # is modeled; non-empty record layout has not been recovered.
+    # Native R225 Decode reads a uint64, three uint32s, a uint64, then the
+    # counted (string, uint64) wallet vector before player-state data.
     writer.write_uint64_le(value.release225_value_1b0)
     _write_u32s(
         writer, value.release225_values_1b8, 3,
         "R225 values at +0x1b8",
     )
     writer.write_uint64_le(value.release225_value_1c8)
-    if value.release225_vector_1d0_count:
-        raise ValueError("R225 NewPlayer +0x1d0 records are unsupported")
-    writer.write_uint32_le(0)
+    wallet = tuple(value.release225_wallet)
+    writer.write_uint32_le(len(wallet))
+    for resource_id, amount in wallet:
+        writer.write_string(str(resource_id))
+        writer.write_uint64_le(int(amount))
     _write_u32s(writer, value.player_state_scalars, 22, "player_state_scalars")
     writer.write_uint32_le(len(value.player_state_records))
     for record in value.player_state_records:

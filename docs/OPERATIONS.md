@@ -19,6 +19,24 @@ content row is changed. After a database migration, compare SHA-256 hashes of
 `export_win32\db\static.db4` before launching either process. Skill and status
 effect wire indexes are array positions in that shared content revision.
 
+### Heredur travel-item difficulty choices
+
+The retail Heredur map row points directly to the arena and does not expose a
+difficulty window. After refreshing either static database, apply the R225
+Heredur migration to both copies:
+
+```powershell
+py -3.12-64 tools\patch_heredur_travelitem_difficulties.py --database data\db\static.db4
+py -3.12-64 tools\patch_heredur_travelitem_difficulties.py
+```
+
+The second command targets the active client's `dlcache` database. Each
+database is backed up once beside the original as
+`static.before-heredur-difficulties.db4`. The migration enables the access
+window and creates difficulty rows 1–6 through Infernal III with their
+corresponding Key of Prowess and travel-ration costs. Infernal I–III also carry
+the `scaling_difficulty_unlock` event required for the client to show them.
+
 ## Extract client bundles as CDN `.nz` files
 
 `tools\unpack_dso_bundles.py` reads the client's raw

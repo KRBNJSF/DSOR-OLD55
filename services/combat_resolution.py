@@ -8,6 +8,8 @@ from pathlib import Path
 import os
 import sqlite3
 import math
+import threading
+import time
 
 from dso_server.protocol.gameplay_protocol import (
     StatusEffectCommandBatch,
@@ -209,8 +211,246 @@ def _combat_text_type(hit_tags, *, periodic_damage: bool) -> str:
     return ""
 
 
+def _silent_vitals_mode() -> str:
+    """Choose the envelope used to republish the player's pool.
+
+    R225 selects the local player's "took a hit" reaction from the *command
+    topology*, not from the damage number: ``HandleHitCommand`` routes a Hit
+    whose attacker is the hit actor into the player-hit branch even when
+    ``damage=0`` and the text is empty. That is why map entry and aura-driven
+    maximum changes flashed the character. The envelope that does not flash
+    is the one visible heals already use -- attacker/source 0, damage 0, no
+    text, and ``field_81`` cleared -- so it is the default here too.
+
+    ``hit0``   (default) zero damage, empty text, source 0, ``field_81`` off.
+    ``notags`` same, with an empty tag list.
+    ``self``   the old self-addressed envelope (attacker == target,
+               ``field_81`` on). Kept only as an A/B rollback: R225 plays the
+               hit reaction for it even at zero damage.
+    ``heal``   Heal-marked Hit (``HealingSelf``) addressed to the player itself.
+               Live testing showed this still flashes: the envelope carries a
+               positive ``damage``, and the client reads that as a hit before
+               the heal template gets a chance to suppress the text.
+    ``stats``  no Hit at all: the caller has already published the current
+               value through ``ActorStatsUpdate``, and the client derives the
+               maximum from its own character sheet. Note that
+               ``player_init_world`` relies on the Hit to move the HUD pair
+               after a map transfer, so this mode can leave a stale globe.
+
+    ``DSO_VITALS_SILENT_MODE`` overrides the default.
+    """
+
+    mode = os.getenv("DSO_VITALS_SILENT_MODE", "").strip().casefold()
+    return (
+        mode
+        if mode in {"hit0", "notags", "self", "heal", "stats"}
+        else "hit0"
+    )
+
+
+def _silent_vitals_envelope(
+        mode: str, *, actor_id: int, amount: int) -> dict:
+    """Hit fields that carry the pool without asking for a hit reaction.
+
+    The returned mapping supplies every Hit field that varies by envelope,
+    including the attacker/source pair: keeping the pair off the local actor
+    is what stops the client from treating a pool republication as a hit.
+    """
+
+    if mode == "self":
+        # A/B rollback only: self-addressed Hits take the player-hit branch in
+        # HandleHitCommand regardless of the zero damage value.
+        return {
+            "hit_tags": (0,),
+            "damage": 0,
+            "field_81": True,
+            "combat_text_type": "",
+            "attacker_actor_id": actor_id,
+            "source_actor_id": actor_id,
+        }
+    if mode == "notags":
+        return {
+            "hit_tags": (),
+            "damage": 0,
+            "field_81": False,
+            "combat_text_type": "",
+            "attacker_actor_id": 0,
+            "source_actor_id": 0,
+        }
+    if mode == "heal":
+        # A self-addressed Hit cannot render combat text (R225 skips
+        # AddCombatText when target == attacker for the local player), so naming
+        # the heal template only tells the client what this transition is.
+        # A rest that recovered nothing must not invent a point of damage.
+        return {
+            "hit_tags": (0,),
+            "damage": max(0, int(amount)),
+            "field_81": True,
+            "combat_text_type": "HealingSelf",
+            "attacker_actor_id": actor_id,
+            "source_actor_id": actor_id,
+        }
+    return {
+        "hit_tags": (0,),
+        "damage": 0,
+        "field_81": False,
+        "combat_text_type": "",
+        "attacker_actor_id": 0,
+        "source_actor_id": 0,
+    }
+
+
+# Two publications of the same pair closer together than this belong to one
+# burst (init, then the late rest, then the equipment refresh). Anything older
+# is treated as a fresh announcement even when the numbers match, because the
+# pool may have moved in between through a path that does not come through
+# here.
+_VITALS_REPEAT_WINDOW_SECONDS = 5.0
+
+
+def _note_published_vitals(
+        s, *, current_health: int, maximum_health: int) -> str:
+    """Describe the pair against the last one this session was told about.
+
+    A red flash on a Hit whose pair did not change cannot be caused by the
+    value, which is the difference between "the client reacts to the command"
+    and "the client reacts to a health decrease". Every path that tells the
+    client the pair has to call this, otherwise the record drifts from what
+    the client displays and a repeat looks newer than it is.
+    """
+
+    pair = (int(current_health), int(maximum_health))
+    # Deliberately lock free: callers may already hold flow_lock, and the
+    # record only ever needs to be approximately current.
+    previous = getattr(s, "gameplay_last_published_vitals", None)
+    now = time.monotonic()
+    s.gameplay_last_published_vitals = (pair, now)
+    if previous is None:
+        return f"first {pair[0]}/{pair[1]}"
+    previous_pair = (int(previous[0][0]), int(previous[0][1]))
+    if previous_pair == pair:
+        age = now - float(previous[1])
+        if age <= _VITALS_REPEAT_WINDOW_SECONDS:
+            return f"same {pair[0]}/{pair[1]} ({age * 1000:.0f}ms)"
+        return f"repeat-after {age:.1f}s {pair[0]}/{pair[1]}"
+    return (
+        f"{previous_pair[0]}/{previous_pair[1]}->{pair[0]}/{pair[1]} "
+        f"({pair[0] - previous_pair[0]:+d}hp)"
+    )
+
+
+def _skip_unchanged_vitals() -> bool:
+    """True when a republish of an identical current/maximum pair is dropped.
+
+    The Hit is the HUD's only source of the pair, so it is still sent whenever
+    the value changes. Repeating a pair the client already displays adds
+    nothing, and every Hit carries the client's hit reaction: a town entry at
+    full health used to re-announce 155401/155401 and flash the character for
+    no reason. ``DSO_VITALS_SKIP_UNCHANGED=0`` restores the unconditional send.
+    """
+
+    value = os.getenv("DSO_VITALS_SKIP_UNCHANGED", "1").strip().casefold()
+    return value not in {"0", "false", "no", "off"}
+
+
+def _trace_silent_vitals(
+        label: str, mode: str, hit: "Hit | None", *, changed: str = "",
+        skipped: str = "") -> None:
+    if os.getenv("DSO_VITALS_TRACE", "1") == "0":
+        return
+    suffix = f" changed={changed}" if changed else ""
+    if skipped:
+        suffix += f" skipped={skipped}"
+    if hit is None:
+        reason = "" if skipped else " (no hit)"
+        print(f"[Vitals] silent {label} mode={mode}{reason}{suffix}")
+        return
+    print(
+        f"[Vitals] silent {label} mode={mode} "
+        f"hp={hit.current_health}/{hit.maximum_health} "
+        f"damage={hit.damage} tags={hit.hit_tags} "
+        f"field_81={hit.field_81} text={hit.combat_text_type!r}{suffix}"
+    )
+
+
+def _player_feedback_damage(amount: int) -> int:
+    """Damage number a non-damage player Hit carries for its floating text.
+
+    Heals, life leech and mana restores are the only Hit commands addressed
+    to the local player that still carry a positive ``damage``: the client
+    uses it as the number for the green/blue popup. R225 may also treat it as
+    a hit against the player, which is a candidate for the flinch seen after
+    Frozen Sphere lands. ``DSO_PLAYER_FEEDBACK_DAMAGE=0`` A/Bs a version with
+    no number; the default keeps retail feedback unchanged.
+    """
+
+    value = os.getenv("DSO_PLAYER_FEEDBACK_DAMAGE", "1").strip().casefold()
+    if value in {"0", "false", "no", "off"}:
+        return 0
+    return max(0, int(amount))
+
+
+def _trace_player_feedback_hit(label: str, hit: "Hit") -> None:
+    """Log every Hit addressed to the local player under DSO_HIT_TRACE."""
+
+    if os.getenv("DSO_HIT_TRACE", "").strip().casefold() not in {
+        "1", "true", "yes", "on",
+    }:
+        return
+    print(
+        f"[Combat] player-feedback-hit label={label} "
+        f"damage={hit.damage} attacker={hit.attacker_actor_id} "
+        f"source={hit.source_actor_id} field_81={hit.field_81} "
+        f"text={hit.combat_text_type!r} "
+        f"hp={hit.current_health}/{hit.maximum_health}"
+    )
+
+
 class CombatResolutionService:
     """Combat result serialization and status-effect delivery."""
+
+    @staticmethod
+    def _player_vitals_publication_lock(s: Session):
+        lock = getattr(s, "gameplay_player_vitals_publication_lock", None)
+        if lock is not None:
+            return lock
+        with s.flow_lock:
+            lock = getattr(s, "gameplay_player_vitals_publication_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                s.gameplay_player_vitals_publication_lock = lock
+        return lock
+
+    @staticmethod
+    def _latest_player_vitals(
+            s: Session, actor_id: int, current_health: int,
+            maximum_health: int) -> tuple[int, int]:
+        """Read and repair this player's authoritative current/max pair."""
+
+        maximum = max(1, int(maximum_health))
+        current = min(maximum, max(0, int(current_health)))
+        with s.flow_lock:
+            combat = s.gameplay_combat_state
+            inventory = s.gameplay_inventory
+            death_pending = bool(s.gameplay_death_pending)
+        if combat is not None:
+            with combat.lock:
+                health = combat.player_health.get(int(actor_id))
+                if health is not None:
+                    maximum = max(
+                        1, int(health[1] if len(health) > 1 else health[0])
+                    )
+                    current = min(maximum, max(0, int(health[0])))
+                    health[0] = current
+                    if int(actor_id) == int(combat.player_actor_id):
+                        combat.player_current_health = current
+        if inventory is not None and not death_pending:
+            with s.flow_lock:
+                if s.gameplay_inventory is inventory:
+                    inventory.health_points = float(current)
+        if death_pending:
+            current = 0
+        return current, maximum
 
     @staticmethod
     def _send_player_vitals_snapshot(
@@ -227,41 +467,64 @@ class CombatResolutionService:
             )
             or LOCAL_PLAYER_ACTOR_ID
         )
-        server_tick = max(
-            int(getattr(s, "gameplay_chase_server_tick", 0) or 0),
-            int(getattr(s, "gameplay_last_heal_server_tick", 0) or 0) + 1,
-        ) & 0xFFFFFFFF
-        with s.flow_lock:
-            s.gameplay_last_heal_server_tick = server_tick
-        hit = Hit(
-            server_tick=server_tick,
-            hit_tags=(0,),
-            field_48=False,
-            field_49=False,
-            current_health=max(0, int(current_health)),
-            maximum_health=max(1, int(maximum_health)),
-            absorbed_damage=0,
-            shield_damage=0,
-            # R225 consumes current/max health from Hit even when the event
-            # carries no visible combat text. Keep a valid nonzero value for
-            # the generated command, and hide the synthetic self-hit.
-            damage=1,
-            damage_type=0,
-            attacker_actor_id=actor_id,
-            source_actor_id=actor_id,
-            skill_id=0,
-            impact_strength=0.0,
-            field_80=False,
-            field_81=True,
-            combat_text_type="",
-        )
-        s.send_reliable_ordered(
-            encode_combat_batch(CombatBatch((
-                HitServerCommand(hit, actor_id),
-            ))),
-            track=True,
-            label=label,
-        )
+        with CharacterService._player_vitals_publication_lock(s):
+            current_health, maximum_health = (
+                CharacterService._latest_player_vitals(
+                    s, actor_id, current_health, maximum_health
+                )
+            )
+            mode = _silent_vitals_mode()
+            changed = _note_published_vitals(
+                s,
+                current_health=current_health,
+                maximum_health=maximum_health,
+            )
+            if mode == "stats":
+                # The caller published ActorStatsUpdate immediately before this
+                # call, and it already carries the clamped current value.
+                _trace_silent_vitals(label, mode, None, changed=changed)
+                return
+            if changed.startswith("same") and _skip_unchanged_vitals():
+                _trace_silent_vitals(
+                    label, mode, None, changed=changed, skipped="unchanged"
+                )
+                return
+            server_tick = max(
+                int(getattr(s, "gameplay_chase_server_tick", 0) or 0),
+                int(getattr(s, "gameplay_last_heal_server_tick", 0) or 0) + 1,
+            ) & 0xFFFFFFFF
+            with s.flow_lock:
+                s.gameplay_last_heal_server_tick = server_tick
+            hit = Hit(
+                server_tick=server_tick,
+                field_48=False,
+                field_49=False,
+                current_health=current_health,
+                maximum_health=maximum_health,
+                absorbed_damage=0,
+                shield_damage=0,
+                damage_type=0,
+                skill_id=0,
+                impact_strength=0.0,
+                field_80=False,
+                # This packet exists only to carry the pool; see
+                # _silent_vitals_mode for the envelope candidates. A nonzero
+                # damage value OR a self-addressed attacker makes the client
+                # flash the character on map entry and aura-driven maximum
+                # changes, so the envelope deliberately uses source 0.
+                **_silent_vitals_envelope(
+                    mode, actor_id=actor_id, amount=1
+                ),
+            )
+            _trace_player_feedback_hit(label, hit)
+            _trace_silent_vitals(label, mode, hit, changed=changed)
+            s.send_reliable_ordered(
+                encode_combat_batch(CombatBatch((
+                    HitServerCommand(hit, actor_id),
+                ))),
+                track=True,
+                label=label,
+            )
 
     @staticmethod
     def _cancel_respawn_protection(s: Session) -> None:
@@ -312,10 +575,18 @@ class CombatResolutionService:
     def _send_player_heal_transition(
             s: Session, *, current_health: int, maximum_health: int,
             recovered: int, server_tick: int, label: str,
-            show_combat_text: bool = True) -> None:
-        """Publish a health increase, optionally with healing combat text."""
+            show_combat_text: bool = True,
+            publish_when_unchanged: bool = False) -> None:
+        """Publish a health increase, optionally with healing combat text.
 
-        if int(recovered) <= 0:
+        ``publish_when_unchanged`` keeps the packet for callers that use it as
+        the HUD's only source of the current/maximum pair (town rest after a
+        map transfer). Those callers pass the amount they actually restored,
+        which can be zero, instead of inflating it to one to slip past the
+        guard below.
+        """
+
+        if int(recovered) <= 0 and not publish_when_unchanged:
             return
         character = getattr(s, "gameplay_character", None)
         actor_id = int(
@@ -326,38 +597,87 @@ class CombatResolutionService:
             )
             or LOCAL_PLAYER_ACTOR_ID
         )
-        hit = Hit(
-            server_tick=int(server_tick) & 0xFFFFFFFF,
-            # Keep a valid R225 hit tag so the client enters its floating
-            # combat-text path; HealingSelf below selects the green template.
-            # R225 HandleHitCommand skips AddCombatText whenever
-            # target_actor_id == attacker_actor_id for the local player, so
-            # visible self-heals must not stamp actor_id as attacker_actor_id.
-            hit_tags=(0,),
-            field_48=False,
-            field_49=False,
-            current_health=max(1, int(current_health)),
-            maximum_health=max(1, int(maximum_health)),
-            absorbed_damage=0,
-            shield_damage=0,
-            damage=max(1, _wire_uint32(recovered)),
-            damage_type=0,
-            attacker_actor_id=(0 if show_combat_text else actor_id),
-            source_actor_id=(0 if show_combat_text else actor_id),
-            skill_id=0,
-            impact_strength=0.0,
-            field_80=False,
-            field_81=(not show_combat_text),
-            combat_text_type=("HealingSelf" if show_combat_text else ""),
-        )
-        packet = encode_combat_batch(CombatBatch((
-            HitServerCommand(hit, actor_id),
-        )))
-        s.send_reliable_ordered(
-            packet,
-            track=True,
-            label=label,
-        )
+        with CharacterService._player_vitals_publication_lock(s):
+            current_health, maximum_health = (
+                CharacterService._latest_player_vitals(
+                    s, actor_id, current_health, maximum_health
+                )
+            )
+            current_health = max(1, current_health)
+            # A silent transition only republishes the pool (town rest,
+            # respawn, set-bonus reapply); the caller has already published the
+            # current value through ActorStatsUpdate, so ``stats`` mode can drop
+            # the Hit entirely instead of relying on a zero-damage envelope.
+            silent_mode = (
+                _silent_vitals_mode() if not show_combat_text else "visible"
+            )
+            changed = _note_published_vitals(
+                s,
+                current_health=current_health,
+                maximum_health=maximum_health,
+            )
+            hit = None
+            skipped = ""
+            if (
+                not show_combat_text
+                and changed.startswith("same")
+                and _skip_unchanged_vitals()
+            ):
+                skipped = "unchanged"
+            elif silent_mode != "stats":
+                if show_combat_text:
+                    # A visible heal must not stamp actor_id as the attacker:
+                    # R225 skips AddCombatText whenever target == attacker for
+                    # the local player, and HealingSelf selects the green
+                    # template.
+                    envelope = {
+                        "hit_tags": (0,),
+                        "damage": _player_feedback_damage(
+                            max(1, _wire_uint32(recovered))
+                        ),
+                        "field_81": False,
+                        "combat_text_type": "HealingSelf",
+                        "attacker_actor_id": 0,
+                        "source_actor_id": 0,
+                    }
+                else:
+                    # A silent transition only republishes the pool (town rest,
+                    # respawn, set-bonus reapply, aura maximum changes). Neither
+                    # the recovered amount nor a self-addressed attacker may
+                    # reach the client: both put HandleHitCommand on the local
+                    # player's hit-reaction branch.
+                    envelope = _silent_vitals_envelope(
+                        silent_mode,
+                        actor_id=actor_id,
+                        amount=_wire_uint32(recovered),
+                    )
+                hit = Hit(
+                    server_tick=int(server_tick) & 0xFFFFFFFF,
+                    field_48=False,
+                    field_49=False,
+                    current_health=current_health,
+                    maximum_health=maximum_health,
+                    absorbed_damage=0,
+                    shield_damage=0,
+                    damage_type=0,
+                    skill_id=0,
+                    impact_strength=0.0,
+                    field_80=False,
+                    **envelope,
+                )
+                _trace_player_feedback_hit(label, hit)
+                packet = encode_combat_batch(CombatBatch((
+                    HitServerCommand(hit, actor_id),
+                )))
+                s.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label=label,
+                )
+            if not show_combat_text:
+                _trace_silent_vitals(
+                    label, silent_mode, hit, changed=changed, skipped=skipped
+                )
         CharacterService._update_low_health_socket_state(
             s,
             current_health=int(current_health),
@@ -662,6 +982,21 @@ class CombatResolutionService:
             or bool(getattr(resolution, "damage_immune", False))
             or bool(getattr(resolution, "killed", False))
         ):
+            if os.getenv("DSO_HIT_TRACE", "").strip().casefold() in {
+                "1", "true", "yes", "on",
+            }:
+                # Every hit that reaches a player goes through here. Set
+                # DSO_HIT_TRACE=1 to see which packet could flash the local
+                # character, including hits the pool republish does not own.
+                print(
+                    f"[Combat] player-hit target={resolution.target_actor_id} "
+                    f"attacker={resolution.attacker_actor_id} "
+                    f"damage={int(getattr(resolution, 'damage', 0))} "
+                    f"tags={getattr(resolution, 'hit_tags', ())} "
+                    f"hp={resolution.current_health}/{resolution.maximum_health} "
+                    f"killed={bool(getattr(resolution, 'killed', False))} "
+                    f"tick={resolution.server_tick}"
+                )
             commands.append(HitServerCommand(
                 Hit(
                     server_tick=resolution.server_tick,
@@ -1354,38 +1689,65 @@ class CombatResolutionService:
             )
             for group in status_command_groups
         )
-        batches = CharacterService._combat_batches_for_resolutions(
-            resolutions, status_command_groups
-        )
-        combat_cache_key = ("combat-transactions", batches)
-        encoded_batches = (
-            packet_cache.get(combat_cache_key)
-            if packet_cache is not None
-            else None
-        )
-        if encoded_batches is None:
-            encoded_batches = tuple(
-                encode_combat_batch(batch) for batch in batches
-            )
-            if packet_cache is not None:
-                packet_cache[combat_cache_key] = encoded_batches
-        for index, packet in enumerate(encoded_batches):
-            s.send_reliable_ordered(
-                packet,
-                track=True,
-                label=(
-                    label
-                    if len(encoded_batches) == 1
-                    else (
-                        f'{label}-{index + 1}-of-{len(encoded_batches)}'
-                    )
-                ),
-            )
-
         local_player_actor_ids = {
             LOCAL_PLAYER_ACTOR_ID,
             _player_world_actor_id(s),
         }
+        # A combat transaction can sit in a worker queue while equipment or
+        # a timed effect changes the player's maximum. Refresh its HUD pair at
+        # send time, under the same lock used by resource and max-stat updates,
+        # so an older Hit cannot overwrite the new quickbar value.
+        with CharacterService._player_vitals_publication_lock(s):
+            fresh_resolutions = []
+            for resolution in resolutions:
+                if int(resolution.target_actor_id) in local_player_actor_ids:
+                    current, maximum = CharacterService._latest_player_vitals(
+                        s,
+                        player_actor_id,
+                        resolution.current_health,
+                        resolution.maximum_health,
+                    )
+                    resolution = replace(
+                        resolution,
+                        current_health=current,
+                        maximum_health=maximum,
+                    )
+                    # This Hit is what the client's HUD follows, so the record
+                    # used to suppress a redundant republish has to follow it
+                    # too.
+                    _note_published_vitals(
+                        s, current_health=current, maximum_health=maximum
+                    )
+                fresh_resolutions.append(resolution)
+            resolutions = tuple(fresh_resolutions)
+            batches = CharacterService._combat_batches_for_resolutions(
+                resolutions, status_command_groups
+            )
+            combat_cache_key = ("combat-transactions", batches)
+            encoded_batches = (
+                packet_cache.get(combat_cache_key)
+                if packet_cache is not None
+                else None
+            )
+            if encoded_batches is None:
+                encoded_batches = tuple(
+                    encode_combat_batch(batch) for batch in batches
+                )
+                if packet_cache is not None:
+                    packet_cache[combat_cache_key] = encoded_batches
+            for index, packet in enumerate(encoded_batches):
+                s.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label=(
+                        label
+                        if len(encoded_batches) == 1
+                        else (
+                            f'{label}-{index + 1}-of-{len(encoded_batches)}'
+                        )
+                    ),
+                )
+
         if any(
             resolution.killed
             and int(resolution.target_actor_id) in local_player_actor_ids

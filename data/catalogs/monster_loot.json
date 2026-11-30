@@ -76,6 +76,50 @@
         "rare": 25.0,
         "epic": 10.0
       }
+    },
+    "7": {
+      "item_find_bonus_percent": 0.0,
+      "currency_stack_multiplier": 5.5,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 10.0,
+        "magic": 47.0,
+        "rare": 29.0,
+        "epic": 14.0
+      }
+    },
+    "8": {
+      "item_find_bonus_percent": 0.0,
+      "currency_stack_multiplier": 6.0,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 7.0,
+        "magic": 43.0,
+        "rare": 32.0,
+        "epic": 18.0
+      }
+    },
+    "9": {
+      "item_find_bonus_percent": 0.0,
+      "currency_stack_multiplier": 6.5,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 4.0,
+        "magic": 38.0,
+        "rare": 35.0,
+        "epic": 23.0
+      }
+    },
+    "10": {
+      "item_find_bonus_percent": 0.0,
+      "currency_stack_multiplier": 7.0,
+      "rarity_weights": {
+        "common": 0.0,
+        "uncommon": 0.0,
+        "magic": 33.0,
+        "rare": 40.0,
+        "epic": 27.0
+      }
     }
   },
   "boss_drops": {

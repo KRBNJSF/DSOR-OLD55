@@ -167,7 +167,7 @@ class FortressMatchTests(unittest.TestCase):
     # -- tests ------------------------------------------------------------
 
     def test_arena_loads_as_castle_rush_with_the_authored_round(self):
-        self.assertEqual(battleground_ruleset(MAP), 13)
+        self.assertEqual(battleground_ruleset(MAP), 11)
         start = decode_match_start(*self.sessions[0].recorder.find(PVP_MATCH_START_COMMAND))
         self.assertEqual(start.round_duration_ticks, 420 * 25)
         self.assertIn("pvp_castlerush_initial", self.runtime.running)

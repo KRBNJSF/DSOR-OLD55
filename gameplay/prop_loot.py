@@ -1,4 +1,4 @@
-"""Server-owned contents of map chest loot lists (amphorae).
+"""Server-owned contents of map chest loot lists.
 
 Map StateObjects name a ``LootListId`` such as ``CHEST_amphora_normal_MAIN``;
 the retail server owned the rows and the client data only names them, so
@@ -38,6 +38,7 @@ class PropLootEntry:
     progress applies. ``per_level`` sizes each stack as the player level
     times a uniform factor (gold); otherwise ``amount`` is a [min, max]
     range. ``stacks`` is the number of separate ground objects.
+    ``map_difficulty_multiplier`` scales the rolled amount by difficulty + 1.
     """
 
     item_id: str
@@ -47,6 +48,7 @@ class PropLootEntry:
     amount: tuple[int, int]
     per_level: tuple[float, float] | None
     stacks: int
+    map_difficulty_multiplier: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,9 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
         amount=(int(low), int(high)),
         per_level=per_level,
         stacks=max(1, int(entry.get("stacks", 1))),
+        map_difficulty_multiplier=bool(
+            entry.get("map_difficulty_multiplier", False)
+        ),
     )
 
 
@@ -139,6 +144,7 @@ def roll_prop_loot(
     player_level: int,
     rng: random.Random,
     event_collectibles: Mapping[str, tuple[str, ...]],
+    map_difficulty: int = 0,
 ) -> tuple[tuple[str, int], ...]:
     """Roll one chest for one player.
 
@@ -148,6 +154,7 @@ def roll_prop_loot(
     """
 
     level = max(1, int(player_level))
+    difficulty_multiplier = max(1, int(map_difficulty) + 1)
     result = []
     for entry in entries:
         if entry.event_id and entry.event_id not in event_collectibles:
@@ -168,6 +175,8 @@ def roll_prop_loot(
                     amount = max(1, round(level * rng.uniform(*entry.per_level)))
                 else:
                     amount = rng.randint(*entry.amount)
+                if entry.map_difficulty_multiplier:
+                    amount *= difficulty_multiplier
                 result.append((item_id, amount))
     return tuple(result)
 

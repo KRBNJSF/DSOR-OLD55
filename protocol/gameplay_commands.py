@@ -17,6 +17,12 @@ from dso_server.protocol.currency_protocol import (
     STARTER_GOLD_UNITS,
     normalize_game_currency_balances,
 )
+from dso_server.protocol.inventory_codec import (
+    R225_STARTER_BANK_STORAGE_SLOTS,
+    R225_STARTER_BANK_STORAGE_UPGRADE,
+    R225_STARTER_STORAGE_SLOTS,
+    R225_STARTER_STORAGE_UPGRADE,
+)
 
 
 NEW_PLAYER_COMMAND = command_id("Commands::NewPlayerCommand", 0x001D)
@@ -34,13 +40,9 @@ LOCAL_PLAYER_FACTION_ID = 0x00010002
 LOCAL_GOLD_BALANCE = STARTER_GOLD_UNITS
 LOCAL_PREMIUM_CURRENCY_BALANCE = 9_999_999
 
-# The selected local-player bootstrap was reconstructed from an established
-# character whose inventory has expanded ordinary/bank storage.  NewPlayer and
-# InventoryInfo must publish the same six values: the inventory UI allocates
-# its FixedArray<UI::Slot> from them and later indexes the expanded layout when
-# the window opens.
 LOCAL_INVENTORY_CAPACITIES = (
-    (30, 53, 224, 135, 0, 0)
+    R225_STARTER_STORAGE_UPGRADE, R225_STARTER_BANK_STORAGE_UPGRADE,
+    R225_STARTER_STORAGE_SLOTS, R225_STARTER_BANK_STORAGE_SLOTS, 0, 0,
 )
 
 CAPTURED_INVENTORY_HEALTH_POINTS = 3459715.25
@@ -172,6 +174,7 @@ def encode_new_player(
     draken: int = 0,
     glyph_of_power: int = 0,
     game_currencies: Mapping[str, int] | None = None,
+    inventory_capacities: tuple[int, int, int, int, int, int] = LOCAL_INVENTORY_CAPACITIES,
     knowledge_xp: int = 0,
     fame_xp: int = 0,
     honor_points: int = 0,
@@ -312,12 +315,27 @@ def encode_new_player(
 
     writer.write_uint32_le(0)  # empty uint32 vector at +0x150
     writer.write_uint32_le(0)  # empty string vector at +0x170
-    _write_zero_block(writer, 6)  # +0x190..+0x1a4
+    # The client creates the initial storage arrays from +0x190..+0x1a4.
+    if len(inventory_capacities) != 6:
+        raise ValueError("NewPlayer requires six inventory capacity values")
+    for capacity in inventory_capacities:
+        writer.write_uint32_le(capacity)
     writer.write_uint32_le(0)  # +0x1a8 uint32
     writer.write_uint64_le(0)  # +0x1b0
     _write_zero_block(writer, 3)  # +0x1b8..+0x1c0
     writer.write_uint64_le(0)
-    writer.write_uint32_le(0)  # empty +0x1d0 record vector
+    # NewPlayer +0x1d0 is a counted vector of (string, uint64) records -- the
+    # client's keyed currency wallet (recovered from the R225 decoder helper
+    # at 0x14083edf0: uint32 count, then uint16-length UTF-8 string + uint64
+    # per record). Filling it here means the pouch starts with the persisted
+    # balances, without a GameCurrencyChanged (and its gain sound) on entry.
+    wallet = normalize_game_currency_balances(
+        game_currencies, include_defaults=False
+    )
+    writer.write_uint32_le(len(wallet))
+    for wire_id, amount in wallet.items():
+        writer.write_string(str(wire_id))
+        writer.write_uint64_le(int(amount))
 
     # Generated player-state structure (R225 +0x1f0, R261 +0x210):
     # 22 scalar fields, one empty
@@ -450,10 +468,8 @@ def encode_inventory_info(
     """Serialize an empty, valid ``InventoryInfoCommand`` (0x0054).
 
     The twelve leading values are the element counts for the command's item,
-    layout and patching arrays.  The storage defaults match the expanded local
-    character values already carried by :func:`encode_new_player`; falling
-    back to ``default_player``'s 21/10 starter capacities shrinks the UI slot
-    arrays and makes this established character crash when inventory opens.
+    layout and patching arrays. The defaults match the starter capacities
+    carried by :func:`encode_new_player`.
 
     The field order was recovered from the generated serializer at
     ``dro_client64.exe+0x941d88``.  The command id was independently confirmed

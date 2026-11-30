@@ -8,11 +8,18 @@ selection and late-viewer freeze filtering live in
 ## Legacy Parallel World (`pw102_mortis_01_boss`)
 
 1. The authored phase-one Mortis is held dormant by `boss05_initial_freeze`.
-   Entering the arena starts `boss05_phase_0`; `BOSS_start_trigger` switches
-   to `boss05_phase_1`, removes the freeze, and enables the boss server-side.
+   Entering this dedicated arena starts `boss05_phase_1` and removes the
+   freeze. The server waits five seconds before allowing movement or skills so
+   the resurrection animation can finish. The extracted map has no
+   server-visible trigger volume for `BOSS_start_trigger`, so the encounter
+   cannot depend on that client trigger arriving. Any later trigger signal is
+   idempotent.
 2. When phase one dies, the controller waits for its authored four-second
    death animation, then spawns `boss_mortis_phase2` at the death position and
-   facing. The active phase flag changes to `boss05_phase_2`.
+   facing. The active phase flag changes to `boss05_phase_2`. Its
+   `Boss05Phase2KillAll` victory sequence is excluded from autonomous attacks;
+   otherwise it repeatedly immobilizes the player and makes the boss drop
+   aggro.
 3. Killing phase two switches to `boss05_phase_3`, retires any surviving arena
    adds, and leaves the authored `BOSS_death` and exit signals to complete the
    run.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import random
+import threading
 from functools import lru_cache
 
 from dso_server.runtime.context import *
@@ -14,6 +15,32 @@ from dso_server.gameplay.status_modifier_runtime import (
     evaluate_active_status_modifiers, load_status_modifier_catalog,
     snapshot_player_modifier_sources,
 )
+
+# R225 routes every Hit addressed to the local player into its hit-reaction
+# branch, even with damage=0 and attacker/source=0. Frozen Sphere's final
+# explosion mana talent is a CurrSkillResource restore, so the old server
+# announced it with a ResourceMage popup Hit that flashed the character. The
+# resource change itself is authoritative in ActorStatsUpdate; only this one
+# redundant popup is suppressed.
+_RESOURCE_POPUP_SILENT_EFFECT_IDS = frozenset({
+    "mage_frozen_orb_final_explosion_mana_talent_aura_effect",
+})
+_RESOURCE_POPUP_SILENT_NUMERIC_EFFECT_IDS = frozenset({3552})
+
+
+def _resource_popup_is_hit_flinch(definition) -> bool:
+    """True for a resource effect whose popup would flash the local player."""
+
+    resource_id = str(
+        getattr(definition, "resource_id", "") or ""
+    ).strip().casefold()
+    if resource_id in _RESOURCE_POPUP_SILENT_EFFECT_IDS:
+        return True
+    try:
+        effect_id = int(getattr(definition, "effect_id", -1))
+    except (TypeError, ValueError):
+        return False
+    return effect_id in _RESOURCE_POPUP_SILENT_NUMERIC_EFFECT_IDS
 
 
 def _reconciled_pool_value(
@@ -83,6 +110,87 @@ def _player_stats_actor_id(actor_id: int) -> int:
 
 class PlayerResourceService:
     """Own live vitality limits, skill payments, and resource regeneration."""
+
+    @staticmethod
+    def _publish_player_vitals_update(
+            s: Session, combat, actor_id: int, *, label: str,
+            include_health_snapshot: bool = False,
+            health_snapshot_label: str | None = None):
+        """Publish the latest live HP/resource pair in socket order.
+
+        Resource-only ActorStatsUpdate packets still contain current HP. Read
+        that value after acquiring the per-session publication lock so a
+        queued resource update cannot restore HP captured before a maximum
+        changed and clamped the player's live pool.
+        """
+
+        publication_lock = getattr(
+            s, "gameplay_player_vitals_publication_lock", None
+        )
+        if publication_lock is None:
+            with s.flow_lock:
+                publication_lock = getattr(
+                    s, "gameplay_player_vitals_publication_lock", None
+                )
+                if publication_lock is None:
+                    publication_lock = threading.RLock()
+                    s.gameplay_player_vitals_publication_lock = publication_lock
+
+        if combat is None:
+            return None
+        with publication_lock:
+            with s.flow_lock:
+                inventory = s.gameplay_inventory
+                if inventory is None or s.gameplay_combat_state is not combat:
+                    return None
+                death_pending = bool(s.gameplay_death_pending)
+            with combat.lock:
+                health = combat.player_health.get(int(actor_id))
+                if health is None:
+                    maximum = max(1, int(combat.player_maximum_health))
+                    current = min(
+                        maximum, max(0, int(round(inventory.health_points)))
+                    )
+                else:
+                    maximum = max(
+                        1, int(health[1] if len(health) > 1 else health[0])
+                    )
+                    current = min(maximum, max(0, int(health[0])))
+                    health[0] = current
+                if int(actor_id) == int(combat.player_actor_id):
+                    combat.player_current_health = current
+                resource = combat.player_resource.get(int(actor_id))
+                current_resource = (
+                    max(0.0, float(resource[0]))
+                    if resource is not None
+                    else max(0.0, float(inventory.secondary_resource))
+                )
+            published_health = 0 if death_pending else current
+            with s.flow_lock:
+                if (
+                    s.gameplay_inventory is not inventory
+                    or s.gameplay_combat_state is not combat
+                ):
+                    return None
+                if not death_pending:
+                    inventory.health_points = float(current)
+                inventory.secondary_resource = float(current_resource)
+            s.send_reliable_ordered(
+                encode_actor_stats_update_batch(
+                    ActorStatsUpdate(published_health, current_resource),
+                    actor_id=_player_stats_actor_id(actor_id),
+                ),
+                track=True,
+                label=label,
+            )
+            if include_health_snapshot:
+                CharacterService._send_player_vitals_snapshot(
+                    s,
+                    current_health=published_health,
+                    maximum_health=maximum,
+                    label=(health_snapshot_label or f"{label}-max"),
+                )
+            return published_health, maximum, current_resource
 
     @staticmethod
     def _end_player_runtime_effects(s: Session, matches, *, label: str) -> bool:
@@ -347,12 +455,33 @@ class PlayerResourceService:
                 float(maximum_resource),
             )
             health_maximum_changed = int(previous[1]) != int(maximum)
+            if health_maximum_changed and os.getenv("DSO_VITALS_TRACE", "1") != "0":
+                # A refresh that moves the pool maximum also rescales the
+                # current value, which is what pushes the client's globe above
+                # the sheet maximum it computed at initialization.
+                print(
+                    f"[Vitals] refresh max_health={int(previous[1])} -> "
+                    f"{int(maximum)} (current {int(previous[0])} -> "
+                    f"{int(current)}) map={getattr(s, 'gameplay_map', None)!r} "
+                    f"sources={len(modifier_sources)} "
+                    f"inventory_changed={bool(inventory_changed)}"
+                )
         with s.flow_lock:
             if s.gameplay_inventory is not inventory:
                 return
             inventory.health_points = float(current)
             inventory.secondary_resource = float(current_resource)
-        if publish:
+        if combat is not None and (publish or health_maximum_changed):
+            # ActorStatsUpdate has no maximum. Keep it ordered with the paired
+            # Hit snapshot, and read the latest pool only after taking the
+            # publication lock in case a concurrent resource tick was queued.
+            PlayerResourceService._publish_player_vitals_update(
+                s, combat, actor_id,
+                label="player-vitals-reconciled",
+                include_health_snapshot=health_maximum_changed,
+                health_snapshot_label="player-vitals-max-reconciled",
+            )
+        elif publish:
             s.send_reliable_ordered(
                 encode_actor_stats_update_batch(
                     ActorStatsUpdate(current, current_resource),
@@ -360,16 +489,6 @@ class PlayerResourceService:
                 ),
                 track=True,
                 label="player-vitals-reconciled",
-            )
-        if health_maximum_changed:
-            # ActorStatsUpdate carries current HP but no maximum. R225 keeps
-            # the local HUD's current/max pair from HitCommand, so a max-stat
-            # change must refresh that pair as well.
-            CharacterService._send_player_vitals_snapshot(
-                s,
-                current_health=int(current),
-                maximum_health=int(maximum),
-                label="player-vitals-max-reconciled",
             )
         if (
             combat is not None
@@ -450,12 +569,8 @@ class PlayerResourceService:
                 return False
             inventory.secondary_resource = float(current)
         try:
-            s.send_reliable_ordered(
-                encode_actor_stats_update_batch(
-                    ActorStatsUpdate(current_health, current),
-                    actor_id=_player_stats_actor_id(actor_id),
-                ),
-                track=True,
+            PlayerResourceService._publish_player_vitals_update(
+                s, combat, actor_id,
                 label=(
                     "player-skill-resource"
                     if accepted else "player-skill-resource-rejected"
@@ -627,6 +742,10 @@ class PlayerResourceService:
             == "ranger_mightystab_kill"
             for definition in definitions
         )
+        popup_suppressed = any(
+            _resource_popup_is_hit_flinch(definition)
+            for definition in definitions
+        )
         with s.flow_lock:
             combat = s.gameplay_combat_state
             character = s.gameplay_character
@@ -678,57 +797,104 @@ class PlayerResourceService:
                     int(actor_id)
                 ] = resource_now
         if resource_changed:
-            with s.flow_lock:
-                if s.gameplay_inventory is not inventory:
-                    return
-                inventory.secondary_resource = float(current)
-            s.send_reliable_ordered(
-                encode_actor_stats_update_batch(
-                    ActorStatsUpdate(current_health, current),
-                    actor_id=_player_stats_actor_id(actor_id),
-                ),
-                track=True,
-                label="player-status-resource",
+            published_vitals = PlayerResourceService._publish_player_vitals_update(
+                s, combat, actor_id, label="player-status-resource",
             )
+            if published_vitals is not None:
+                current_health, maximum_health, current = published_vitals
         popup_amount = (
             recovered
             if recovered > 0.0
             else (max(0.0, float(delta)) if deadly_blow_restore else 0.0)
         ) if show_combat_text else 0.0
-        if popup_amount > 0.0:
+        if popup_amount > 0.0 and not popup_suppressed:
+            from dso_server.services.combat_resolution import (
+                _note_published_vitals,
+                _player_feedback_damage,
+                _trace_player_feedback_hit,
+            )
             hit_actor_id = int(actor_id or LOCAL_PLAYER_ACTOR_ID)
-            resource_hit = Hit(
-                server_tick=int(s.gameplay_chase_server_tick) & 0xFFFFFFFF,
-                hit_tags=(0,),
-                field_48=False,
-                field_49=False,
-                current_health=max(1, int(current_health)),
-                maximum_health=max(1, int(maximum_health)),
-                absorbed_damage=0,
-                shield_damage=0,
-                damage=max(1, int(round(popup_amount))),
-                damage_type=0,
-                # R225 HandleHitCommand skips AddCombatText whenever
-                # target_actor_id == attacker_actor_id for the local player.
-                attacker_actor_id=0,
-                source_actor_id=0,
-                skill_id=0,
-                impact_strength=0.0,
-                field_80=False,
-                field_81=False,
-                combat_text_type=combat_text_type,
+            with CharacterService._player_vitals_publication_lock(s):
+                current_health, maximum_health = (
+                    CharacterService._latest_player_vitals(
+                        s, actor_id, current_health, maximum_health
+                    )
+                )
+                resource_hit = Hit(
+                    server_tick=int(s.gameplay_chase_server_tick) & 0xFFFFFFFF,
+                    hit_tags=(0,),
+                    field_48=False,
+                    field_49=False,
+                    current_health=max(1, int(current_health)),
+                    maximum_health=max(1, int(maximum_health)),
+                    absorbed_damage=0,
+                    shield_damage=0,
+                    damage=_player_feedback_damage(
+                        max(1, int(round(popup_amount)))
+                    ),
+                    damage_type=0,
+                    # R225 HandleHitCommand skips AddCombatText whenever
+                    # target_actor_id == attacker_actor_id for the local player.
+                    attacker_actor_id=0,
+                    source_actor_id=0,
+                    skill_id=0,
+                    impact_strength=0.0,
+                    field_80=False,
+                    field_81=False,
+                    combat_text_type=combat_text_type,
+                )
+                _trace_player_feedback_hit(
+                    "player-status-resource-popup", resource_hit
+                )
+                # The client's HUD follows this Hit, so keep the record used
+                # to suppress a redundant republish in step with it.
+                _note_published_vitals(
+                    s,
+                    current_health=resource_hit.current_health,
+                    maximum_health=resource_hit.maximum_health,
+                )
+                if os.getenv("DSO_HIT_TRACE", "").strip().casefold() in {
+                    "1", "true", "yes", "on",
+                }:
+                    # This popup is a Hit addressed to the local player, so it
+                    # belongs in the same trace as real hits.
+                    print(
+                        f"[Combat] player-resource-popup "
+                        f"actor={hit_actor_id} "
+                        f"damage={resource_hit.damage} "
+                        f"text={combat_text_type!r} "
+                        f"hp={resource_hit.current_health}/"
+                        f"{resource_hit.maximum_health}"
+                    )
+                s.send_reliable_ordered(
+                    encode_combat_batch(CombatBatch((
+                        HitServerCommand(resource_hit, hit_actor_id),
+                    ))),
+                    track=True,
+                    label=(
+                        "deadly-blow-concentration-popup"
+                        if deadly_blow_restore
+                        else "player-status-resource-popup"
+                    ),
+                )
+        elif popup_suppressed and popup_amount > 0.0 and resource_changed:
+            # No popup Hit is sent for the Frozen Sphere talent, so record the
+            # ActorStatsUpdate pair here. Otherwise the next pool republish
+            # would be treated as a change it has to announce with another Hit.
+            from dso_server.services.combat_resolution import (
+                _note_published_vitals,
             )
-            s.send_reliable_ordered(
-                encode_combat_batch(CombatBatch((
-                    HitServerCommand(resource_hit, hit_actor_id),
-                ))),
-                track=True,
-                label=(
-                    "deadly-blow-concentration-popup"
-                    if deadly_blow_restore
-                    else "player-status-resource-popup"
-                ),
-            )
+            with CharacterService._player_vitals_publication_lock(s):
+                current_health, maximum_health = (
+                    CharacterService._latest_player_vitals(
+                        s, actor_id, current_health, maximum_health
+                    )
+                )
+                _note_published_vitals(
+                    s,
+                    current_health=current_health,
+                    maximum_health=maximum_health,
+                )
 
     @staticmethod
     def _apply_base_resource_regeneration(
@@ -743,23 +909,10 @@ class PlayerResourceService:
             target_session = target_sessions.get(actor_id)
             if target_session is None:
                 continue
-            with target_session.flow_lock:
-                inventory = target_session.gameplay_inventory
-                if inventory is None:
-                    continue
-                inventory.secondary_resource = current_resource
-                # A resource tick must not republish the pre-Kill inventory
-                # snapshot as a heal while the client is showing a corpse.
-                current_health = (
-                    0 if target_session.gameplay_death_pending
-                    else max(0, int(round(inventory.health_points)))
-                )
-            target_session.send_reliable_ordered(
-                encode_actor_stats_update_batch(
-                    ActorStatsUpdate(current_health, current_resource),
-                    actor_id=_player_stats_actor_id(actor_id),
-                ),
-                track=True,
+            PlayerResourceService._publish_player_vitals_update(
+                target_session,
+                target_session.gameplay_combat_state,
+                actor_id,
                 label="passive-resource-regeneration",
             )
             if current_resource <= 1e-6:

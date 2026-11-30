@@ -9,15 +9,25 @@ request on its own are sent.
 
 from __future__ import annotations
 
+import os
+import re
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.services.player_init_state import PlayerInitializationState
-from dso_server.protocol.reward_protocol import daily_login_offers
+from dso_server.gameplay.local_map_state import load_local_item_spawn_points
+from dso_server.protocol.world_loot_protocol import (
+    build_map_item_spawnpoint_drops,
+)
+from dso_server.protocol.reward_protocol import (
+    daily_login_offers,
+    storage_extension_offers,
+)
 from dso_server.protocol.gem_protocol import encode_item_info_response
 from dso_server.protocol.player_init_protocol import (
     ACTORS_ENTER_VICINITY_COMMAND,
@@ -28,7 +38,11 @@ from dso_server.protocol.player_init_protocol import (
     GROUP_XP_CHANGED_COMMAND,
     GroupXPChanged,
     NEW_NPC_COMMAND,
+    NEW_PLAYER_COMMAND,
     OBSTACLE_UPDATE_COMMAND,
+    ObstacleState,
+    ObstacleUpdate,
+    PLAYER_READY_COMMAND,
     SKILL_BOOK_INFO_COMMAND,
     QuickSlotInfo,
     QuickSlotsInfo,
@@ -42,6 +56,7 @@ from dso_server.protocol.gameplay_protocol import (
     encode_actor_stats_update_batch,
     encode_actors_enter_vicinity_batch,
 )
+from dso_server.protocol.command_ids import command_names
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
 from dso_server.protocol.currency_protocol import (
     GAME_CURRENCY_CHANGED_COMMAND,
@@ -52,6 +67,243 @@ from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
 )
+
+
+_INIT_SKIP_ENV = "DSO_INIT_SKIP_COMMANDS"
+_INIT_TRACE_ENV = "DSO_INIT_COMMAND_TRACE"
+_FOLLOWUP_SKIP_ENV = "DSO_FOLLOWUP_SKIP_COMMANDS"
+_FOLLOWUP_OFF_ENV = "DSO_INIT_SKIP_FOLLOWUPS"
+_CURRENCY_TRACE_ENV = "DSO_CURRENCY_TRACE"
+_CURRENCY_NOTIFY_ENV = "DSO_CURRENCY_SNAPSHOT_NOTIFY"
+_SKIP_STRUCTURAL = (NEW_PLAYER_COMMAND, PLAYER_READY_COMMAND)
+
+
+def _init_command_label(command_id: int) -> str:
+    """Return a short, greppable name for an initialization command."""
+
+    names = command_names(command_id)
+    if not names:
+        return f"0x{command_id:04x}"
+    short = names[0].split("::")[-1]
+    return short.removesuffix("Command") or short
+
+
+def _switch_enabled(name: str) -> bool:
+    return os.getenv(name, "0").strip().lower() not in {
+        "0", "false", "no", "off", "",
+    }
+
+
+def _currency_snapshot_notify() -> bool:
+    """Whether the init ``CurrencyChanged`` rebuilds the pouch UI.
+
+    The keyed wallet now rides in ``NewPlayer`` (+0x1d0), so no gain feedback
+    is involved: a notified ``CurrencyChanged`` merely tells the already
+    filled pouch to redraw. Earlier runs with ``notify=False`` left the badge
+    rendering zeroes even though the wallet was present, so the notified form
+    is the default. ``DSO_CURRENCY_SNAPSHOT_NOTIFY=0`` remains an A/B switch.
+    """
+
+    return os.getenv(_CURRENCY_NOTIFY_ENV, "1").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+
+
+def _currency_pouch_restore_actor(*wallets) -> bool:
+    """Whether the client's currency badge is already showing a balance.
+
+    A cold login builds the pouch from scratch, so the client-side wallet
+    still reads as "empty" while the initialization batch (NewPlayer and the
+    snapshot commands) is consumed -- the badge renders itself from what it
+    receives and plays no gain feedback. Every later entry reuses the same
+    client process and pouch instance, so it must treat the incoming wallet as
+    a *restore* and stay silent.
+
+    Zero balances are not evidence of a fresh pouch: a character can hold 0
+    Gold or 0 realm fragments and still have a live badge, so only the
+    presence of a wallet (any structure applied before) counts.
+    """
+
+    from dso_server.protocol.player_init_protocol import CurrencyChanged
+
+    for wallet in wallets:
+        if isinstance(wallet, CurrencyChanged):
+            return True
+        if isinstance(wallet, Mapping) and wallet:
+            return True
+    return False
+
+
+def _parse_init_skip_spec(raw: str, tag: str):
+    """Parse a skip spec into opcodes, name prefixes and index ranges.
+
+    ``#12-40`` selects positions in the batch, ``0x0050``/``80`` selects an
+    opcode, and a bare word such as ``QuickSlots`` matches a command name by
+    prefix.  Everything is optional and comma separated.
+    """
+
+    ids: set[int] = set()
+    names: set[str] = set()
+    ranges: list[tuple[int, int]] = []
+    for token in re.split(r"[,;\s]+", raw):
+        if not token:
+            continue
+        if token.startswith("#"):
+            first_raw, _, last_raw = token[1:].partition("-")
+            last_raw = last_raw.lstrip("#")
+            try:
+                first = int(first_raw)
+                last = int(last_raw) if last_raw else first
+            except ValueError:
+                print(f"[{tag}] ignoring malformed range {token!r}")
+                continue
+            ranges.append((min(first, last), max(first, last)))
+        elif token.lower().startswith("0x"):
+            ids.add(int(token, 16))
+        elif token.isdigit():
+            ids.add(int(token))
+        else:
+            names.add(token.lower().removesuffix("command"))
+    return ids, names, tuple(ranges)
+
+
+def _filter_initialization_commands(
+        commands: tuple,
+        spec_env: str = _INIT_SKIP_ENV,
+        tag: str = "InitSkip",
+        structural: tuple = _SKIP_STRUCTURAL,
+        trace_label: str = "InitBatch") -> tuple:
+    """Print and optionally prune a batch for diagnosis.
+
+    ``DSO_INIT_COMMAND_TRACE=1`` lists the batch as ``index:Name`` so a
+    bisection range can be picked; ``spec_env`` drops the selected commands
+    before the batch is encoded.  A leading ``!`` inverts the selection, which
+    keeps only the listed commands -- the quickest way to prove whether a
+    client-side reaction (a sound or animation with no server-side
+    counterpart) comes from the batch at all.  Both switches are diagnostics:
+    with neither set the batch is byte-for-byte unchanged.
+    """
+
+    if _switch_enabled(_INIT_TRACE_ENV):
+        for start in range(0, len(commands), 8):
+            chunk = " | ".join(
+                f"{index}:{_init_command_label(commands[index].command_id)}"
+                for index in range(start, min(start + 8, len(commands)))
+            )
+            print(f"[{trace_label}] {chunk}")
+    raw = os.getenv(spec_env, "").strip()
+    if not raw:
+        return commands
+    invert = raw.startswith("!")
+    ids, names, ranges = _parse_init_skip_spec(
+        raw[1:] if invert else raw, tag
+    )
+    if not ids and not names and not ranges:
+        print(f"[{tag}] spec={raw!r} selected nothing")
+        return commands
+    labels = [_init_command_label(command.command_id) for command in commands]
+    matched = [
+        command.command_id in ids
+        or any(labels[index].lower().startswith(name) for name in names)
+        or any(first <= index <= last for first, last in ranges)
+        for index, command in enumerate(commands)
+    ]
+    # Without "!" the spec lists what to drop; with it, what to keep.
+    keep_flags = list(matched) if invert else [not flag for flag in matched]
+    # NewPlayer must stay first and PlayerReady must end the batch, otherwise
+    # the encoder rejects the stream and the client never leaves the loading
+    # screen. Both modes keep them regardless of the spec.
+    for index, command in enumerate(commands):
+        if command.command_id not in structural:
+            continue
+        if not keep_flags[index]:
+            print(f"[{tag}] keeping structural #{index}:{labels[index]}")
+        keep_flags[index] = True
+    kept = [
+        command
+        for command, keep in zip(commands, keep_flags)
+        if keep
+    ]
+    dropped = [
+        (index, labels[index])
+        for index, keep in enumerate(keep_flags)
+        if not keep
+    ]
+    print(
+        f"[{tag}] spec={raw!r} batch={len(commands)} kept={len(kept)} "
+        f"dropped={len(dropped)}"
+    )
+    if dropped:
+        preview = ", ".join(f"#{index}:{label}" for index, label in dropped[:24])
+        more = (
+            "" if len(dropped) <= 24 else f" (+{len(dropped) - 24} more)"
+        )
+        print(f"[{tag}] removed {preview}{more}")
+    return tuple(kept)
+
+
+def _insert_wallet_snapshot_into_init(commands: list, wallet: tuple) -> list:
+    """Place the keyed-wallet snapshot just before the legacy CurrencyChanged.
+
+    The order matters, and it is the order the post-PlayerReady snapshot used
+    before it moved here: the keyed wallet fills the pouch model first, then
+    the legacy ``CurrencyChanged`` notification rebuilds the pouch UI from that
+    model. Placed after the legacy command the model is still empty when the
+    notification fires, so the pouch renders zeroes.
+    """
+
+    if not wallet:
+        return commands
+    anchor = next(
+        (
+            index
+            for index, command in enumerate(commands)
+            if command.command_id == CURRENCY_CHANGED_COMMAND
+        ),
+        None,
+    )
+    if anchor is None:
+        anchor = next(
+            (
+                index
+                for index, command in enumerate(commands)
+                if command.command_id == PLAYER_READY_COMMAND
+            ),
+            len(commands),
+        )
+    return commands[:anchor] + list(wallet) + commands[anchor:]
+
+
+def _apply_live_currency_wallet(commands: list, wallet) -> list:
+    """Carry the persisted wallet values into the batch's CurrencyChanged.
+
+    The NewPlayer block delivers the same fields through its own set and
+    arrives with zero glyphs; the live currency state is the authoritative
+    copy. ``values`` holds honor/draken/progression and ``delta`` is the Glyph
+    of Power balance, so both have to come from the same source.
+
+    ``notify`` is cleared: it is what makes the currency badge animate and
+    play its gain sound during loading. The balances ride along regardless, so
+    nothing on screen depends on it.
+    """
+
+    if wallet is None:
+        return commands
+    values = tuple(max(0, int(value)) for value in wallet.values)
+    glyphs = max(0, int(wallet.delta))
+    notify = _currency_snapshot_notify()
+    return [
+        replace(
+            command,
+            value=replace(
+                command.value, values=values, delta=glyphs, notify=notify
+            ),
+        )
+        if command.command_id == CURRENCY_CHANGED_COMMAND
+        and isinstance(command.value, CurrencyChanged)
+        else command
+        for command in commands
+    ]
 
 
 @dataclass
@@ -71,13 +323,28 @@ class PlayerInitializationWorldService:
     """Load the map, build the initialization batch, and deliver it."""
 
     @staticmethod
-    def _game_currency_snapshot_commands(s: Session, actor_id: int):
-        """Build a complete R225 keyed-wallet snapshot, including new IDs."""
+    def _game_currency_snapshot_commands(
+            s: Session, actor_id: int):
+        """Diagnostic builder for a keyed-wallet snapshot.
+
+        Not published during map entry any more: the wallet rides in
+        ``NewPlayer`` (+0x1d0). Kept for packet-trace comparisons and tests.
+        """
 
         with s.flow_lock:
             balances = normalize_game_currency_balances(
                 getattr(s, "gameplay_game_currencies", {}) or {},
                 include_defaults=False,
+            )
+        if not balances:
+            return ()
+        if _switch_enabled(_CURRENCY_TRACE_ENV):
+            print(
+                "[Currency] wallet snapshot "
+                + ", ".join(
+                    f"{resource_id}={int(amount)}"
+                    for resource_id, amount in balances.items()
+                )
             )
         return tuple(
             ServerCommand(
@@ -89,20 +356,49 @@ class PlayerInitializationWorldService:
         )
 
     @staticmethod
-    def _legacy_currency_snapshot_command(
-            s: Session, actor_id: int) -> ServerCommand | None:
-        """Replay the fixed R225 wallet fields after the pouch UI is ready."""
+    def _live_currency_wallet(s: Session) -> CurrencyChanged | None:
+        """The persisted legacy wallet: andermant, gold, three values, glyphs.
+
+        ``CurrencyChanged.delta`` is not a change amount -- the client reads it
+        as the Glyph of Power balance (see ``CurrencyChanged.glyph_of_power``),
+        so a resync has to carry it verbatim or the glyph counter drops to 0.
+        """
 
         with s.flow_lock:
             currency = getattr(s, "gameplay_currency_state", None)
         if not isinstance(currency, CurrencyChanged):
             return None
+        if len(currency.values) != 3:
+            return None
+        return currency
+
+    @staticmethod
+    def _legacy_currency_snapshot_command(
+            s: Session, actor_id: int,
+            *,
+            notify: bool | None = None) -> ServerCommand | None:
+        """Replay the fixed R225 wallet fields.
+
+        ``notify`` is on by default: the client rebuilds the pouches from the
+        wallet already carried in NewPlayer when it receives the notified
+        form. This command has never been the source of the gain sound -- the
+        keyed GameCurrencyChanged commands were -- and those are no longer
+        sent on map entry.
+        """
+
+        currency = PlayerInitializationWorldService._live_currency_wallet(s)
+        if currency is None:
+            return None
+        if notify is None:
+            notify = _currency_snapshot_notify()
+        else:
+            notify = bool(notify) and _currency_snapshot_notify()
         snapshot = CurrencyChanged(
             max(0, int(currency.currency_type)),
             max(0, int(currency.amount)),
             tuple(max(0, int(value)) for value in currency.values),
             max(0, int(currency.delta)),
-            False,
+            notify,
         )
         return ServerCommand(CURRENCY_CHANGED_COMMAND, snapshot, actor_id)
 
@@ -193,12 +489,17 @@ class PlayerInitializationWorldService:
             s,
             current_health=maximum_health,
             maximum_health=maximum_health,
-            recovered=max(1, maximum_health - min(
+            # The persisted current can already be the maximum, so the rest
+            # restores nothing. Report that honestly and keep the packet only
+            # because the HUD reads the pair from it; inflating the amount to
+            # one made the client flash as if a point of damage landed.
+            recovered=max(0, maximum_health - min(
                 maximum_health, previous_health
             )),
             server_tick=update_tick,
             label="town-rest-health",
             show_combat_text=False,
+            publish_when_unchanged=True,
         )
 
     def _load_initialization_world(
@@ -233,6 +534,14 @@ class PlayerInitializationWorldService:
             )
         except Exception:
             pass
+        item_spawn_points = load_local_item_spawn_points(
+            self.static_database_path,
+            gameplay_map,
+            active_event_flags=active_event_flags,
+        )
+        map_item_drops = build_map_item_spawnpoint_drops(
+            self.static_database_path, item_spawn_points,
+        )
         map_commands, exit_info = load_local_map_initialization(
             self.static_database_path,
             gameplay_map,
@@ -622,6 +931,49 @@ class PlayerInitializationWorldService:
             old_chase_timer.cancel()
         for projectile_timer in old_projectile_timers:
             projectile_timer.cancel()
+        if map_item_drops:
+            with s.flow_lock:
+                entry_generation = int(s.gameplay_chase_generation)
+                entry_is_current = (
+                    str(s.gameplay_map or "") == str(gameplay_map)
+                    and s.gameplay_monster_encounter is monster_encounter
+                )
+                session_next_item_id = int(s.gameplay_next_item_id)
+                world_instance_key = CharacterService._gameplay_instance_key(s)
+            if entry_is_current:
+                with self.gameplay_world_lock:
+                    first_item_id = max(
+                        session_next_item_id,
+                        int(self.gameplay_world_next_item_ids.get(
+                            world_instance_key, RUNTIME_ITEM_ID_BASE,
+                        )),
+                    )
+                    next_item_id = first_item_id + len(map_item_drops)
+                    self.gameplay_world_next_item_ids[
+                        world_instance_key
+                    ] = next_item_id
+                    self.gameplay_world_next_item_ids[str(gameplay_map)] = max(
+                        int(self.gameplay_world_next_item_ids.get(
+                            str(gameplay_map), RUNTIME_ITEM_ID_BASE,
+                        )),
+                        next_item_id,
+                    )
+                for offset, drop in enumerate(map_item_drops):
+                    drop.item.item_id = first_item_id + offset
+                    drop.item.field_18 = drop.item.item_id & 0xFFFF
+                with s.flow_lock:
+                    if (
+                        int(s.gameplay_chase_generation) == entry_generation
+                        and str(s.gameplay_map or "") == str(gameplay_map)
+                        and s.gameplay_monster_encounter is monster_encounter
+                    ):
+                        s.gameplay_world_loot.update({
+                            int(drop.item.item_id): drop
+                            for drop in map_item_drops
+                        })
+                        s.gameplay_next_item_id = max(
+                            int(s.gameplay_next_item_id), next_item_id,
+                        )
         if map_event_runtime is not None and combat_state is not None:
             # Trigger volumes can fire while this first initialization is
             # constructing the combat state. If an event is already running,
@@ -652,6 +1004,7 @@ class PlayerInitializationWorldService:
         character = state.character
         persisted_state = state.persisted_state
         actor_id = state.local_actor_id
+        map_access = state.map_access
         now = datetime.now(timezone.utc)
         claims = (
             dict(persisted_state.timed_offer_purchases)
@@ -830,8 +1183,20 @@ class PlayerInitializationWorldService:
                 self.static_database_path,
                 class_name=class_name,
             ),
-            special_offer=(daily_login_offers(self.static_database_path, class_name)
-                           if DAILY_LOGIN_REWARDS_ENABLED else None),
+            special_offer=(
+                daily_login_offers(
+                    self.static_database_path,
+                    class_name,
+                    storage_upgrade=state.inventory.storage_upgrade,
+                    bank_storage_upgrade=state.inventory.bank_storage_upgrade,
+                )
+                if DAILY_LOGIN_REWARDS_ENABLED
+                else storage_extension_offers(
+                    self.static_database_path,
+                    state.inventory.storage_upgrade,
+                    state.inventory.bank_storage_upgrade,
+                )
+            ),
             skill_book_ids=world.skill_book_ids,
             skill_book=(
                 None if route_map_handoff else
@@ -916,6 +1281,26 @@ class PlayerInitializationWorldService:
         obstacles = CharacterService._quest_obstacle_update(
             self, s, state.gameplay_map,
         )
+        from dso_server.gameplay.map_difficulty_state import (
+            secret_lair_obstacle_id,
+            secret_lair_obstacle_state,
+        )
+        obstacle_id = secret_lair_obstacle_id(map_access)
+        obstacle_state = secret_lair_obstacle_state(map_access)
+        if obstacle_id is not None and obstacle_state is not None:
+            # Every elemental lair authors one hidden barrier between its
+            # entry section and the deeper rooms. Its scene EventSet is
+            # driven by the PW entry flags, but clients that had the barrier
+            # open from a previous run keep the stale collision state until
+            # the server reasserts it. PW routes open it (2); event/scaling
+            # routes must keep it closed (0).
+            obstacles = ObstacleUpdate((
+                *(
+                    entry for entry in obstacles.obstacles
+                    if entry.obstacle_id != obstacle_id
+                ),
+                ObstacleState(obstacle_id, obstacle_state),
+            ))
         if obstacles.obstacles:
             commands = [
                 ServerCommand(OBSTACLE_UPDATE_COMMAND, obstacles, actor_id)
@@ -972,7 +1357,33 @@ class PlayerInitializationWorldService:
             s.gameplay_quick_slots_init_echo_correction_sent = False
         # In R225, QuickSlotsInfo is sent in the initial packet so the client
         # displays the skillbar and mount immediately without delay.
-        return local_client_player_init_commands(commands)
+        #
+        # The NewPlayer block carries the wallet through a different field set
+        # and arrives with zero glyphs, so take the fixed values and the Glyph
+        # of Power balance from the live currency state instead.
+        live_wallet = self._live_currency_wallet(s)
+        commands = _apply_live_currency_wallet(commands, live_wallet)
+        if _switch_enabled(_CURRENCY_TRACE_ENV):
+            if live_wallet is None:
+                print("[Currency] live wallet unavailable: batch keeps its own")
+            else:
+                print(
+                    "[Currency] live wallet applied "
+                    f"andermant={int(live_wallet.currency_type)} "
+                    f"gold={int(live_wallet.amount)} "
+                    f"honor={int(live_wallet.values[0])} "
+                    f"progression={int(live_wallet.values[1])} "
+                    f"draken={int(live_wallet.values[2])} "
+                    f"glyphs={int(live_wallet.delta)} "
+                    f"notify={_currency_snapshot_notify()}"
+                )
+        # The keyed wallet is part of NewPlayer (+0x1d0, string -> uint64).
+        # No GameCurrencyChanged is published on entry: every one of those
+        # commands makes the client play its "currency gained" feedback, so
+        # the pouch is filled from the bootstrap packet instead.
+        return local_client_player_init_commands(
+            _filter_initialization_commands(tuple(commands))
+        )
 
     def _send_initialization_commands(
             self, s: Session, commands: tuple) -> bytes:
@@ -1019,6 +1430,12 @@ class PlayerInitializationWorldService:
             self, s: Session, state: PlayerInitializationState) -> None:
         """Send the snapshots this client does not request after a handoff."""
 
+        if _switch_enabled(_FOLLOWUP_OFF_ENV):
+            print(
+                f"[FollowupSkip] {_FOLLOWUP_OFF_ENV}=1: post-PlayerReady "
+                "snapshot skipped"
+            )
+            return
         route_map_handoff = bool(
             getattr(state.character, "route_map_handoff", False)
         )
@@ -1053,15 +1470,11 @@ class PlayerInitializationWorldService:
                 ),
                 state.local_actor_id,
             ))
-        # R225's NewPlayer schema has no keyed currency wallet. Publish a
-        # complete wallet snapshot after PlayerReady so the currency pouch is
-        # populated on first login and rebuilt map connections, including
-        # explicit zeroes for currencies absent from a character's save.
-        followup_commands.extend(
-            self._game_currency_snapshot_commands(
-                s, state.local_actor_id
-            )
-        )
+        # The keyed wallet was already published inside the loading batch; do
+        # NOT repeat it here. A GameCurrencyChanged arriving while the badge
+        # is alive is treated as a gain and plays the pouch sound, even when
+        # the values are unchanged. Only the fixed legacy fields are repeated,
+        # and that command is always silent (notify=False).
         legacy_currency = self._legacy_currency_snapshot_command(
             s, state.local_actor_id
         )
@@ -1114,7 +1527,13 @@ class PlayerInitializationWorldService:
         ))
         CharacterService._send_stickerbook_commands(
             s,
-            tuple(followup_commands),
+            _filter_initialization_commands(
+                tuple(followup_commands),
+                spec_env=_FOLLOWUP_SKIP_ENV,
+                tag="FollowupSkip",
+                structural=(),
+                trace_label="FollowupBatch",
+            ),
             label="restore-player-ui-state",
         )
         restore_to_full = False
@@ -1159,8 +1578,14 @@ class PlayerInitializationWorldService:
             s.gameplay_player_ui_refresh_vitals = player_vitals
         if old_ui_timer is not None:
             old_ui_timer.cancel()
+        # DSO_MAP_ENTRY_STAGGER_MS moves the post-PlayerReady work in time so a
+        # client-side reaction can be attributed to it or to the init batch.
+        try:
+            ui_stagger = max(0, int(os.getenv("DSO_MAP_ENTRY_STAGGER_MS", "0") or 0))
+        except ValueError:
+            ui_stagger = 0
         ui_timer = threading.Timer(
-            0.4,
+            0.4 + ui_stagger / 1000.0,
             CharacterService._restore_initial_player_ui_after_load,
             args=(
                 self,
@@ -1338,9 +1763,11 @@ class PlayerInitializationWorldService:
         if character is None:
             return
         commands = []
-        commands.extend(
-            self._game_currency_snapshot_commands(s, actor_id)
-        )
+        # This timer also runs after the badge is built, so it must not send
+        # the keyed wallet either: every GameCurrencyChanged the live badge
+        # sees is a gain and plays its sound, even for an unchanged balance.
+        # The wallet is already in the loading batch; only the silent fixed
+        # fields are repeated here.
         legacy_currency = self._legacy_currency_snapshot_command(
             s, actor_id
         )
@@ -1454,12 +1881,13 @@ class PlayerInitializationWorldService:
                     s,
                     current_health=current_health,
                     maximum_health=maximum_health,
-                    recovered=max(1, maximum_health - min(
+                    recovered=max(0, maximum_health - min(
                         maximum_health, int(previous_health)
                     )),
                     server_tick=update_tick,
                     label="late-town-rest-health",
                     show_combat_text=False,
+                    publish_when_unchanged=True,
                 )
             else:
                 CharacterService._send_player_vitals_snapshot(
@@ -1468,12 +1896,25 @@ class PlayerInitializationWorldService:
                     maximum_health=maximum_health,
                     label="late-map-vitals-sync",
                 )
+        # Actor-scoped PvP commands must follow the client's post-PlayerReady
+        # actor/UI setup. Binding in the immediate map-entry callback sent
+        # Revive, PVPFlag and status effects before the client had registered
+        # either local or remote players, so it discarded both sides.
+        CharacterService._bind_battleground_session(self, s)
 
     def _refresh_local_equipment_skins_after_model_load(
             self, s: Session, actor_id: int, map_id: str,
             inventory) -> None:
         """Trigger R225's local item skin update after the actor is ready."""
 
+        if os.getenv("DSO_EQUIPMENT_SKIN_REFRESH", "1").strip().casefold() in {
+            "0", "false", "no", "off",
+        }:
+            # Two ItemInfo commands per equipped item land right when the
+            # character model becomes visible, which is also when the client
+            # starts rendering audio. Kept as a switch while the map-entry
+            # sound effect is being traced.
+            return
         if not self.is_session_current(s):
             return
         with s.flow_lock:

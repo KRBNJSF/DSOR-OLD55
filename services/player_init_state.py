@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import math
+import os
 import time
 from typing import Any
 
@@ -18,6 +19,7 @@ from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.protocol.currency_protocol import (
     STARTER_GOLD_UNITS,
     normalize_game_currency_balances,
+    purge_unsupported_game_currency_balances,
 )
 
 from dso_server.runtime.context import *
@@ -241,6 +243,31 @@ class PlayerInitializationState:
 class PlayerInitializationStateService:
     """Derive and commit the session state one initialization depends on."""
 
+    @staticmethod
+    def _apply_route_wallet(persisted_state, character):
+        """Carry the live currencies on a one-shot map route.
+
+        A map handoff persists the source map, arms the destination, and the
+        destination may then start before the asynchronous writer has
+        published that snapshot. Reading the store in that window yields the
+        previous document -- and when it predates the keyed wallet, the
+        currency badge shows only Glyph of Power (a fixed field in
+        ``CurrencyChanged``) while every keyed currency reads 0. The route
+        copy was taken under the source session's lock, after its own flush,
+        so it is the newest wallet available for this handoff.
+        """
+
+        route_wallet = getattr(character, "route_game_currencies", None)
+        if not isinstance(route_wallet, dict) or not route_wallet:
+            return persisted_state
+        wallet = purge_unsupported_game_currency_balances(route_wallet)
+        if persisted_state is None:
+            return persisted_state
+        return replace(
+            persisted_state,
+            game_currencies={**persisted_state.game_currencies, **wallet},
+        )
+
     def _resolve_map_entry_route(
             self, *, character, gameplay_map: str,
             route_spawn_position, persisted_state):
@@ -399,6 +426,9 @@ class PlayerInitializationStateService:
             account_store.get(getattr(character, 'character_id', 0))
             if account_store is not None
             else None
+        )
+        persisted_state = CharacterService._apply_route_wallet(
+            persisted_state, character
         )
         # The bundled XP table includes post-cap rows for compatibility with
         # source data. They are not playable levels on this server. Normalize
@@ -942,6 +972,14 @@ class PlayerInitializationStateService:
                 else 0
             ),
             game_currencies=game_currency_balances,
+            inventory_capacities=(
+                state.inventory.storage_upgrade,
+                state.inventory.bank_storage_upgrade,
+                state.inventory.storage_size,
+                state.inventory.bank_storage_size,
+                state.inventory.extra_bank_storage_size,
+                state.inventory.extra_storage_size,
+            ),
             knowledge_xp=state.talent_category_points[1],
             fame_xp=state.talent_category_points[3],
             honor_points=honor_points,
@@ -1625,6 +1663,23 @@ class PlayerInitializationStateService:
             state.persistent_status_effects[entry.field_04] = entry
         state.maximum_health = max(1, int(stats.maximum_health))
         state.maximum_resource = max(1, int(stats.maximum_resource))
+        if os.getenv("DSO_VITALS_TRACE", "1") != "0":
+            # The HUD's sheet maximum is computed by the client. When the
+            # server's pool maximum disagrees with it the globe shows a
+            # current/max pair above 100%. Print both ends of the pipeline so
+            # an init/refresh divergence is visible without a debugger.
+            print(
+                f"[Vitals] init max_health={state.maximum_health} "
+                f"max_resource={state.maximum_resource} "
+                f"persisted_current="
+                f"{int(round(state.inventory.health_points))} "
+                f"sources={len(modifier_sources)} "
+                f"(persistent={len(state.persistent_status_effects)} "
+                f"sets={len(getattr(state, 'item_set_effects', {}) or {})} "
+                f"sockets={len(getattr(state, 'socket_effects', {}) or {})} "
+                f"set_modifiers="
+                f"{len(getattr(getattr(state, 'item_set_evaluation', None), 'modifiers', ()) or ())})"
+            )
         state.health_regeneration_fraction = max(
             0.0, float(stats.health_regeneration_fraction)
         )

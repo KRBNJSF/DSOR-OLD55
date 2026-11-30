@@ -748,7 +748,7 @@ class WorldService:
                     s.send_reliable_ordered(
                         encode_force_transform_batch(ForceTransform(
                             frame.wire_to_world(stopped.relative_position), stopped.yaw,
-                        ), actor_id=LOCAL_PLAYER_ACTOR_ID),
+                        ), actor_id=CharacterService._respawn_actor_id(s)),
                         track=True, label="player-locked-movement-correction",
                     )
             return
@@ -839,7 +839,7 @@ class WorldService:
                             frame.wire_to_world(stopped.relative_position),
                             stopped.yaw,
                         ),
-                        actor_id=LOCAL_PLAYER_ACTOR_ID,
+                        actor_id=CharacterService._respawn_actor_id(s),
                     ),
                     track=True,
                     label="player-invalid-movement-correction",

@@ -10,13 +10,20 @@ import time
 from dso_server.protocol.reward_protocol import (
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
     decode_redeem_voucher_request, encode_redeem_voucher_response,
+    storage_extension_offers,
 )
 from dso_server.protocol.currency_protocol import (
     CURRENCY_CONVERSION_COMMAND, decode_currency_conversion,
 )
 
 from dso_server.runtime.context import *
-from dso_server.protocol.commerce_protocol import PurchasePrice
+from dso_server.protocol.commerce_protocol import PurchasePrice, Transaction
+from dso_server.protocol.inventory_codec import (
+    InventoryInfo,
+    R225_MAX_BANK_STORAGE_SLOTS,
+    R225_MAX_STORAGE_SLOTS,
+    equipment_allocation_snapshot,
+)
 from dso_server.runtime.admin_commands import track_inventory_reward
 from dso_server.runtime.transport import Session
 from dso_server.services.events import EVENT_NOTIFICATION_KIND
@@ -31,6 +38,35 @@ from dso_server.protocol.gameplay_protocol import (
     SEND_QUICKBARS_COMMAND,
     decode_send_quickbars,
 )
+
+
+_STORAGE_EXPANSIONS = {
+    "InventoryExtension": ("misc_bag_extension_", "storage", 7, R225_MAX_STORAGE_SLOTS),
+    "BankExtension": ("misc_bank_extension_", "bank_storage", 5, R225_MAX_BANK_STORAGE_SLOTS),
+}
+
+
+def _numbered_storage_expansion(offer_id: str) -> str | None:
+    suffix = offer_id[-2:]
+    if len(suffix) != 2 or not (suffix.isascii() and suffix.isdecimal()):
+        return None
+    for category, (prefix, _, _, _) in _STORAGE_EXPANSIONS.items():
+        if offer_id[:-2] == prefix:
+            return category
+    return None
+
+
+def _extend_storage(inventory: InventoryInfo, category: str, rows: int) -> InventoryInfo:
+    _, storage, slots_per_row, maximum = _STORAGE_EXPANSIONS[category]
+    size_field = f"{storage}_size"
+    upgrade_field = f"{storage}_upgrade"
+    size = getattr(inventory, size_field) + rows * slots_per_row
+    if rows <= 0 or size > maximum:
+        raise ValueError("storage expansion exceeds the slot limit")
+    return replace(inventory, **{
+        size_field: size,
+        upgrade_field: getattr(inventory, upgrade_field) + rows,
+    })
 
 
 def _transaction_touches_npc_gates(template_ids) -> bool:
@@ -1293,6 +1329,70 @@ class CommerceService:
                 s, "activity sign-in recorded", flush=True
             )
 
+    def _buy_numbered_storage_expansion(
+            self, s: Session, transaction: Transaction, category: str,
+    ) -> None:
+        if len(transaction.entries) != 1 or transaction.field_80:
+            raise ValueError("invalid storage expansion transaction")
+        entry = transaction.entries[0]
+        # R225's BuyOffersWithoutShop sends operation 3 and quantity 1 at
+        # +0x5c for both slot buttons. A single ordinary purchase is valid too.
+        if (entry.amount, entry.field_5c) not in {(3, 1), (1, 0), (1, 1)}:
+            raise ValueError("a numbered storage expansion must buy one row")
+        prefix, storage, _, _ = _STORAGE_EXPANSIONS[category]
+        from dso_server.persistence.readonly_db import connect
+
+        with s.flow_lock:
+            inventory = s.gameplay_inventory
+            currency = s.gameplay_currency_state
+            if inventory is None or currency is None or s.gameplay_character is None:
+                raise ValueError("player inventory is not initialized")
+            tier = getattr(inventory, f"{storage}_upgrade")
+            if entry.offer_id != f"{prefix}{tier:02d}":
+                raise ValueError("storage expansion is not the next tier")
+            updated = _extend_storage(inventory, category, 1)
+            row = connect(self.static_database_path).execute(
+                "SELECT offer.PriceRC FROM _Template_Offer AS offer "
+                "JOIN _Template_Item AS item ON item.Id = offer.Item "
+                "WHERE offer.Id = ? AND offer.Item = offer.Id "
+                "AND item.ItemCategory = ? AND offer.Amount = 1",
+                (entry.offer_id, category),
+            ).fetchone()
+            if row is None or int(row[0] or 0) <= 0:
+                raise ValueError("storage expansion has no Andermant price")
+            price = PurchasePrice(rc=int(row[0]))
+            currency, _ = debit_currency(currency, price)
+            actor_id = inventory.actor_id
+            refresh = equipment_allocation_snapshot(updated)
+            # Another character can spend from this account's wallet. Commit
+            # the debit first so a rejected debit cannot grant the slots.
+            s.gameplay_currency_state = currency
+            s.gameplay_inventory = updated
+            currency = s.gameplay_currency_state
+
+        try:
+            from dso_server.protocol.player_init_protocol import (
+                SPECIAL_OFFER_COMMAND,
+            )
+            refreshed_extensions = storage_extension_offers(
+                self.static_database_path,
+                updated.storage_upgrade,
+                updated.bank_storage_upgrade,
+            )
+            packet, bits = encode_server_command_batch((
+                ServerCommand(INVENTORY_INFO_COMMAND, refresh, actor_id),
+                ServerCommand(CURRENCY_CHANGED_COMMAND, currency, actor_id),
+                ServerCommand(UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
+                              UpdateProgressTierSpenderChallenges(price.rc), 0),
+                ServerCommand(SPECIAL_OFFER_COMMAND, refreshed_extensions, 0),
+            ), include_terminator=True)
+            CharacterService._send_world_loot_state_batch(
+                s, packet, bits, label="storage-expansion-purchase",
+            )
+        finally:
+            CharacterService._request_account_save(s, "storage expansion purchase", flush=True)
+        self._credit_tier_spender_progress(s, price.rc)
+
     def _handle_transaction(self, s: Session, payload: bytes) -> None:
         transaction = decode_transaction(payload)
         CharacterService._accept_gameplay_state_command(
@@ -1325,6 +1425,13 @@ class CommerceService:
                 entry is None for entry in transaction.entries
             ):
                 raise ValueError("transaction has no concrete offer entries")
+            expansion = next((
+                category for entry in transaction.entries
+                if (category := _numbered_storage_expansion(entry.offer_id)) is not None
+            ), None)
+            if expansion is not None:
+                self._buy_numbered_storage_expansion(s, transaction, expansion)
+                return
             if any(entry.offer_id.startswith("quickbar_") for entry in transaction.entries):
                 # The bar's plus button buys a direct offer without opening
                 # an NPC shop. Validate its tier and price independently.
@@ -1685,7 +1792,14 @@ class CommerceService:
                 now.hour, now.minute, now.second,
             )
             timed_counts = dict(s.gameplay_timed_offer_purchases)
+            expanded_storage = False
             for entry, offer, definition in purchases:
+                if definition.item_category in _STORAGE_EXPANSIONS:
+                    inventory = _extend_storage(
+                        inventory, definition.item_category, offer.amount * entry.amount,
+                    )
+                    expanded_storage = True
+                    continue
                 mutation = add_purchased_item(
                     inventory,
                     definition,
@@ -1878,12 +1992,18 @@ class CommerceService:
             s.gameplay_game_currencies = game_currencies
             s.gameplay_next_item_id = next_item_id
             s.gameplay_timed_offer_purchases = timed_counts
-        s.send_reliable_ordered_split(
-            packet,
-            total_bit_length=packet_bits,
-            track=True,
-            label_prefix='vendor-purchase-vendor-purchase',
-        )
+        try:
+            s.send_reliable_ordered_split(
+                packet,
+                total_bit_length=packet_bits,
+                track=True,
+                label_prefix='vendor-purchase-vendor-purchase',
+            )
+        finally:
+            if expanded_storage:
+                CharacterService._persist_gameplay_session(
+                    self, s, reason="storage expansion purchase", flush=True,
+                )
         if total_price.rc:
             self._credit_tier_spender_progress(s, total_price.rc)
         print(
@@ -1897,6 +2017,7 @@ class CommerceService:
             item.template_id for item in changed_items
         ):
             CharacterService._quest_refresh_npc_infos(self, s)
-        CharacterService._persist_gameplay_session(
-            self, s, reason='vendor transaction'
-        )
+        if not expanded_storage:
+            CharacterService._persist_gameplay_session(
+                self, s, reason='vendor transaction'
+            )

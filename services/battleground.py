@@ -24,6 +24,7 @@ from dso_server.protocol.pvp_match_protocol import (
     ACHIEVEMENT_MODE_NAMES,
     MATCH_MODE_BEST_OF_3_1V1,
     MATCH_MODE_LAST_MAN_STANDING_8FFA,
+    battleground_ruleset,
 )
 from dso_server.gameplay.player_skill_timing import reset_player_skill_timing
 from dso_server.gameplay.pvp_objectives import (
@@ -93,12 +94,20 @@ class BattlegroundService(BattlegroundObjectiveService):
 
     @staticmethod
     def _match_honor_earned(server, entry, rounds_played: int, *, match_won: bool) -> int:
-        """Apply the participant's active Fame HonorGain modifiers to a match award."""
+        match_honor, guild_bonus = CharacterService._match_honor_breakdown(
+            server, entry, rounds_played, match_won=match_won,
+        )
+        return match_honor + guild_bonus
+
+    @staticmethod
+    def _match_honor_breakdown(
+            server, entry, rounds_played: int, *, match_won: bool) -> tuple[int, int]:
+        """Return match honor and the guild bonus, with settlement rounding."""
 
         base = entry.honor_earned(rounds_played, match_won=match_won)
         session = getattr(entry, "session", None)
         if session is None or base <= 0:
-            return base
+            return base, 0
         with session.flow_lock:
             sources = snapshot_player_modifier_sources(session)
         banned_ids = CharacterService._battleground_banned_status_effect_ids(
@@ -113,7 +122,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             load_status_modifier_catalog(server.static_database_path),
             sources,
         )
-        return modifiers.honor_for_event(base)
+        total = modifiers.honor_for_event(base)
+        match_honor = min(total, modifiers.honor_gain.apply(base))
+        return match_honor, total - match_honor
 
     # ------------------------------------------------------------------
     # rounds
@@ -144,13 +155,15 @@ class BattlegroundService(BattlegroundObjectiveService):
             # Keep the server's own idea of where this player is in step; the
             # client's next MoveCommand will confirm it.
             s.gameplay_spawn_position = entry.arena_position
-            # ForceTransform resolves its target in the current map's actor
-            # table. PlayerReady/NewPlayer registered the local player under
-            # this assigned world actor id; the self-scoped id 1 does not
-            # identify that actor on the arena map.
+            # ForceTransform on this map addresses the player's world actor
+            # by its generational ID. Actor-scoped HUD/status updates use the
+            # local-player alias instead; those are sent through their own
+            # paths below.
             actor_id = int(
                 getattr(s, "gameplay_remote_actor_id", 0)
-                or LOCAL_PLAYER_ACTOR_ID
+                or CharacterService._remote_actor_id(
+                    CharacterService._match_character_id(s) or 0
+                )
             )
             frame = getattr(s, "gameplay_coordinate_frame", None)
             if frame is not None:
@@ -213,15 +226,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             entry, has_details=False, values=(), field_25=False,
             field_39=False, field_38=False, field_3c=0xFF, shape_values=(),
         ) for entry in removed.values()))
-        server._send_pvp(
-            s,
-            encode_status_effect_batch(
-                value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-            ),
-            label="pvp-banned-status-groups",
+        CharacterService._send_battleground_status_effects(
+            server, s, value, label="pvp-banned-status-groups",
         )
-        if s.gameplay_presence_callback is not None:
-            s.gameplay_presence_callback(s, ("status_effects", (value,)))
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
         )
@@ -434,6 +441,7 @@ class BattlegroundService(BattlegroundObjectiveService):
         # recovery, unlike ordinary in-combat cooldown-reduction effects.
         definitions = _round_effects(str(server.static_database_path), start)
         tick = CharacterService._session_tick(s)
+        actor_id = CharacterService._respawn_actor_id(s)
         entries = []
         with s.flow_lock:
             if start:
@@ -454,7 +462,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                     effect_id=definition.effect_id, field_04=instance_id,
                     field_08=tick, field_0c=(tick + duration) & 0xFFFFFFFF,
                     field_10=duration, field_14=SERVER_TICKS_PER_SECOND,
-                    field_18=0, field_1c=PLAYER_LEVEL_CAP, field_20=LOCAL_PLAYER_ACTOR_ID,
+                    field_18=0, field_1c=PLAYER_LEVEL_CAP, field_20=actor_id,
                     field_25=False, field_26=False, field_39=False,
                     has_details=True, values=definition.values,
                 )
@@ -465,11 +473,38 @@ class BattlegroundService(BattlegroundObjectiveService):
                     )
         if entries:
             value = StatusEffect(False, tuple(entries))
-            server._send_pvp(s, encode_status_effect_batch(
-                value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-            ), label="pvp-round-effects")
-            if s.gameplay_presence_callback is not None:
-                s.gameplay_presence_callback(s, ("status_effects", (value,)))
+            CharacterService._send_battleground_status_effects(
+                server, s, value, label="pvp-round-effects",
+            )
+
+    @staticmethod
+    def _send_battleground_status_effects(server, s, value, *, label):
+        """Translate server PvP actor IDs to this client's local actor.
+
+        The shared combat simulation keys a participant by its generational
+        remote actor ID. Actor-scoped commands sent to that same participant's
+        client must instead target its local actor (1); presence remaps that
+        local reference back to the remote ID for opponents.
+        """
+
+        wire_value = StatusEffect(
+            value.clear_existing,
+            tuple(
+                replace(entry, field_20=LOCAL_PLAYER_ACTOR_ID)
+                for entry in value.entries
+            ),
+        )
+        server._send_pvp(
+            s,
+            encode_status_effect_batch(
+                wire_value, actor_id=LOCAL_PLAYER_ACTOR_ID,
+            ),
+            label=label,
+        )
+        if s.gameplay_presence_callback is not None:
+            s.gameplay_presence_callback(
+                s, ("status_effects", (wire_value,))
+            )
 
     @staticmethod
     def _apply_battleground_map_effects(server, s: Session) -> None:
@@ -489,6 +524,7 @@ class BattlegroundService(BattlegroundObjectiveService):
         )
         if not definitions:
             return
+        actor_id = CharacterService._respawn_actor_id(s)
         entries = []
         instance_ids = set()
         seen_effect_ids = set()
@@ -511,7 +547,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                 s.gameplay_next_status_effect_instance_id += 1
                 entry = map_status_effect_entry(
                     definition, instance_id=instance_id,
-                    actor_id=LOCAL_PLAYER_ACTOR_ID,
+                    actor_id=actor_id,
                 )
                 s.gameplay_persistent_status_effects[instance_id] = entry
                 instance_ids.add(instance_id)
@@ -520,11 +556,9 @@ class BattlegroundService(BattlegroundObjectiveService):
                 instance_ids
             )
         value = StatusEffect(False, tuple(entries))
-        server._send_pvp(s, encode_status_effect_batch(
-            value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-        ), label="pvp-map-effects")
-        if s.gameplay_presence_callback is not None:
-            s.gameplay_presence_callback(s, ("status_effects", (value,)))
+        CharacterService._send_battleground_status_effects(
+            server, s, value, label="pvp-map-effects",
+        )
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
         )
@@ -584,11 +618,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             entry, has_details=False, values=(), field_25=False,
             field_39=False, field_38=False, field_3c=0xFF, shape_values=(),
         ) for entry in removed.values()))
-        server._send_pvp(s, encode_status_effect_batch(
-            value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-        ), label="pvp-shadow-soul-cleanse")
-        if s.gameplay_presence_callback is not None:
-            s.gameplay_presence_callback(s, ("status_effects", (value,)))
+        CharacterService._send_battleground_status_effects(
+            server, s, value, label="pvp-shadow-soul-cleanse",
+        )
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
         )
@@ -622,11 +654,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             entry, has_details=False, values=(), field_25=False,
             field_39=False, field_38=False, field_3c=0xFF, shape_values=(),
         ) for entry in entries))
-        server._send_pvp(s, encode_status_effect_batch(
-            value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-        ), label="pvp-map-effects-cleanse")
-        if s.gameplay_presence_callback is not None:
-            s.gameplay_presence_callback(s, ("status_effects", (value,)))
+        CharacterService._send_battleground_status_effects(
+            server, s, value, label="pvp-map-effects-cleanse",
+        )
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
         )
@@ -724,11 +754,9 @@ class BattlegroundService(BattlegroundObjectiveService):
                 entry, has_details=False, values=(), field_25=False,
                 field_39=False, field_38=False, field_3c=0xFF, shape_values=(),
             ) for entry in removed))
-            server._send_pvp(s, encode_status_effect_batch(
-                value, actor_id=LOCAL_PLAYER_ACTOR_ID,
-            ), label="pvp-round-cleanse")
-            if s.gameplay_presence_callback is not None:
-                s.gameplay_presence_callback(s, ("status_effects", (value,)))
+            CharacterService._send_battleground_status_effects(
+                server, s, value, label="pvp-round-cleanse",
+            )
             CharacterService._refresh_player_combat_vitals(s)
 
     @staticmethod
@@ -792,9 +820,7 @@ class BattlegroundService(BattlegroundObjectiveService):
             s,
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(current_health, resource),
-                actor_id=(
-                    actor_id
-                ),
+                actor_id=LOCAL_PLAYER_ACTOR_ID,
             ),
             label="pvp-round-restore",
         )
@@ -1051,9 +1077,9 @@ class BattlegroundService(BattlegroundObjectiveService):
         # result panel opens; a drawn objective match names no winner.
         CharacterService._cleanup_match_objectives(server, match)
         over = encode_match_over(MatchOver(
-            # Retail's captured PVPMatchOver carries zero in this field. The
-            # match-local clock is not the client's tick base and can leave
-            # its result-state transition with an invalid timestamp.
+            # R225's captured retail MatchOver uses a zero tick here. The
+            # round clock is carried by MatchStart/MatchInfo, not this result
+            # transition packet.
             server_tick=0,
             winning_team=winning_team,
             flag=False,
@@ -1133,7 +1159,8 @@ class BattlegroundService(BattlegroundObjectiveService):
             server._send_pvp(
                 session,
                 encode_honor_points_changed(HonorPointsChanged(
-                    total, actor_id=LOCAL_PLAYER_ACTOR_ID
+                    total,
+                    actor_id=CharacterService._respawn_actor_id(session),
                 )),
                 label="pvp-honor-points",
             )
@@ -1250,6 +1277,34 @@ class BattlegroundService(BattlegroundObjectiveService):
         CharacterService._restore_battleground_mount(s)
         if match is None or character_id is None:
             CharacterService._clear_flag_carrier_effects(self, s)
+            if character_id is None or battleground_ruleset(
+                str(getattr(s, "gameplay_map", "") or "")
+            ) is None:
+                return
+            if getattr(s, "gameplay_match_queue_entry", None) is not None:
+                CharacterService._leave_match_queue(
+                    self, s, reason="leave battleground",
+                )
+            store = getattr(self, "account_store", None)
+            persisted = store.get(character_id) if store is not None else None
+            CharacterService._force_battleground_pvp(
+                self, s,
+                enabled=bool(getattr(persisted, "pvp_enabled", False)),
+            )
+            try:
+                CharacterService._begin_map_transfer(
+                    self,
+                    s,
+                    DEFAULT_GAMEPLAY_MAP,
+                    reason="pvp-leave",
+                    gameplay_switch=True,
+                )
+            except (OSError, ValueError) as exc:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] could not return character "
+                    f"{character_id} to {DEFAULT_GAMEPLAY_MAP}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
             return
         CharacterService._forfeit_battleground(
             self, match, character_id, reason=reason
@@ -1321,12 +1376,7 @@ class BattlegroundService(BattlegroundObjectiveService):
     # ------------------------------------------------------------------
 
     def _match_info_for(self, s: Session, match: PVPMatch) -> MatchInfo:
-        """Build the scoreboard as this viewer's client knows the actors.
-
-        Every client calls its own player actor 1 and knows its peers by the
-        remote actor ids presence handed out, so the rows cannot be shared
-        between viewers.
-        """
+        """Build scoreboard rows keyed by each player's arena actor ID."""
 
         viewer_id = CharacterService._match_character_id(s)
         with match.lock:
@@ -1338,11 +1388,9 @@ class BattlegroundService(BattlegroundObjectiveService):
             for team in range(match.team_count):
                 rows = []
                 for entry in match.team_members(team):
-                    # A row must never carry actor 0: the client resolves
-                    # these ids against its own actor table, and a departed
-                    # player still has to appear on the overview.
-                    # Match the actor table on this socket: our NewPlayer
-                    # assigns actor 1 locally, unlike retail's shared allocator.
+                    # R225's Score Overview looks up the local GamePlayer's
+                    # ID in these rows. NewPlayer assigns the same arena ID
+                    # that peers receive. Keep it after a player leaves too.
                     actor_id = int(
                         getattr(entry.session, "gameplay_remote_actor_id", 0)
                         or entry.actor_id
@@ -1350,9 +1398,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                             entry.character_id
                         )
                     )
-                    if entry.character_id == viewer_id:
-                        actor_id = LOCAL_PLAYER_ACTOR_ID
-                    honor = CharacterService._match_honor_earned(
+                    honor, guild_bonus = CharacterService._match_honor_breakdown(
                         self, entry, rounds,
                         match_won=(match.phase == MatchPhase.OVER
                                    and entry.team == match.winning_team),
@@ -1360,14 +1406,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                     rows.append(MatchPlayer(
                         actor_id=actor_id,
                         honor_total=honor,
-                        honor_rounds_won=(
-                            HONOR_PER_ROUND_WON * entry.rounds_won
-                        ),
-                        honor_participation=(
-                            HONOR_PER_ROUND_PLAYED * rounds
-                        ),
-                        honor_bonus=HONOR_PER_KILL * entry.kills,
-                        rounds_won=entry.rounds_won,
+                        guild_honor_bonus=guild_bonus,
                         kills=entry.kills,
                         deaths=entry.deaths,
                         damage_dealt=entry.damage_dealt,
@@ -1377,8 +1416,7 @@ class BattlegroundService(BattlegroundObjectiveService):
                             match, entry,
                         ),
                         support=0.0,
-                        # Career honor is retained as captured metadata;
-                        # honor_total above is the actual match payout.
+                        # Career honor is retained as captured metadata.
                         rating=entry.honor_at_start,
                         level=entry.level,
                         enemy=entry.team != viewer_team,

@@ -70,13 +70,30 @@ def test_rel225_standard_dungeons_keep_retail_entry_keys():
     assert all(key_id == "" for _row_id, key_id in rows)
 
 
-def test_heredur_tomb_keeps_its_retail_single_difficulty():
+def test_heredur_travel_item_exposes_r225_difficulties():
     conn = sqlite3.connect("data/db/static.db4")
     rows = conn.execute(
-        "SELECT Id, CAST(Difficulty AS INTEGER), KeyId, TeleportKeyId "
-        "FROM _Template_MapConfig WHERE MapTemplate='a0204_boss'"
+        "SELECT Id, CAST(Difficulty AS INTEGER), MapAccess, EventId, "
+        "MapStatusEffect, KeyId, TeleportKeyId "
+        "FROM _Template_MapConfig WHERE MapTemplate='a0204_boss' "
+        "ORDER BY CAST(Difficulty AS INTEGER)"
     ).fetchall()
-    assert rows == [("a0204_boss", 0, "", "boss_heredur_travelitem:1")]
+    assert len(rows) == 7
+    assert rows[0] == (
+        "a0204_boss", 0, "MapAccessWindow", "", "", "",
+        "boss_heredur_travelitem:1"
+    )
+    for difficulty, row in enumerate(rows[1:], start=1):
+        assert row == (
+            f"a0204_boss_{difficulty:02d}",
+            difficulty,
+            "MapAccessWindow",
+            "scaling_difficulty_unlock" if difficulty >= 4 else "",
+            "difficulty_mode" if difficulty >= 4 else "",
+            f"scaling_dungeon_boss_key_01:{difficulty}",
+            f"boss_heredur_travelitem:{difficulty + 1};"
+            f"scaling_dungeon_boss_key_01:{difficulty}",
+        )
 
 
 def test_rel225_two_hand_weapon_occupies_both_hands(monkeypatch):

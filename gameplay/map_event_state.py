@@ -158,6 +158,10 @@ _CHEST_TIER_MARKERS = ("_epic_", "_rare_", "_magic_")
 # Odds of a stacked amphora spot showing each variant, by keys per use:
 # free small, one-key normal, five-key golden (not from retail data).
 _CHEST_VARIANT_WEIGHTS = {0: 50, 1: 40, 5: 10}
+# Elemental lairs stack 5/25/100-lockpick chests on one transform. Those are
+# alternative rewards, not an amphora price ladder, so every tier gets an
+# equal share of the stable per-instance roll.
+_LOCKPICK_CHEST_KEY_ID = "lockpick"
 # Dungeons may repeat each herb and ore location across difficulty rows, but
 # a run should expose only a changing subset of the distinct client props.
 # Keep the selected count within this range so every run has useful resources
@@ -198,6 +202,26 @@ def map_key(value: object) -> str:
     """Normalize a map or access-group id the way signal rows name maps."""
 
     return _DIFFICULTY_SUFFIX.sub("", str(value or "").strip()).casefold()
+
+
+ELEMENTAL_SECRET_LAIR_MAP_IDS = frozenset({
+    "i0001_andermagic_small_dun", "i0002_andermagic_big_dun",
+    "i0003_fire_small_dun", "i0004_fire_big_dun",
+    "i0005_ice_small_dun", "i0006_ice_big_dun",
+    "i0007_lightning_small_dun", "i0008_lightning_big_dun",
+    "i0009_physical_small_dun", "i0010_physical_big_dun",
+    "i0011_poison_small_dun", "i0012_poison_big_dun",
+})
+SECRET_LAIR_LEADER_DUPLICATE_RADIUS = 2.5
+
+
+def is_secret_lair_leader(map_id: object, template_id: object) -> bool:
+    """Whether this is one of the elemental Secret Lair Guardian Leaders."""
+
+    return (
+        map_key(map_id) in ELEMENTAL_SECRET_LAIR_MAP_IDS
+        and "leader_guardian_" in str(template_id or "").casefold()
+    )
 
 
 @dataclass(frozen=True)
@@ -553,6 +577,34 @@ class GatedSpawnRow:
     variation_difficulty: int = 0
 
 
+def deduplicate_secret_lair_leader_spawn_rows(
+    map_id: object, rows: Iterable[GatedSpawnRow],
+) -> tuple[GatedSpawnRow, ...]:
+    """Keep only one Guardian Leader at each authored location in a lair."""
+
+    rows = tuple(rows)
+    if map_key(map_id) not in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+        return rows
+    leaders: list[tuple[float, float, float]] = []
+    result = []
+    radius = SECRET_LAIR_LEADER_DUPLICATE_RADIUS
+    for row in rows:
+        if not is_secret_lair_leader(map_id, row.template_id):
+            result.append(row)
+            continue
+        if any(
+            math.hypot(
+                float(row.position[0]) - position[0],
+                float(row.position[2]) - position[2],
+            ) < radius
+            for position in leaders
+        ):
+            continue
+        leaders.append(tuple(float(value) for value in row.position))
+        result.append(row)
+    return tuple(result)
+
+
 def select_variation_spawn_rows(
     rows: Iterable[GatedSpawnRow], difficulty: int,
 ) -> tuple[GatedSpawnRow, ...]:
@@ -716,6 +768,17 @@ def selected_map_difficulty(player) -> int:
         runtime = getattr(player, "gameplay_map_event_runtime", None)
         difficulty = int(getattr(runtime, "scaling_difficulty", 0) or 0)
     return max(0, difficulty)
+
+
+def map_variation_difficulty(map_id: str, difficulty: int) -> int:
+    """Translate map access difficulty to the authored MapVariation tier."""
+
+    selected = max(0, int(difficulty))
+    # Sacred Lair's normal and painful scenes are authored as MapVariation
+    # tiers 1 and 2, while MapConfig exposes them as difficulties 0 and 1.
+    if map_key(map_id) == "e_a0305_dun_sar_01":
+        return selected + 1
+    return selected
 
 
 def selected_map_level(player) -> int:
@@ -1757,6 +1820,13 @@ class MapEventRuntime:
     # Keep players inside a completed run, but stop new group members from
     # joining it. Their next entry should create a fresh map instance.
     run_completed: bool = False
+    # Elemental lairs place their kill-all chest in one of the rooms the
+    # character already cleared. Record kill positions and the choice so a
+    # repeated kill callback cannot publish a second chest.
+    secret_lair_clear_positions: list[tuple[float, float, float]] = field(
+        default_factory=list
+    )
+    secret_lair_clear_chest_position: tuple[float, float, float] | None = None
     map_access_kill_count: int = 0
     map_access_killed_monster_ids: set[int] = field(default_factory=set)
     map_access_unlock_sent: bool = False
@@ -1953,7 +2023,12 @@ class MapEventRuntime:
                 if not bloodshed_only_template(row.template_id)
                 or int(self.scaling_difficulty) >= BLOODSHED_DIFFICULTY
             ),
-            self.scaling_difficulty,
+            map_variation_difficulty(
+                self.map_id, self.scaling_difficulty,
+            ),
+        )
+        selected = deduplicate_secret_lair_leader_spawn_rows(
+            self.map_id, selected,
         )
 
         if map_key(self.map_id) == "pw001_grimmagstone_01_dun":
@@ -2272,11 +2347,13 @@ class MapEventRuntime:
         """Keep one scene amphora per authored spot.
 
         Event maps stack a spot's variants on one transform (normal and
-        golden; small, normal and golden) and retail showed one of them:
-        on e_dra_03_dun_01 it published only the normal amphora of a
-        normal/golden pair (2026-10-28 capture). The pick is weighted by key
-        cost and stable per instance and spot. Cursed amphorae have no loot
-        list, so they are never published and never chosen.
+        golden; small, normal and golden; or the 5/25/100-lockpick chests in
+        the elemental lairs) and retail showed one of them: on e_dra_03_dun_01
+        it published only the normal amphora of a normal/golden pair
+        (2026-10-28 capture). The pick is weighted by key cost for amphorae,
+        equally weighted for lockpick chests, and stable per instance and
+        spot. Cursed amphorae have no loot list, so they are never published
+        and never chosen.
         """
 
         selected = []
@@ -2303,13 +2380,19 @@ class MapEventRuntime:
                 selected.append(members[0])
                 continue
             members.sort(key=lambda value: value.row_id)
-            weights = [
-                _CHEST_VARIANT_WEIGHTS.get(
-                    min(int(value.key_amount), 5) if value.key_id else 0,
-                    _CHEST_VARIANT_WEIGHTS[5],
-                )
+            if all(
+                str(value.key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
                 for value in members
-            ]
+            ):
+                weights = [1] * len(members)
+            else:
+                weights = [
+                    _CHEST_VARIANT_WEIGHTS.get(
+                        min(int(value.key_amount), 5) if value.key_id else 0,
+                        _CHEST_VARIANT_WEIGHTS[5],
+                    )
+                    for value in members
+                ]
             selected.append(random.Random(
                 f"{self.instance_key}:chest:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
             ).choices(members, weights=weights)[0])

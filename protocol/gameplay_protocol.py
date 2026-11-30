@@ -1658,7 +1658,99 @@ def encode_status_effect(
     return writer.finish()
 
 
-def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
+# The wire guard below is a boundary repair, not an error: a level-55 effect is
+# clamped to the client's causer-level cap and a five-value modifier is cut to
+# the three slots the R225 reader can consume. Almost every effect of a
+# max-level character trips it, so a per-entry trace buries the rest of the log
+# under ~250 identical lines on every map entry. Entries are therefore counted
+# into one report and printed once per encoded body (or once per batch).
+_WIRE_GUARD_TRACE_ENV = "DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL"
+_WIRE_GUARD_LOG_PATH = ("data", "diagnostics", "status-effect-causer-level.log")
+_WIRE_GUARD_ID_SAMPLE = 8
+
+
+def _wire_guard_verbose() -> bool:
+    """True when the full per-entry trace is requested for off-box analysis."""
+
+    return (
+        os.getenv(_WIRE_GUARD_TRACE_ENV, "").strip().casefold()
+        in {"1", "true", "yes", "on"}
+    )
+
+
+def _new_wire_guard_report() -> dict:
+    return {
+        "bodies": 0,
+        "effects": 0,
+        "clamped": 0,
+        "truncated": 0,
+        "levels": {},
+        "widths": {},
+        "ids": [],
+    }
+
+
+def _wire_guard_pairs(counts: dict) -> str:
+    if not counts:
+        return "-"
+    return ",".join(
+        f"{source}->{wire}x{count}"
+        for (source, wire), count in sorted(counts.items())
+    )
+
+
+def _wire_guard_effect_ids(ids: list[int]) -> str:
+    sample = ids[:_WIRE_GUARD_ID_SAMPLE]
+    rendered = ",".join(str(int(effect_id)) for effect_id in sample)
+    extra = len(ids) - len(sample)
+    return f"{rendered} (+{extra} more)" if extra > 0 else rendered
+
+
+def _append_wire_guard_log(line: str) -> None:
+    try:
+        trace_path = Path(__file__).resolve().parents[1].joinpath(
+            *_WIRE_GUARD_LOG_PATH
+        )
+        trace_path.parent.mkdir(parents=True, exist_ok=True)
+        with trace_path.open("a", encoding="utf-8") as trace_file:
+            trace_file.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _flush_wire_guard_report(report: dict, *, verbose: bool) -> None:
+    """Emit at most one summary line for everything counted in ``report``."""
+
+    if not report or (not report["clamped"] and not report["truncated"]):
+        return
+    trace_line = (
+        "[StatusEffectWireGuard] "
+        f"bodies={int(report['bodies'])} "
+        f"effects={int(report['effects'])} "
+        f"clamped={int(report['clamped'])} "
+        f"truncated={int(report['truncated'])} "
+        f"cap={STATUS_EFFECT_CAUSER_LEVEL_CAP} "
+        f"levels={_wire_guard_pairs(report['levels'])} "
+        f"values={_wire_guard_pairs(report['widths'])} "
+        f"effect_ids={_wire_guard_effect_ids(report['ids'])}"
+    )
+    _append_wire_guard_log(trace_line)
+    print(trace_line)
+    report.clear()
+    report.update(_new_wire_guard_report())
+
+
+def _write_status_effect_body(
+    writer: BitWriter,
+    value: StatusEffect,
+    *,
+    report: dict | None = None,
+) -> None:
+    verbose = _wire_guard_verbose()
+    owns_report = report is None
+    if report is None:
+        report = _new_wire_guard_report()
+    report["bodies"] = int(report["bodies"]) + 1
     writer.write_bool(value.clear_existing)
     writer.write_uint32_le(len(value.entries))
     for entry in value.entries:
@@ -1678,7 +1770,8 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
         # abort the client while applying either the init snapshot or a live
         # status update. Keep the on-wire causer level valid at this shared
         # serialization boundary.
-        causer_level = int(entry.field_1c)
+        source_causer_level = int(entry.field_1c)
+        causer_level = source_causer_level
         values = entry.values[:3]
         if causer_level > 65535:
             # An actor ID in this field cannot be reconstructed into its
@@ -1689,12 +1782,22 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
             causer_level = min(
                 STATUS_EFFECT_CAUSER_LEVEL_CAP, max(1, causer_level)
             )
-        trace_all_causer_levels = (
-            os.getenv("DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL", "")
-            .strip()
-            .casefold() in {"1", "true", "yes", "on"}
-        )
-        if trace_all_causer_levels or causer_level != int(entry.field_1c) or len(entry.values) > len(values):
+        report["effects"] = int(report["effects"]) + 1
+        level_repaired = causer_level != source_causer_level
+        values_truncated = len(entry.values) > len(values)
+        if level_repaired:
+            report["clamped"] = int(report["clamped"]) + 1
+            pair = (source_causer_level, causer_level)
+            report["levels"][pair] = report["levels"].get(pair, 0) + 1
+        if values_truncated:
+            report["truncated"] = int(report["truncated"]) + 1
+            width = (len(entry.values), len(values))
+            report["widths"][width] = report["widths"].get(width, 0) + 1
+        if int(entry.effect_id) not in report["ids"]:
+            report["ids"].append(int(entry.effect_id))
+        if verbose:
+            # Per-entry detail only on request; the summary line below carries
+            # the same information as counts for the default log.
             trace_line = (
                 "[StatusEffectWireGuard] "
                 f"time={datetime.now().astimezone().isoformat(timespec='milliseconds')} "
@@ -1704,25 +1807,14 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
                 f"expires_tick={int(entry.field_0c) & 0xFFFFFFFF} "
                 f"duration_ticks={int(entry.field_10)} "
                 f"stack_index={int(entry.field_18)} "
-                f"causer_level={int(entry.field_1c)} "
+                f"causer_level={source_causer_level} "
                 f"wire_causer_level={causer_level} "
                 f"actor_context={int(entry.field_20)} "
                 f"details={bool(entry.has_details)} "
                 f"values_count={len(entry.values)} "
                 f"wire_values_count={len(values)}"
             )
-            try:
-                trace_path = (
-                    Path(__file__).resolve().parents[1]
-                    / "data"
-                    / "diagnostics"
-                    / "status-effect-causer-level.log"
-                )
-                trace_path.parent.mkdir(parents=True, exist_ok=True)
-                with trace_path.open("a", encoding="utf-8") as trace_file:
-                    trace_file.write(trace_line + "\n")
-            except OSError:
-                pass
+            _append_wire_guard_log(trace_line)
             print(trace_line)
         for number in (
             entry.field_04,
@@ -1760,6 +1852,8 @@ def _write_status_effect_body(writer: BitWriter, value: StatusEffect) -> None:
                 raise ValueError("StatusEffect default branch cannot carry shape values")
         elif entry.values or entry.shape_values:
             raise ValueError("StatusEffect without details cannot carry detail values")
+    if owns_report:
+        _flush_wire_guard_report(report, verbose=verbose)
 
 
 def _read_status_effect_body(reader: BitReader) -> StatusEffect:
@@ -3771,6 +3865,9 @@ def encode_status_effect_command_batch(
         raise ValueError("StatusEffectCommandBatch requires at least one command")
     writer = BitWriter()
     writer.write_uint8(0x85)
+    # One report for the whole batch: a multi-actor refresh is still a single
+    # log line.
+    guard_report = _new_wire_guard_report()
     for index, command in enumerate(value.commands):
         if not isinstance(command, StatusEffectServerCommand):
             raise TypeError(
@@ -3780,9 +3877,10 @@ def encode_status_effect_command_batch(
         if index:
             writer.write_uint8(0xFF)
         writer.write_bytes(STATUS_EFFECT_COMMAND.to_bytes(2, "little"))
-        _write_status_effect_body(writer, command.value)
+        _write_status_effect_body(writer, command.value, report=guard_report)
         writer.write_uint32_le(command.actor_id)
     writer.write_uint8(0xFF)
+    _flush_wire_guard_report(guard_report, verbose=_wire_guard_verbose())
     return writer.finish()
 
 

@@ -163,7 +163,12 @@ def _default_config() -> dict:
         "boss_drops": dict(DEFAULT_BOSS_DROPS_CONFIG),
         "rank_guaranteed_drops": _parse_rank_guaranteed_drops(None),
         "region_drops": {},
-        "elite_population": {"base": 10, "per_difficulty": 2, "leaders_per_two_difficulties": 1, "leaders_base": 1},
+        "elite_population": {
+            "base": 10,
+            "per_difficulty": 2,
+            "leaders_per_two_difficulties": 1,
+            "leaders_base": 1,
+        },
         "gem_drops": dict(DEFAULT_GEM_DROPS),
     }
 

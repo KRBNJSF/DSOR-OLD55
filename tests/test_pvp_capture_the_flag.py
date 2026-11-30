@@ -212,7 +212,10 @@ class CaptureTheFlagMatchTests(unittest.TestCase):
         CharacterService._send_match_info(self.server, carrier, self.match)
         info = decode_match_info(*carrier.recorder.find(PVP_MATCH_INFO_COMMAND))
         self.assertEqual([team.rounds_won for team in info.teams], [0, 1])
-        carrier_row = next(row for team in info.teams for row in team.players if row.actor_id == 1)
+        carrier_row = next(
+            row for team in info.teams for row in team.players
+            if row.actor_id == carrier.gameplay_remote_actor_id
+        )
         self.assertEqual(carrier_row.score, 1)
 
     def test_pickup_request_takes_the_flag_without_touching_inventory(self):

@@ -255,6 +255,17 @@ class LocalMapExit:
 
 
 @dataclass(frozen=True)
+class LocalItemSpawnPoint:
+    """One immediately spawned item authored in the map database."""
+
+    instance_id: str
+    item_template_id: str
+    position: tuple[float, float, float]
+    spawn_count: int
+    respawn_time: float
+
+
+@dataclass(frozen=True)
 class MapCoordinateFrame:
     """Convert absolute map-world positions to quantized MoveCommand space.
 
@@ -691,6 +702,63 @@ def _transform(value: bytes) -> tuple[tuple[float, float, float], float]:
     position = (matrix[12], matrix[13], matrix[14])
     rotation = math.atan2(matrix[8], matrix[0])
     return position, rotation
+
+
+@_memoized_map_loader
+def load_local_item_spawn_points(
+    static_database_path: str | Path,
+    map_id: str,
+    *,
+    active_event_flags: frozenset[str] = frozenset(),
+) -> tuple[LocalItemSpawnPoint, ...]:
+    """Load active, immediate health-globe spawns from a map database."""
+
+    path = map_database_path(static_database_path, map_id)
+    database = _open_read_only(path)
+    try:
+        enabled_event_sets = _enabled_event_set_ids(
+            database,
+            active_local_map_event_flags(map_id, active_event_flags),
+            map_id=map_id,
+        )
+        try:
+            rows = tuple(database.execute(
+                """
+                SELECT _ID, ItemTemplateId, Transform, EventSetRow,
+                       SpawnImmediately, SpawnCount, RespawnTime
+                FROM _Instance_ItemSpawnPoint
+                WHERE ItemTemplateId LIKE 'healthglobe_%'
+                ORDER BY rowid
+                """
+            ))
+        except sqlite3.OperationalError:
+            return ()
+        result = []
+        for row in rows:
+            event_set_row = int(row[3] if row[3] is not None else -1)
+            if event_set_row >= 0 and event_set_row not in enabled_event_sets:
+                continue
+            if not bool(row[4]):
+                continue
+            template_id = str(row[1] or "").strip()
+            if not template_id:
+                continue
+            try:
+                position, _rotation = _transform(bytes(row[2]))
+            except (TypeError, ValueError):
+                continue
+            result.append(LocalItemSpawnPoint(
+                instance_id=str(row[0] or ""),
+                item_template_id=template_id,
+                position=position,
+                # SpawnImmediately creates one visible item at map entry,
+                # including rows whose SpawnCount is zero.
+                spawn_count=max(1, int(row[5] or 0)),
+                respawn_time=max(0.0, float(row[6] or 0.0)),
+            ))
+        return tuple(result)
+    finally:
+        database.close()
 
 
 @_memoized_map_loader
@@ -1817,6 +1885,24 @@ _NATIVE_SCENE_EXIT_TARGETS = {
 }
 
 
+@lru_cache(maxsize=128)
+def _scene_exit_event_sets(path: Path, mtime_ns: int) -> dict[bytes, int]:
+    """Read the EventSet rows associated with the scene's exit GUIDs."""
+
+    del mtime_ns  # Invalidate the lookup when the client replaces its map DB.
+    try:
+        with closing(_open_read_only(path)) as db:
+            return {
+                bytes(guid): int(event_set_row)
+                for guid, event_set_row in db.execute(
+                    'SELECT Guid, COALESCE(EventSetRow, -1) '
+                    'FROM _Instance_InteractExit WHERE length(Guid)=16'
+                )
+            }
+    except (OSError, sqlite3.Error):
+        return {}
+
+
 def native_scene_exit_variation_entries(
     map_id: str,
     exits: tuple[LocalMapExit, ...],
@@ -1863,11 +1949,8 @@ def native_scene_exit_variation_entries(
         except (OSError, ValueError):
             variation_nodes = {}
             chosen_tiers = {}
-    return tuple(
-        VariationInfoEntry(
-            definition.instance_guid,
-            definition.event_set_row,
-        )
+    native_exits = tuple(
+        definition
         for definition in exits
         if (
             definition.active
@@ -1891,6 +1974,23 @@ def native_scene_exit_variation_entries(
                 or definition.name.casefold() == "f4102_exit_to_f4201"
             )
         )
+    )
+    scene_event_sets = {}
+    if native_exits and map_db_path is not None:
+        path = Path(map_db_path)
+        try:
+            scene_event_sets = _scene_exit_event_sets(path, path.stat().st_mtime_ns)
+        except OSError:
+            pass
+    # Keep the server's EventSet for authoritative availability. The client
+    # resolves VariationInfo against the same scene DB as the exit GUID. In
+    # PW Heredur, BOSS_death is row 124 on the server and 129 in that scene.
+    return tuple(
+        VariationInfoEntry(
+            definition.instance_guid,
+            scene_event_sets.get(definition.instance_guid, definition.event_set_row),
+        )
+        for definition in native_exits
     )
 
 

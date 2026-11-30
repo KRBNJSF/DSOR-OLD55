@@ -12,9 +12,8 @@ from dso_server.protocol.inventory_codec import (
 )
 from dso_server.protocol.player_init_protocol import ItemCustomization
 
-MAX_BANK_STORAGE_SLOTS = (
-    R225_MAX_BANK_STORAGE_SLOTS
-)
+MAX_BANK_STORAGE_SLOTS = R225_MAX_BANK_STORAGE_SLOTS
+_PREVIOUS_R225_MAX_BANK_STORAGE_SLOTS = 135
 
 
 def load_skin_unlock_customizations(
@@ -85,11 +84,14 @@ def repair_skin_source_inventory(
         database.close()
 
     source_templates = {str(row[2]) for row in rows if row[2]}
-    # The client asserts when bank storage exceeds its fixed native limit.
-    # Repair any capacity/allocation written by the earlier implementation.
-    inventory.bank_storage_size = min(
-        max(0, int(inventory.bank_storage_size)), MAX_BANK_STORAGE_SLOTS
-    )
+    # Earlier builds omitted the five base slots and capped the bank at 135,
+    # leaving Box VII's last row disabled. Promote that old maximum in saved
+    # inventories, then keep other purchased capacities within the native cap.
+    bank_storage_size = max(0, int(inventory.bank_storage_size))
+    if (bank_storage_size == _PREVIOUS_R225_MAX_BANK_STORAGE_SLOTS
+            and inventory.bank_storage_upgrade >= 27):
+        bank_storage_size = MAX_BANK_STORAGE_SLOTS
+    inventory.bank_storage_size = min(bank_storage_size, MAX_BANK_STORAGE_SLOTS)
     inventory.storage_a8 = {
         item_id: slot
         for item_id, slot in inventory.storage_a8.items()

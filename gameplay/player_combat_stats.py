@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -1684,6 +1685,16 @@ def _combine_damage_layers(
     return equipment, total
 
 
+# Fraction of the level power curve's excess over 1.0 that the client's
+# character sheet actually applies to the health pool. The curve
+# (_Template_DmgLvlCurves.BasePowerFactorRelative) names 1.55 at level 55, but
+# a character whose raw pool is 115120.187 showed 155401 and, with its pet
+# dismissed (raw 102087.713), 137809: x1.349908 in both states. Keeping the
+# remainder as an excess factor leaves level 61+ alone, where the curve has no
+# row and resolves to 1.0.
+_VITALITY_EXCESS_FACTOR = 0.636191
+
+
 def _calculate_vitality(
     database: StaticPlayerCombatDatabase,
     *,
@@ -1784,12 +1795,33 @@ def _calculate_vitality(
         * max(0.0, 1.0 + health_relative)
         * health_set_multipliers
     )
+    base_pool = database.base_health(class_name, level)
     vitality_scale = database.progression_factor(level, "BasePowerFactorRelative")
     if vitality_scale > 1.0:
-        # In Release 225_13 (Level 55 cap), the client attribute engine evaluates
-        # player vitality scaled against the level power curve (evaluating to 181857 at level 55):
-        raw_health *= vitality_scale * (181857.0 / (116996.2838 * 1.5499999523162842))
+        # The client's attribute engine scales the pool by the level power
+        # curve, but only part of its excess over 1.0 reaches the sheet.
+        # Measured on a level 55 character whose raw pool is 115120.187 with
+        # its pet summoned and 102087.713 with the pet dismissed: the sheet
+        # showed 155401 and 137809, i.e. x1.349908 in both states, while the
+        # curve names 1.55. Scaling the excess rather than the whole curve
+        # keeps level 61+ (where _Template_DmgLvlCurves has no row and the
+        # factor is 1.0) and the level 100 sheet untouched.
+        raw_health *= 1.0 + (vitality_scale - 1.0) * _VITALITY_EXCESS_FACTOR
     maximum_health = max(1, int(round(raw_health)))
+    # Opt-in: the pool is recomputed on every buff-stack change, so this line
+    # is too noisy to leave on. DSO_VITALS_TRACE=1 turns it on.
+    if os.getenv("DSO_VITALS_TRACE") == "1":
+        # The HUD maximum is the client's own recomputation. When it disagrees
+        # with this pool the globe shows current above max, so print every
+        # input of the pool on one line: the divergence is then attributable
+        # without a debugger.
+        print(
+            f"[Vitals] pool class={class_name} level={level} "
+            f"base={base_pool:.3f} items={float(equipped_item_health):.3f} "
+            f"absolute={health_absolute:.3f} relative={health_relative:.6f} "
+            f"set_multipliers={health_set_multipliers:.6f} "
+            f"vitality={vitality_scale:.6f} max_health={maximum_health}"
+        )
     maximum_resource = max(
         1,
         int(round(

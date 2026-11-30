@@ -44,6 +44,15 @@ from dso_server.gameplay.stickerbook_state import (
 from dso_server.services.recipe_progression import validate_crafting_recipe_access
 
 
+# An actor-zero NPCRequest carries no identity: the client uses it for a scene
+# NPC it has no network actor for, so the target has to be guessed from the
+# player's position. The guess keeps the normal interaction range as its gate;
+# the candidate set is the whole scene catalog, not just the registered NPCs,
+# because a row an event set gates out is exactly the kind the client cannot
+# name.
+_ACTOR_ZERO_ACTIVE_RADIUS = 8.0
+
+
 class InventoryInteractionService:
     @staticmethod
     def _inventory_actor_id(s: Session) -> int:
@@ -673,8 +682,8 @@ class InventoryInteractionService:
                     )
             return result
         # Static-scene NPCs may request their role with actor zero before
-        # their dynamic actor is attached. Prefer the normal close-range
-        # lookup first.
+        # their dynamic actor is attached. The request carries no identity, so
+        # the answer is the nearest authored NPC row to the player.
         with s.flow_lock:
             encounter = s.gameplay_monster_encounter
             last_move = s.gameplay_last_move
@@ -695,7 +704,77 @@ class InventoryInteractionService:
             )
 
         definition = min(definitions, key=distance, default=None)
-        if definition is not None and distance(definition) <= 8.0:
+        # The client names a scene NPC with actor zero exactly when it has no
+        # actor of its own for it, so an event set the active catalog drops (the
+        # event herald, a questgiver for an unopened map) can never be resolved
+        # from that list. Worse, when a registered NPC happens to stand closer
+        # the active list answers with the wrong role. Merge the whole scene
+        # catalog into the same proximity search: the nearest authored row wins,
+        # and because every registered row is already in it, any answer the
+        # client could match by actor id stays exactly what it was.
+        try:
+            map_id = s.gameplay_map or DEFAULT_GAMEPLAY_MAP
+            runtime = getattr(s, "gameplay_map_event_runtime", None)
+            defended = set()
+            if runtime is not None:
+                with runtime.lock:
+                    defended = {
+                        int(run.npc_actor_id)
+                        for run in getattr(runtime, "holdgrounds", {}).values()
+                        if not run.stopped
+                    }
+            scene = load_local_npc_definitions(
+                self.static_database_path, map_id,
+                include_inactive_event_sets=True,
+            )
+            scene = select_local_npc_difficulty_variants(
+                scene,
+                max(
+                    int(getattr(s, "gameplay_map_difficulty", 0) or 0),
+                    int(getattr(runtime, "scaling_difficulty", 0) or 0),
+                ),
+            )
+            scene = tuple(
+                candidate for candidate in scene
+                if int(local_npc_actor_id(candidate)) not in defended
+            )
+            scene_nearest = min(scene, key=distance, default=None)
+            if scene_nearest is not None and (
+                definition is None
+                or distance(scene_nearest) < distance(definition)
+            ):
+                definition = scene_nearest
+        except Exception as exc:
+            if NPC_TRACE:
+                print(
+                    f"[NPC-TRACE] actor-zero scene merge failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+        if NPC_TRACE:
+            # A rejected actor-zero request is otherwise silent: the gate is
+            # the only record of how far the click was from every candidate.
+            nearest = sorted(
+                ((distance(candidate), candidate) for candidate in definitions),
+                key=lambda item: item[0],
+            )[:3]
+            print(
+                "[NPC-TRACE] actor zero proximity: player="
+                f"{tuple(round(value, 2) for value in player_position)} "
+                f"nearest_active="
+                f"{[(round(value, 2), item.template_id) for value, item in nearest]} "
+                f"gate={_ACTOR_ZERO_ACTIVE_RADIUS:g}"
+            )
+            if definition is not None:
+                print(
+                    "[NPC-TRACE] actor zero candidate: "
+                    f"{definition.template_id!r} at "
+                    f"{distance(definition):.2f}m "
+                    f"(registered={definition in definitions})"
+                )
+        if (
+            definition is not None
+            and distance(definition) <= _ACTOR_ZERO_ACTIVE_RADIUS
+        ):
             return definition
 
         try:

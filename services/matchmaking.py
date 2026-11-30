@@ -245,12 +245,42 @@ class MatchmakingService:
                 reason=f"unsupported mode {request.match_mode}",
             )
             return
-        if getattr(s, "gameplay_match", None) is not None:
-            CharacterService._reject_match_queue(
-                self, s, request.match_mode,
-                reason="already in a battleground",
+        registry = CharacterService._matchmaking_registry(self)
+        current_match = getattr(s, "gameplay_match", None)
+        if current_match is not None:
+            with current_match.lock:
+                if current_match.phase not in (
+                    MatchPhase.OVER, MatchPhase.CANCELLED,
+                ):
+                    ended_match = False
+                    no_players_left = False
+                else:
+                    ended_match = True
+                    old_entry = current_match.participant(character_id)
+                    if old_entry is not None:
+                        old_entry.left = True
+                        if old_entry.session is s:
+                            old_entry.session = None
+                    no_players_left = not any(
+                        entry.session is not None and not entry.left
+                        for entry in current_match.participants
+                    )
+            if not ended_match:
+                CharacterService._reject_match_queue(
+                    self, s, request.match_mode,
+                    reason="already in a battleground",
+                )
+                return
+            with s.flow_lock:
+                if s.gameplay_match is current_match:
+                    s.gameplay_match = None
+                    s.gameplay_match_team = None
+            if no_players_left:
+                registry.retire(current_match.match_id)
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] character {character_id} "
+                f"re-queued after finished PvP match {current_match.match_id}"
             )
-            return
         party = (s,)
         if int(request.queue_kind) == QUEUE_KIND_GROUP:
             party = CharacterService._queue_party_sessions(
@@ -269,7 +299,6 @@ class MatchmakingService:
                 )
                 return
         party_id = next(_PARTY_IDS) if len(party) > 1 else 0
-        registry = CharacterService._matchmaking_registry(self)
         joined_at = time.perf_counter()
         entries = []
         for member in party:
@@ -924,8 +953,9 @@ class MatchmakingService:
             s.gameplay_match_team = entry.team
         CharacterService._suppress_battleground_mount_pet(s)
         CharacterService._suppress_battleground_banned_effects(self, s)
-        # The battleground id itself already went out ahead of the
-        # initialization batch; see _announce_battleground.
+        # SetBattlegroundId and MatchDescription were already sent at the head
+        # of the initialization batch; do not repeat that state transition
+        # while rebinding the newly loaded socket.
         CharacterService._force_battleground_pvp(self, s)
         # Shadow Soul summons are retired at match start; clear their separate
         # permanent buff now so it cannot linger after the pet disappears.
@@ -961,6 +991,9 @@ class MatchmakingService:
         """
 
         tick = CharacterService._session_tick(s)
+        # The command is sent to this client's own player; the generational
+        # remote id is reserved for peers receiving the presence broadcast.
+        actor_id = LOCAL_PLAYER_ACTOR_ID
         with s.flow_lock:
             s.gameplay_pvp_enabled = bool(enabled)
             request = PVPFlag(bool(enabled), tick)
@@ -968,7 +1001,7 @@ class MatchmakingService:
         self._send_pvp(
             s,
             encode_pvp_flag_response(
-                request, actor_id=LOCAL_PLAYER_ACTOR_ID
+                request, actor_id=actor_id
             ),
             label="pvp-battleground-flag",
         )

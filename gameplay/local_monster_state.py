@@ -73,6 +73,9 @@ from dso_server.gameplay.boss_balance import (
     normalize_boss_player_count,
 )
 from dso_server.gameplay.map_event_state import (
+    ELEMENTAL_SECRET_LAIR_MAP_IDS,
+    SECRET_LAIR_LEADER_DUPLICATE_RADIUS,
+    is_secret_lair_leader,
     load_map_event_content,
     load_map_signal_catalog,
 )
@@ -465,6 +468,18 @@ PARALLEL_WORLD_SPAWN_AREA_DENSITY_SCALE = max(
 SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
     0, int(os.environ.get("DSO_SPAWN_AREA_MAX_TOTAL_MONSTERS", "162"))
 )
+# Sacred Lair runs are compact event instances. Keep their full authored plus
+# density population below the larger general-map cap so density areas cannot
+# crowd the fixed encounter groups.
+SACRED_LAIR_MAP_IDS = frozenset({
+    "e_a0300_citypastures_sar_01",
+    "e_a0302_dun_sar_04",
+    "e_a0305_dun_sar_01",
+    "e_a0306_dun_sar_04",
+    "e_a0500_dun_sar_05",
+    "e_b1201_pve_sar_02",
+})
+SACRED_LAIR_MAX_TOTAL_MONSTERS = 120
 PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
     0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "250"))
 )
@@ -1907,6 +1922,8 @@ _RUNTIME_SKILL_ROW_QUERY = """
 def _load_runtime_template(
     static_database_path: Path,
     template_id: str,
+    *,
+    activate_static_strategy: bool = False,
 ) -> tuple[
     tuple[MonsterAttackDefinition, ...],
     float,
@@ -1948,6 +1965,15 @@ def _load_runtime_template(
             )
             skill_resource_id = skill_resource_id.strip()
             if not skill_resource_id:
+                continue
+            if (
+                str(template_id).casefold() == "boss_mortis_phase2"
+                and skill_resource_id.casefold() == "boss05phase2killall"
+            ):
+                # This is the authored victory/kill-all sequence, not a
+                # repeatable combat attack. Running it autonomously reapplies
+                # boss05_killall_effect (movement and skills disabled) every
+                # few seconds and leaves the phase-2 boss without a target.
                 continue
             skill_row = database.execute(
                 _RUNTIME_SKILL_ROW_QUERY, (skill_resource_id,),
@@ -2207,6 +2233,14 @@ def _load_runtime_template(
         "sleeplessstaticstrategy", "boss04strategy",
         "boss03strategy",
     }
+    if activate_static_strategy:
+        # Elemental Secret Lair Guardian Leaders use this strategy on their
+        # low-tier template even though the authored template has movement
+        # skills and a nonzero RunSpeed.
+        static_strategies.discard("sleeplessstaticstrategy")
+    aggro_range = max(0.0, float(movement_row[1]))
+    if activate_static_strategy:
+        aggro_range = max(20.0, aggro_range)
     if pvp_progression:
         # The spawners' NoTurnNoTargetStaticStrategy is a fixed structure.
         static_strategies = static_strategies | {"noturnnotargetstaticstrategy"}
@@ -2217,7 +2251,7 @@ def _load_runtime_template(
             if str(movement_row[10]).casefold() in static_strategies
             else max(0.1, float(movement_row[0]))
         ),
-        max(0.0, float(movement_row[1])),
+        aggro_range,
         max(
             0.1,
             float(movement_row[2]),
@@ -2226,11 +2260,11 @@ def _load_runtime_template(
         ),
         max(0.05, float(movement_row[4])),
         max(
-            float(movement_row[1]),
+            aggro_range,
             float(movement_row[5] or 0.0),
         ),
         max(
-            max(float(movement_row[1]), 1.0),
+            max(aggro_range, 1.0),
             float(movement_row[6] or 0.0),
         ),
         max(0.0, float(movement_row[11])),
@@ -2243,10 +2277,15 @@ def _load_runtime_definition(
     actor_id: int,
     *,
     stationary: bool = False,
+    activate_static_strategy: bool = False,
 ) -> MonsterRuntimeDefinition | None:
     """Resolve movement and all usable autonomous attacks for a monster."""
 
-    values = _load_runtime_template(static_database_path, str(template_id))
+    values = _load_runtime_template(
+        static_database_path,
+        str(template_id),
+        activate_static_strategy=activate_static_strategy,
+    )
     if values is None:
         # Damage dolls and mounted aura-only devices intentionally have no
         # Skills. Keep their authored actor/permanent effects in the world
@@ -2800,8 +2839,12 @@ def _load_spawn_areas(
             )
     except sqlite3.Error:
         pass
+    from dso_server.gameplay.map_event_state import map_variation_difficulty
+
     return _select_spawn_area_variants(
-        tuple(result), scaling_difficulty, difficulty_variations,
+        tuple(result),
+        map_variation_difficulty(map_id, scaling_difficulty),
+        difficulty_variations,
     )
 
 
@@ -3415,6 +3458,7 @@ def _load_dynamic_monster_encounter(
         )
         from dso_server.gameplay.map_event_state import (
             map_difficulty_variations,
+            map_variation_difficulty,
             selected_variation_tier,
         )
         variation_path = (
@@ -3426,7 +3470,10 @@ def _load_dynamic_monster_encounter(
         for family, tier in difficulty_variations.values():
             variation_tiers.setdefault(int(family), set()).add(int(tier))
         chosen_variation_tiers = {
-            family: selected_variation_tier(tiers, scaling_difficulty)
+            family: selected_variation_tier(
+                tiers,
+                map_variation_difficulty(map_id, scaling_difficulty),
+            )
             for family, tiers in variation_tiers.items()
         }
         authored_fixed_rows = tuple(database.execute(
@@ -3660,6 +3707,7 @@ def _load_dynamic_monster_encounter(
     occupied_positions: dict[
         tuple[int, int], list[tuple[float, float, float]]
     ] = {}
+    secret_lair_leader_positions: list[tuple[float, float, float]] = []
     used_actor_ids: set[int] = set()
     actor_base = map_monster_actor_base(
         map_id, static_database_path=static_database_path,
@@ -3717,6 +3765,7 @@ def _load_dynamic_monster_encounter(
         respawn_delay_seconds: float = 0.0,
         respawn_event_set_row: int = -1,
     ) -> bool:
+        secret_lair_leader = is_secret_lair_leader(map_id, template_id)
         keep_story_boss_at_authored_position = (
             str(map_id).casefold() == TUTORIAL_GRIMMAG_MAP_ID
             and str(template_id).casefold() == TUTORIAL_GRIMMAG_TEMPLATE_ID
@@ -3784,6 +3833,14 @@ def _load_dynamic_monster_encounter(
             return False
         if inside_protected_waypoint(position):
             return False
+        if secret_lair_leader and any(
+            math.hypot(
+                float(position[0]) - other[0],
+                float(position[2]) - other[2],
+            ) < SECRET_LAIR_LEADER_DUPLICATE_RADIUS
+            for other in secret_lair_leader_positions
+        ):
+            return False
         if not hazard and _spawn_position_is_occupied(occupied_positions, position):
             if not resolve_projected_overlap:
                 return False
@@ -3837,6 +3894,7 @@ def _load_dynamic_monster_encounter(
                 return False
         runtime = _load_runtime_definition(
             static_database_path, str(template_id), int(actor_id),
+            activate_static_strategy=secret_lair_leader,
         )
         if runtime is None:
             return False
@@ -3857,6 +3915,8 @@ def _load_dynamic_monster_encounter(
         if hazard:
             monster = replace(monster, field_a0=float(authored_yaw))
         _occupy_spawn_position(occupied_positions, position)
+        if secret_lair_leader:
+            secret_lair_leader_positions.append(position)
         used_actor_ids.add(int(actor_id))
         monsters.append(monster)
         runtime_definitions.append(runtime)
@@ -4258,21 +4318,33 @@ def _load_dynamic_monster_encounter(
         len(candidates) for _area, candidates in area_candidates
     )
     active_population_target = spawn_area_target_count
+    map_key = str(map_id).casefold()
     population_cap = (
         PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS
-        if str(map_id).casefold().startswith("pw")
+        if map_key.startswith("pw")
         else SPAWN_AREA_MAX_TOTAL_MONSTERS
     )
+    sacred_lair_map = (
+        map_key in SACRED_LAIR_MAP_IDS
+        or map_key in ELEMENTAL_SECRET_LAIR_MAP_IDS
+    )
+    if sacred_lair_map:
+        population_cap = min(
+            population_cap or SACRED_LAIR_MAX_TOTAL_MONSTERS,
+            SACRED_LAIR_MAX_TOTAL_MONSTERS,
+        )
     if population_cap:
-        fixed_outside_spawn_areas = max(
-            0, fixed_monster_count - sum(existing_by_area.values())
+        fixed_population_for_cap = (
+            fixed_monster_count
+            if sacred_lair_map
+            else max(0, fixed_monster_count - sum(existing_by_area.values()))
         )
         active_population_target = min(
             active_population_target,
             max(
                 0,
                 population_cap
-                - fixed_outside_spawn_areas,
+                - fixed_population_for_cap,
             ),
         )
 
@@ -4525,17 +4597,14 @@ def _load_dynamic_monster_encounter(
         return None
 
     if ("pvp" not in encounter_policy.area_type.casefold()
-            and not encounter_policy.is_boss_room):
-        from dso_server.gameplay.monster_loot_settings import read_monster_loot_config
-
-        population_settings = read_monster_loot_config()["elite_population"]
-        # The CMS "Dungeon elites" tab edits data/dungeon_elites.json. When that
-        # file exists, its per-difficulty Leader/Champion/Guardian targets take
-        # the place of the legacy monster_loot elite curve; without it the
-        # current behaviour is unchanged.
+            and not encounter_policy.is_boss_room
+            and str(map_id).casefold() != TUTORIAL_GRIMMAG_MAP_ID):
+        area_type = encounter_policy.area_type.casefold()
+        population_settings = None
         try:
             from dso_server.paths import DEFAULT_DUNGEON_ELITES_CONFIG_PATH
             if DEFAULT_DUNGEON_ELITES_CONFIG_PATH.is_file():
+                # CMS counts are an explicit operator override.
                 from dso_server.gameplay import dungeon_elites as _dungeon_elites
                 targets = _dungeon_elites.elite_targets(
                     str(map_id), scaling_difficulty
@@ -4551,16 +4620,32 @@ def _load_dynamic_monster_encounter(
                     "leaders_base": leaders,
                     "leaders_per_two_difficulties": 0,
                 }
+            elif (
+                int(scaling_difficulty) == 0
+                and area_type in {"closedpve", "openpve"}
+            ):
+                # Keep the legacy elite population only for Normal dungeons
+                # and Normal OpenPVE maps. Higher tiers use map DB4 ranks.
+                from dso_server.gameplay.monster_loot_settings import (
+                    read_monster_loot_config,
+                )
+                population_settings = read_monster_loot_config()[
+                    "elite_population"
+                ]
+
+            if population_settings is not None:
+                monsters = list(_ensure_dungeon_elites(
+                    static_database_path, tuple(monsters),
+                    fixed_monster_count=fixed_monster_count,
+                    scaling_difficulty=scaling_difficulty,
+                    population_settings=population_settings,
+                    scaling_dungeon=(
+                        area_type == "closedpve"
+                        or scaling_difficulty > 0
+                    ),
+                ))
         except (OSError, ValueError, TypeError):
             pass
-
-        monsters = list(_ensure_dungeon_elites(
-            static_database_path, tuple(monsters),
-            fixed_monster_count=fixed_monster_count,
-            scaling_difficulty=scaling_difficulty,
-            population_settings=population_settings,
-            scaling_dungeon=encounter_policy.area_type.casefold() == "closedpve" or scaling_difficulty > 0,
-        ))
 
     grouped_monsters = _group_dynamic_monsters(tuple(monsters))
     spawn_groups = tuple(

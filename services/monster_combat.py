@@ -337,24 +337,21 @@ class MonsterCombatService(
                 inventory = target_session.gameplay_inventory
                 if inventory is None or target_session.gameplay_death_pending:
                     continue
-                inventory.health_points = float(current_health)
-                current_resource = float(inventory.secondary_resource)
+            published = CharacterService._publish_player_vitals_update(
+                target_session,
+                target_session.gameplay_combat_state,
+                actor_id,
+                label="passive-health-regeneration",
+            )
+            if published is None:
+                continue
+            current_health, maximum_health, _current_resource = published
+            with target_session.flow_lock:
                 server_tick = max(
                     int(target_session.gameplay_chase_server_tick),
                     int(target_session.gameplay_last_heal_server_tick) + 1,
                 ) & 0xFFFFFFFF
                 target_session.gameplay_last_heal_server_tick = server_tick
-            packet = encode_actor_stats_update_batch(
-                ActorStatsUpdate(current_health, current_resource),
-                actor_id=(
-                    int(actor_id)
-                ),
-            )
-            target_session.send_reliable_ordered(
-                packet,
-                track=True,
-                label="passive-health-regeneration",
-            )
             CharacterService._update_low_health_socket_state(
                 target_session,
                 current_health=current_health,

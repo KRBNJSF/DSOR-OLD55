@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import sqlite3
 from dso_server.persistence import static_schema_compat as compat
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
@@ -16,6 +17,157 @@ from dso_server.gameplay.parallel_world_rewards import is_parallel_world_map
 # (Infernal VII), and DifficultyFactors contains matching rows 0–10.
 RELEASE225_MAX_MAP_DIFFICULTY = 6
 RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY = 10
+
+# Elemental Secret Lairs share one physical scene per element. The scene
+# authors every variant behind map-local ``ed_*`` EventSets, but the client
+# only activates those sets when the matching global events are published.
+# The logical access row (event/PW/scaling route plus boss) is the only
+# server-side source for that selection.
+SECRET_LAIR_MAP_IDS = frozenset({
+    "i0001_andermagic_small_dun", "i0002_andermagic_big_dun",
+    "i0003_fire_small_dun", "i0004_fire_big_dun",
+    "i0005_ice_small_dun", "i0006_ice_big_dun",
+    "i0007_lightning_small_dun", "i0008_lightning_big_dun",
+    "i0009_physical_small_dun", "i0010_physical_big_dun",
+    "i0011_poison_small_dun", "i0012_poison_big_dun",
+})
+_SECRET_LAIR_ROUTE_RE = re.compile(r"(?:^|_)(event|pw|scale)_")
+# Boss names with an authored ``ed_e_bos_<boss>_spawn`` EventSet. The access
+# rows also offer Khalys, but no lair scene authors that spawn flag (i0002
+# lists the other nine), so naming it would only add an inert flag.
+_SECRET_LAIR_BOSS_FLAGS = frozenset({
+    "arachna", "asar", "bearach", "bloodmage", "heredur", "karabossa",
+    "magotina", "medusa", "nefertari",
+})
+# Authored platform/wave event counts in the lair scenes: normal 4x10,
+# scaling 6x10, event 8x10 and PW 12x10 (verified against every scene's
+# _Instance_EventSets rows). Unknown flags are harmless: the client only
+# materializes rows whose EventSet names match its scene.
+_SECRET_LAIR_WAVE_COUNTS = {
+    "normal_01": (4, 10),
+    "scaling": (6, 10),
+    "event": (8, 10),
+    "pw": (12, 10),
+}
+# Access-group channel spelling -> authored wave variant.
+_SECRET_LAIR_WAVE_VARIANTS = {
+    "pw": "pw",
+    "event": "event",
+    "scale": "scaling",
+}
+
+
+def is_secret_lair_access(access) -> bool:
+    """Whether an access selection targets an elemental Secret Lair scene."""
+
+    if access is None:
+        return False
+    if str(getattr(access, "physical_map_id", "")).casefold() in SECRET_LAIR_MAP_IDS:
+        return True
+    request = str(getattr(access, "request_map_id", "")).casefold()
+    return any(
+        request.startswith(f"{map_id}_") for map_id in SECRET_LAIR_MAP_IDS
+    )
+
+
+def secret_lair_obstacle_id(access) -> str | None:
+    """Return the authored hidden-barrier ID for a Secret Lair access.
+
+    The elemental scenes drop the ``_dun`` suffix when they name the obstacle
+    (``i0006_ice_big_dun`` -> ``i0006_ice_big_obstacle``). Sending the wrong ID
+    leaves the client's cached collision state untouched, which is why a
+    character could walk through the barrier that the scene visually showed.
+    """
+
+    if not is_secret_lair_access(access):
+        return None
+    map_id = str(getattr(access, "physical_map_id", "")).casefold()
+    if not map_id:
+        request = str(getattr(access, "request_map_id", "")).casefold()
+        map_id = next(
+            (known for known in SECRET_LAIR_MAP_IDS if request.startswith(known)),
+            "",
+        )
+    if not map_id:
+        return None
+    return f"{map_id.removesuffix('_dun')}_obstacle"
+
+
+def secret_lair_obstacle_state(access) -> int | None:
+    """Collision state for the Secret Lair hidden barrier.
+
+    State 2 is the client's open state (the same value used by quest gates);
+    state 0 restores the authored closed barrier.
+    """
+
+    if not is_secret_lair_access(access):
+        return None
+    group = str(getattr(access, "access_group_id", "")).casefold()
+    return 2 if re.search(r"(?:^|_)pw_", group) else 0
+
+
+def secret_lair_event_flags(access) -> frozenset[str]:
+    """Select the authored ``ed_*`` flags for one Secret Lair run.
+
+    The access row distinguishes the event (Normal..Fatal), PW (Infernal..)
+    and scaling (small lair) variants. Activating the whole variant's wave
+    flags populates every room the run can reach; the authored hidden barrier
+    stays closed unless the PW entry flags are active. A small scene's
+    scaling EventSets read both the ``scaling`` and the plain ``_01`` normal
+    waves, so a normal route above difficulty 0 enables both families.
+    """
+
+    if not is_secret_lair_access(access):
+        return frozenset()
+    group = str(getattr(access, "access_group_id", "")).casefold()
+    physical = str(getattr(access, "physical_map_id", "")).casefold()
+    try:
+        difficulty = int(getattr(access, "map_difficulty", 0) or 0)
+    except (TypeError, ValueError):
+        difficulty = 0
+    match = _SECRET_LAIR_ROUTE_RE.search(group)
+    route = match.group(1) if match else "normal"
+    big = "_big_dun" in physical
+    flags = set()
+
+    if big:
+        if route == "pw":
+            flags.update(("ed_big_pw_entry_03", "ed_big_pw_entry_04"))
+        else:
+            flags.update(("ed_big_event_entry_01", "ed_big_event_entry_02"))
+            flags.add("ed_big_event_entry_boss_bonus_event")
+        for boss in _SECRET_LAIR_BOSS_FLAGS:
+            if re.search(rf"(?:^|_){boss}(?:_|$)", group):
+                flags.add(f"ed_e_bos_{boss}_spawn")
+    elif route == "scale" or difficulty > 0:
+        flags.update(("ed_scaling", "ed_small_scaling_entry_03"))
+    else:
+        flags.update(("ed_small_normal_entry_01", "ed_small_normal_entry_02"))
+
+    # The access group spells the scaling channel ``_scale_`` while the scenes
+    # author their wave EventSets as ``..._scaling``; without this mapping a
+    # scaling run enabled the plain 4x10 normal waves and left platforms 5-6
+    # empty.
+    wave_variant = (
+        _SECRET_LAIR_WAVE_VARIANTS.get(route)
+        or ("normal_01" if not big else "event")
+    )
+    platforms, waves = _SECRET_LAIR_WAVE_COUNTS[wave_variant]
+    for platform in range(1, platforms + 1):
+        for wave in range(1, waves + 1):
+            flags.add(
+                f"ed_platform_{platform:02d}_wave_{wave:02d}_{wave_variant}"
+            )
+    # The scaling variant only exists in the small scenes. Their scaling
+    # EventSets also consume the plain ``..._01`` normal waves, so a scaling
+    # route that reached difficulty 1+ without the ``scale`` channel (authored
+    # normal route) has to enable both families or the extra rooms stay
+    # locked.
+    if not big and route != "scale" and difficulty > 0:
+        for platform in range(1, _SECRET_LAIR_WAVE_COUNTS["scaling"][0] + 1):
+            for wave in range(1, _SECRET_LAIR_WAVE_COUNTS["scaling"][1] + 1):
+                flags.add(f"ed_platform_{platform:02d}_wave_{wave:02d}_scaling")
+    return frozenset(flags)
 
 
 @dataclass(frozen=True)
@@ -43,7 +195,10 @@ class MapAccessSelection:
     def event_set_flags(self) -> frozenset[str]:
         '''EventSet resource names selected by this logical map route.'''
 
-        return frozenset((str(self.access_group_id).casefold(),))
+        return frozenset({
+            str(self.access_group_id).casefold(),
+            *secret_lair_event_flags(self),
+        })
 
 
 def _open_read_only(path: str | Path) -> sqlite3.Connection:
@@ -156,6 +311,13 @@ def _resolve_map_config_access(
     parallel_world = is_parallel_world_map(
         str(access_id), str(physical_map_id), str(authored_access_group),
     )
+    # Elemental lairs are authored as one scene per element whose event,
+    # scaling and PW routes all run through difficulty 10. The R225 cap of 6
+    # applies to the ordinary standard/heroic routes only, which is why the
+    # deeper lair rows used to be rejected before their scene flags could be
+    # resolved.
+    if str(physical_map_id).casefold() in SECRET_LAIR_MAP_IDS:
+        parallel_world = True
     max_difficulty = (
         RELEASE225_MAX_PARALLEL_WORLD_DIFFICULTY
         if parallel_world else RELEASE225_MAX_MAP_DIFFICULTY

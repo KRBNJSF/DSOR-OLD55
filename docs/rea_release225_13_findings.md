@@ -36,3 +36,73 @@ That log still reported `CreatePlayer(): Called with invalid id!` and an invalid
 The `SetupPlayerAttributes` assertion no longer appears. The new `SetMaxXpLevel(maxLevel > 0)` assertion exposed the NewPlayer XP mapping: `HandleNewPlayerCommand` constructs the client's initial XP event from `+0x114` (current XP), `+0x110` (level), `+0x118` (level XP lower bound) and `+0x11c` (next-level XP upper bound). `CharacterSheetWidget` computes the bar span as `+0x2c - +0x28`, so `+0x118/+0x11c` must be the lower/upper XP bounds. The writer now emits those values there while preserving the duplicated bounds at `+0x120/+0x124` consumed by `GamePlayer`. Evidence: REA handler pseudocode at `FUN_1401e706c` (`dso-client-newplayer-handler.json`) and `CharacterSheetWidget` pseudocode at `FUN_1401204a0`; artifact SHA-256 and decoder evidence are listed above. The client must be rerun to confirm the XP bar initializes.
 
 The 05:24 log advances beyond the XP assertion but reports `invalid command ending in multi command 29`. A full pass over every reader call in `0x140857638` showed the NewPlayer decoder also consumes the second uint32 vector at `+0x150` and three more words at `+0x190..+0x1a4` than the earlier summary captured. The writer and typed codec now emit/read those fields, preserving the travel unlock vector at `+0x130`. This is the latest wire-layout correction; only a fresh client run can confirm that the command ends on the expected batch marker and the local actor registers successfully.
+
+## 2026-11-30: NewPlayer +0x1d0 is the keyed currency wallet
+
+Static disassembly of `dro_client64.exe` (image base `0x140000000`, same
+SHA-256-identified R225 artifact as the earlier findings) resolves the record
+vector that finding 6 left open:
+
+- `NewPlayerCommand::Decode` (`0x140857638`) calls helper `0x14083edf0` for the
+  field at `+0x1d0`, then helper `0x140928fd0` for the player-state structure.
+- `0x14083edf0` reads a `uint32` count via `0x140bb9ea4`, rejects counts above
+  `0xf4240`, reserves count 16-byte elements in the destination vector, and
+  reads each element with `0x14095f3f8` before inserting it via `0x14083747c`.
+- `0x14095f3f8` reads a `std::string` at record offset 0 (`0x140bba140`) and a
+  `uint64` at offset 8 (`0x140bba23c`, bit width `0x40`). The string reader
+  (`0x140bba084`) uses a `uint16` length prefix followed by that many bytes,
+  matching `BitWriter.write_string`.
+
+So `+0x1d0` is `vector<pair<string, uint64>>` -- exactly the keyed wallet
+previously delivered by one `GameCurrencyChangedCommand` per resource. The
+server writer and typed codec now emit/read those records from
+`encode_new_player(..., game_currencies=...)`, and map entry no longer sends
+any `GameCurrencyChanged`; the client's "currency gained" feedback is
+therefore not triggered by restoring balances. Live gains (loot, purchases,
+CMS grants) still use `GameCurrencyChanged`, as in retail.
+
+## 2026-11-30: HitCommand topology drives the local player's damage flinch
+
+Static disassembly of the same SHA-256-identified R225 client:
+
+- `Commands::HitCommand` is id 106 (`0x6a`) in `command_ids_rel225_13.json`;
+  `HitCommand::Decode` is at `0x1408565e0` (vtable `+0x28` of `0x14100aed0`).
+  Its object layout is `+0x20` server tick, `+0x28` tag vector, `+0x48/+0x49`
+  block/critical bits, `+0x4c/+0x50` current/maximum health, `+0x54` damage,
+  `+0x58` damage type, `+0x5c/+0x60` attacker/source, `+0x64` skill id,
+  `+0x68` impact strength, `+0x6c/+0x6d` field_80/field_81, and `+0x70` the
+  combat-text string. This matches the server's `protocol.combat_protocol.Hit`
+  wire order.
+- `HandleHitCommand` starts at `0x1401a0268`. At `0x1401a060a` it compares the
+  hit actor with `+0x5c` (attacker). A self-addressed Hit reaches
+  `0x1401a0821`, where `+0x6d` (`field_81`) routes it into the player-hit
+  branch at `0x1401a0630`. That branch builds the local player's damage
+  feedback even when `+0x54` damage is zero and the text is empty. Non-self
+  Hits with `field_81` clear fall through the block/critical/text path at
+  `0x1401a082b` instead.
+- `ActorStatsUpdateCommand::Decode` at `0x14085529c` reads only two floats
+  (`+0x20`, `+0x24`), so a Hit remains the only command that can carry a
+  maximum-health value to the client.
+
+Consequently the `late-map-vitals-sync` and `player-vitals-max-reconciled`
+Hits now use attacker/source 0, zero damage, empty text and `field_81=False`.
+The previous self-addressed envelope stays available as
+`DSO_VITALS_SILENT_MODE=self` for A/B comparison.
+
+## 2026-11-30: Frozen Sphere mana restore must not send a Hit at all
+
+The remaining flinch happened after Frozen Sphere's final explosion. The
+source is status effect `3552`,
+`mage_frozen_orb_final_explosion_mana_talent_aura_effect`, whose start
+program is `CurrSkillResource:$0,absolute`. The server still restored mana
+correctly, and `DSO_PLAYER_FEEDBACK_DAMAGE=0` zeroed the popup's damage field,
+but the client still received a `ResourceMage` `HitCommand` addressed to the
+local player. Given the `HandleHitCommand` routing above, that command alone
+is sufficient to enter the player-hit branch.
+
+The fix is therefore not a different damage or attacker value: the popup Hit
+for this one effect is suppressed entirely. The resource delta is still
+applied and published with `ActorStatsUpdate`, and the published vitals pair
+is recorded so a later pool republish is not mistaken for a change that needs
+another Hit. All other resource popups (including Ranger's Mightystab
+concentration popup) remain unchanged.

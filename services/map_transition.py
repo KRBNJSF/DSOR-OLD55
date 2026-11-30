@@ -825,6 +825,12 @@ class MapTransitionService:
         with s.flow_lock:
             quick_slots = copy.deepcopy(s.gameplay_quick_slots)
             route_inventory = copy.deepcopy(s.gameplay_inventory)
+            # The keyed wallet decides what the currency badge shows for this
+            # map. Carry the live copy on the route: the destination may start
+            # before the async writer has published the source snapshot, and a
+            # document without a "game" block decodes to the starter defaults,
+            # which is how every badge but Glyph of Power ended up at 0.
+            route_game_currencies = dict(s.gameplay_game_currencies or {})
         account_store = getattr(self, 'account_store', None)
         character_id = getattr(character, 'character_id', None)
         if account_store is not None and character_id is not None:
@@ -853,6 +859,9 @@ class MapTransitionService:
             # SQLite writer finishes publishing the source-map snapshot; this
             # keeps ammo/essence allocations intact across the handoff.
             route_character.route_inventory = route_inventory
+            # Wallet copy for the same reason as the inventory: the pouch must
+            # show the balances the source map had, not a parallel default.
+            route_character.route_game_currencies = route_game_currencies
             # CharacterRecord intentionally remains a compact wire model.
             # Route-only difficulty metadata is attached to its private copy
             # and consumed by PlayerInitializationService on reconnect.

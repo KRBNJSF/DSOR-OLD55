@@ -2638,7 +2638,9 @@ class AdminService:
                 changed.append("rank_guaranteed_drops")
             if "difficulty" in payload or "elite_population" in payload:
                 config["difficulty"] = payload.get("difficulty", config["difficulty"])
-                config["elite_population"] = payload.get("elite_population", config["elite_population"])
+                config["elite_population"] = payload.get(
+                    "elite_population", config["elite_population"]
+                )
                 changed.extend(("difficulty", "elite_population"))
             if "region" in payload:
                 region = str(payload.get("region", ""))

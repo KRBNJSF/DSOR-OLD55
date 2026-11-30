@@ -63,7 +63,7 @@ export async function dungeonElitesPage() {
 
   const result = {
     title: "Dungeon elites",
-    description: "Set how many Guardians, Champions, and Leaders a dungeon instance contains.",
+    description: "Normal dungeons and OpenPVE maps use the default elite population. Other difficulties use map DB4 ranks unless you save an override here.",
     breadcrumbs: [["Administration", "status"], ["Dungeon elites"]],
     html: "",
   };
@@ -100,7 +100,7 @@ export async function dungeonElitesPage() {
       </form><div id="elite-map-results">${mapResults(data)}</div>`),
       `<form id="dungeon-elites-form" class="form-page">
         <fieldset class="form-section"><legend>Counts by difficulty</legend>
-          <p class="help">Each dungeon instance holds exactly these counts per elite rank. Extra authored elites are demoted to ordinary monsters and missing ones are promoted from the normal pool. Set 0 to remove a rank from dungeons.</p>
+          <p class="help">Saved counts override the ranks authored in map DB4 for dungeon instances. Without a saved override, the default elite population applies only to Normal dungeons and OpenPVE maps.</p>
           ${difficultyTable(data)}
           <label class="check"><input type="checkbox" name="include_event_maps" ${data.include_event_maps ? "checked" : ""}> Apply these counts to event maps</label>
           <p class="help">Event maps author their encounters as ranked waves, so they keep their own composition unless this is enabled.</p>

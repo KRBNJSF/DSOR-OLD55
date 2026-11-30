@@ -516,7 +516,100 @@ def premium_daily_login_reward_group(class_name: str, day: int) -> str:
     return f"premium_login_reward_{day:02d}_{class_name}_01"
 
 
-def daily_login_offers(database_path: str | Path, class_name: str):
+def _load_storage_extension_offer(
+        database_path: str | Path, offer_id: str):
+    """Load one direct Andermant extension offer for the inventory UI."""
+    from dso_server.protocol.player_init_protocol import OfferDetails
+    from dso_server.protocol.shop_protocol import (
+        OFFER_RARITY_IDS,
+        offer_category_id,
+    )
+
+    try:
+        resolved = resident_content.resolved(database_path)
+        with closing(sqlite3.connect(
+            resolved.as_uri() + "?mode=ro", uri=True,
+        )) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                "SELECT * FROM _Template_Offer WHERE Id=?",
+                (offer_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return OfferDetails(
+                resource_id=str(row["Id"]),
+                field_58=int(row["PriceRC"] or 0),
+                field_5c=int(row["PriceVC"] or 0),
+                field_50=str(row["Item"] or ""),
+                field_74=int(row["Amount"] or 1),
+                field_78=int(row["Difficulty"] or 0),
+                field_94=OFFER_RARITY_IDS.get(str(row["Rarity"] or ""), 0),
+                field_98=offer_category_id(str(row["OfferCategory"] or "Misc")),
+                values_168=(),
+                values_190=(),
+                field_c0=str(row["IconBrush"] or ""),
+                field_c8=(
+                    str(row["IconConfiguration"] or "")
+                    if "IconConfiguration" in row.keys() else ""
+                ),
+                field_80=int(row["MinPlayerLevel"] or 0),
+                field_84=int(row["MaxPlayerLevel"] or 0),
+                field_88=bool(row["IsRecommended"]),
+                field_8b=bool(row["AutoIdentify"]),
+            )
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
+        return None
+
+
+def resolve_inventory_extension_offer(
+        database_path: str | Path, storage_upgrade: int):
+    # Upgrade 29 is the final purchasable offer: it raises the tier counter
+    # from 29 to 30 and fills the last seven inventory slots (217 -> 224).
+    if int(storage_upgrade) >= 30:
+        return None
+    tier = max(1, min(29, int(storage_upgrade)))
+    return _load_storage_extension_offer(
+        database_path, f"misc_bag_extension_{tier:02d}",
+    )
+
+
+def resolve_bank_extension_offer(
+        database_path: str | Path, bank_storage_upgrade: int):
+    if int(bank_storage_upgrade) >= 27:
+        return None
+    tier = max(1, min(26, int(bank_storage_upgrade)))
+    return _load_storage_extension_offer(
+        database_path, f"misc_bank_extension_{tier:02d}",
+    )
+
+
+def storage_extension_offers(
+        database_path: str | Path,
+        storage_upgrade: int,
+        bank_storage_upgrade: int):
+    """Build the SpecialOffer snapshot that exposes the two ``+`` buttons."""
+    from dso_server.protocol.player_init_protocol import SpecialOffer
+
+    return SpecialOffer(
+        resolve_inventory_extension_offer(database_path, storage_upgrade),
+        resolve_bank_extension_offer(database_path, bank_storage_upgrade),
+        None,
+        False,
+        "0000-00-00 00:00:00",
+        (),
+        (),
+        (),
+        (),
+    )
+
+
+def daily_login_offers(
+        database_path: str | Path,
+        class_name: str,
+        *,
+        storage_upgrade: int | None = None,
+        bank_storage_upgrade: int | None = None):
     """Supply the offer groups the native login widget resolves by name.
 
     Retail sends six display columns; the last repeats day five. The claim
@@ -564,8 +657,26 @@ def daily_login_offers(database_path: str | Path, class_name: str):
         days = (1, 2, 3, 4, 5, 5)
         regular = tuple(group(daily_login_reward_group(class_name, d)) for d in days)
         premium = tuple(group(premium_daily_login_reward_group(class_name, d)) for d in days)
-    return SpecialOffer(None, None, None, False, '0000-00-00 00:00:00',
-                        regular, premium, (), ())
+    extension_offers = (
+        storage_extension_offers(
+            database_path, storage_upgrade, bank_storage_upgrade,
+        )
+        if storage_upgrade is not None and bank_storage_upgrade is not None
+        else SpecialOffer(
+            None, None, None, False, '0000-00-00 00:00:00', (), (), (), (),
+        )
+    )
+    return SpecialOffer(
+        extension_offers.primary,
+        extension_offers.secondary,
+        None,
+        False,
+        '0000-00-00 00:00:00',
+        regular,
+        premium,
+        (),
+        (),
+    )
 
 
 def daily_login_item_id(action: NotificationAction) -> str:
