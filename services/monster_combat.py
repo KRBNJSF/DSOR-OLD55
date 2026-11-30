@@ -1445,6 +1445,93 @@ class MonsterCombatService(
             actor_id: target_session
             for actor_id, _position, target_session in combat_targets
         }
+        # Player summon UserStatusEffects travel on MonsterAttack for client
+        # playback, but their enemy auras also need an authoritative server
+        # location visual. That visual is what applies Tesla's lightning DoT
+        # and Tactical Turret's support-missile blast to nearby enemies.
+        for attack in summon_attacks:
+            summon = combat.player_summons.get(
+                int(attack.attacker_actor_id)
+            )
+            if summon is None:
+                continue
+            geometry = combat._load_player_skill_geometry(
+                int(attack.skill_index)
+            )
+            if geometry is not None:
+                from dso_server.gameplay.minion_auras import (
+                    minion_geometry_overrides,
+                    minion_modifier_sources,
+                )
+                hosted_sources = minion_modifier_sources(
+                    combat, int(summon.actor_id), now=now
+                )
+                geometry = combat._modified_player_skill_geometry(
+                    geometry,
+                    tuple(summon.modifier_sources) + hosted_sources,
+                )
+                geometry = minion_geometry_overrides(
+                    combat,
+                    geometry,
+                    hosted_sources,
+                    summon.modifier_sources,
+                )
+            effect_candidates = list(attack.user_status_effects)
+            if geometry is not None:
+                effect_candidates.extend(geometry.location_status_effects)
+                effect_candidates.extend(geometry.location_visual_effects)
+                effect_candidates.extend(geometry.bullet_death_effects)
+                effect_candidates.extend(
+                    geometry.bullet_death_visual_effects
+                )
+            effects = tuple({
+                int(effect.effect_id): effect
+                for effect in effect_candidates
+                if float(getattr(effect, "aura_radius", 0.0)) > 0.0
+                and "enemies" in {
+                    value.strip().casefold()
+                    for value in str(
+                        getattr(effect, "aura_targets", "")
+                    ).replace(",", ";").split(";")
+                }
+                and combat._effect_applies(
+                    effect,
+                    cast_id=int(attack.cast_id),
+                    killed=False,
+                )
+            }.values())
+            if not effects:
+                continue
+            owner_actor_id = int(summon.owner_actor_id)
+            owner_session = target_sessions.get(owner_actor_id)
+            if owner_session is None:
+                continue
+            impact_at_owner = int(attack.target_actor_id) == owner_actor_id
+            position = (
+                tuple(float(value) for value in attack.target_position[:3])
+                if impact_at_owner
+                else tuple(float(value) for value in summon.position)
+            )
+            CharacterService._schedule_player_location_visuals(
+                owner_session,
+                combat,
+                effects,
+                position=position,
+                yaw=(0.0 if impact_at_owner else float(summon.yaw)),
+                server_tick=int(attack.server_tick),
+                owner_actor_id=owner_actor_id,
+                cast_id=int(attack.cast_id),
+                delay_seconds=max(0.0, float(attack.due_at) - now),
+                source_skill_index=int(attack.skill_index),
+                player_damage_range=tuple(summon.player_damage_range),
+                player_pvp_damage_range=summon.pvp_damage_range,
+                critical_hit_chance=float(summon.critical_hit_chance),
+                critical_damage_multiplier=float(
+                    summon.critical_damage_multiplier
+                ),
+            )
+        death_save_events = []
+        death_saved_actor_ids = set()
         # PvE monster hits and hosted auras can kill a player too. Resolve
         # that player's authored ON:Die passive chain after leaving the map
         # transaction, then place its aura at the death position under the
@@ -1452,6 +1539,47 @@ class MonsterCombatService(
         def resolve_player_death_auras(values):
             resolved = []
             for resolution in values:
+                target_actor_id = int(resolution.target_actor_id)
+                target_session = target_sessions.get(target_actor_id)
+                if resolution.killed and target_session is not None:
+                    if target_actor_id in death_saved_actor_ids:
+                        with combat.lock:
+                            health = combat.player_health.get(target_actor_id)
+                            current = int(health[0]) if health else 0
+                            maximum = int(health[1]) if health else int(
+                                resolution.maximum_health
+                            )
+                            current = max(
+                                0, current - max(0, int(resolution.damage))
+                            )
+                            if health is not None:
+                                health[0] = current
+                            if target_actor_id == combat.player_actor_id:
+                                combat.player_current_health = current
+                        with target_session.flow_lock:
+                            if target_session.gameplay_inventory is not None:
+                                target_session.gameplay_inventory.health_points = float(
+                                    current
+                                )
+                        resolution = replace(
+                            resolution,
+                            current_health=current,
+                            maximum_health=max(1, maximum),
+                            killed=current <= 0,
+                        )
+                    else:
+                        resolution_batch, save_events = (
+                            CharacterService._rescue_wisdom_death_trigger(
+                                target_session, (resolution,)
+                            )
+                        )
+                        resolution = resolution_batch[0]
+                        if save_events:
+                            death_saved_actor_ids.add(target_actor_id)
+                            death_save_events.extend(
+                                (target_session, server_tick, event_seed)
+                                for server_tick, event_seed in save_events
+                            )
                 existing_triggered = tuple(
                     getattr(resolution, "triggered_location_effects", ())
                 )
@@ -1478,8 +1606,6 @@ class MonsterCombatService(
                         )
                     resolved.append(resolution)
                     continue
-                target_actor_id = int(resolution.target_actor_id)
-                target_session = target_sessions.get(target_actor_id)
                 if not resolution.killed or target_session is None:
                     resolved.append(resolution)
                     continue
@@ -1525,6 +1651,14 @@ class MonsterCombatService(
         pvp_summon_resolutions = resolve_player_death_auras(
             pvp_summon_resolutions
         )
+        resolutions = tuple(hostile_resolutions)
+        player_owned_resolutions = (
+            tuple(summon_resolutions)
+            + tuple(location_aura_resolutions)
+            + tuple(status_resolutions)
+            + tuple(periodic_monster_resolutions)
+            + tuple(reflected_resolutions)
+        )
         pvp_location_aura_resolutions = tuple(
             resolution for resolution in location_aura_resolutions
             if (
@@ -1562,7 +1696,6 @@ class MonsterCombatService(
             if int(getattr(resolution, "damage", 0)) > 0:
                 victim = target_sessions.get(int(resolution.target_actor_id))
                 if victim is not None:
-                    CharacterService._cancel_pending_logout(victim, "attacked")
                     CharacterService._cancel_home_teleport(
                         victim, "attacked by monster"
                     )
@@ -1721,6 +1854,15 @@ class MonsterCombatService(
                     return_home_transitions,
                     resolutions,
                 )
+
+        for target_session, server_tick, event_seed in death_save_events:
+            with _post_commit_step("second-chance-event"):
+                CharacterService._dispatch_socket_event(
+                    target_session,
+                    "nohealth",
+                    server_tick=int(server_tick),
+                    event_seed=int(event_seed),
+                )
         mark_phase(s, "socket-status-updates")
         for resolution in resolutions:
             target_session = target_sessions.get(
@@ -1746,6 +1888,29 @@ class MonsterCombatService(
                     CharacterService._dispatch_socket_event(
                         target_session,
                         "hitblocked",
+                        server_tick=int(resolution.server_tick),
+                        event_seed=(
+                            int(resolution.attacker_actor_id)
+                            ^ int(resolution.skill_index)
+                        ),
+                    )
+                if combat.status_sources_have_group(
+                    getattr(resolution, "victim_status_effects", ()),
+                    ("disabled",),
+                ):
+                    CharacterService._dispatch_socket_event(
+                        target_session,
+                        "disabled",
+                        server_tick=int(resolution.server_tick),
+                        event_seed=(
+                            int(resolution.attacker_actor_id)
+                            ^ int(resolution.skill_index)
+                        ),
+                    )
+                if bool(getattr(resolution, "killed", False)):
+                    CharacterService._dispatch_socket_event(
+                        target_session,
+                        "nohealth",
                         server_tick=int(resolution.server_tick),
                         event_seed=(
                             int(resolution.attacker_actor_id)
@@ -1950,28 +2115,35 @@ class MonsterCombatService(
         callback = getattr(s, "gameplay_presence_callback", None)
         if callback is not None and character is not None:
             target_rows = callback(s, ("combat_targets",)) or ()
+            # Presence has already scoped these sessions to the same map
+            # instance. Do not also require the exact same combat-state
+            # object here: a party member may still be initializing that
+            # object, while their in-range Group talents must activate as
+            # soon as the presence and position snapshots are available.
             peers = tuple(
                 peer for _actor_id, _position, peer in target_rows
                 if peer is not s
-                and getattr(peer, "gameplay_combat_state", None) is combat
             )
             group_peers = callback(
                 s, ("group_peers_in_instance", peers)
             ) or ()
+            from dso_server.services.presence_movement import (
+                remote_player_position,
+            )
             with s.flow_lock:
-                source_move = s.gameplay_last_move
-            if source_move is not None:
+                source_position = remote_player_position(s)
+            if source_position is not None:
                 from dso_server.gameplay.group_talents import GROUP_TALENT_RANGE
                 for peer in group_peers:
                     with peer.flow_lock:
-                        peer_move = peer.gameplay_last_move
-                    if peer_move is None:
+                        peer_position = remote_player_position(peer)
+                    if peer_position is None:
                         continue
                     distance = math.hypot(
-                        float(source_move.relative_position[0])
-                        - float(peer_move.relative_position[0]),
-                        float(source_move.relative_position[2])
-                        - float(peer_move.relative_position[2]),
+                        float(source_position[0])
+                        - float(peer_position[0]),
+                        float(source_position[2])
+                        - float(peer_position[2]),
                     )
                     if distance <= GROUP_TALENT_RANGE:
                         nearby_grouped_sessions.append(peer)
@@ -2032,6 +2204,38 @@ class MonsterCombatService(
                 source for source in group_aura_sources
                 if int(getattr(source, "effect_id", -1)) not in banned_ids
             )
+        diagnostic_signature = (aura_signature, tuple(sorted(banned_ids)))
+        if getattr(
+            s, "_gameplay_group_aura_logged_signature", None,
+        ) != diagnostic_signature:
+            selected_auras = tuple(
+                (
+                    int(getattr(
+                        getattr(peer, "gameplay_character", None),
+                        "character_id", 0,
+                    )),
+                    tuple(
+                        (str(entry.resource_id), int(entry.field_00))
+                        for entry in (
+                            tuple(peer.gameplay_talent_categories[2].selected_skills)
+                            if len(peer.gameplay_talent_categories) > 2
+                            else ()
+                        )
+                        if str(entry.resource_id).casefold().startswith(
+                            "trait_groupaura_"
+                        )
+                    ),
+                )
+                for peer in grouped_sessions
+            )
+            character_id = int(getattr(character, "character_id", 0) or 0)
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] [GroupAura] "
+                f"recipient={character_id}, sources={selected_auras!r}, "
+                f"active_effects="
+                f"{tuple((int(source.effect_id), tuple(source.values)) for source in group_aura_sources)!r}"
+            )
+            s._gameplay_group_aura_logged_signature = diagnostic_signature
         from dso_server.gameplay.player_skill_timing import (
             apply_skill_cooldown_effect,
         )

@@ -32,6 +32,10 @@ from dso_server.gameplay.map_difficulty_state import (
     map_teleport_access_group_override,
 )
 from dso_server.gameplay.quest_content import QUEST_STATE_ACCEPTED, active_tasks
+from dso_server.gameplay.status_modifier_runtime import (
+    evaluate_active_status_modifiers,
+    load_status_modifier_catalog,
+)
 from dso_server.services.map_events import _PARALLEL_WORLD_TIERED_EXIT_MAPS
 
 
@@ -295,13 +299,10 @@ class MapTransitionService:
                 self._switch_character(s, request, reason="hub")
             return
 
-        if PLAYER_LOGOUT_INFO_COMMAND == 0xFFFF:
-            action = self._logout_player if request.field_21 else self._switch_character
-            action(s, request, reason="logout countdown unavailable in this build")
-            return
-
-        # Outside a hub either action waits through the same interruptible
-        # countdown; hits on the player cancel it.
+        # Outside a hub either action waits through the countdown. Damage does
+        # not interrupt it; the player can still cancel manually. The R225
+        # client does not register PlayerLogoutInfo, but the server-side delay
+        # still applies.
         with s.flow_lock:
             generation = int(getattr(s, "gameplay_logout_generation", 0)) + 1
             s.gameplay_logout_generation = generation
@@ -315,12 +316,13 @@ class MapTransitionService:
             s.gameplay_logout_timer = timer
         timer.start()
         CharacterService._accept_gameplay_state_command(s, 0x0063)
-        packet, packet_bits = encode_player_logout_info(
-            int(LOGOUT_COUNTDOWN_SECONDS)
-        )
-        s.send_reliable_ordered(
-            (packet, packet_bits), track=True, label="logout-countdown",
-        )
+        if PLAYER_LOGOUT_INFO_COMMAND != 0xFFFF:
+            packet, packet_bits = encode_player_logout_info(
+                int(LOGOUT_COUNTDOWN_SECONDS)
+            )
+            s.send_reliable_ordered(
+                (packet, packet_bits), track=True, label="logout-countdown",
+            )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] {action_name} on {gameplay_map!r} "
             f"(ruleset {ruleset}) in {LOGOUT_COUNTDOWN_SECONDS:.0f} s unless "
@@ -353,7 +355,7 @@ class MapTransitionService:
 
     @staticmethod
     def _cancel_pending_logout(s: Session, reason: str) -> bool:
-        """Stop a running switch-character countdown; returns whether one ran."""
+        """Stop a running logout countdown; returns whether one ran."""
 
         with s.flow_lock:
             timer = getattr(s, "gameplay_logout_timer", None)
@@ -370,7 +372,7 @@ class MapTransitionService:
                 (packet, packet_bits), track=True, label="logout-cancelled",
             )
         print(
-            f"[{GAMEPLAY_SERVICE_NAME}] switch-character countdown "
+            f"[{GAMEPLAY_SERVICE_NAME}] logout countdown "
             f"cancelled: {reason}"
         )
         return True
@@ -446,6 +448,10 @@ class MapTransitionService:
         CharacterService._remove_mount_ride(
             s, reason="home teleport", label="home-teleport-dismount"
         )
+        duration_modifiers = evaluate_active_status_modifiers(
+            load_status_modifier_catalog(self.static_database_path),
+            CharacterService._active_skill_modifier_sources(s),
+        ).status_group_duration(("HomeTeleport",))
         with s.flow_lock:
             if getattr(s, "gameplay_exit_transition_started", False):
                 return
@@ -460,6 +466,9 @@ class MapTransitionService:
                 )
             except (TypeError, ValueError):
                 duration_sec = HOME_TELEPORT_DEFAULT_DURATION
+            duration_sec = duration_modifiers.apply_float(
+                duration_sec, minimum=0.0
+            )
             if duration_sec <= 0.0:
                 immediate = True
             else:

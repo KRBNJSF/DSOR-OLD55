@@ -1252,6 +1252,7 @@ class QuestService:
                     self._quest_on_signal(s, rule.signal_id)
         self._quest_ensure_cult_shaman(s)
         self._quest_ensure_ice_guardian(s)
+        self._quest_ensure_defence_totem_guards(s)
         self._quest_ensure_lantern_scout(s)
         # Clear-region objectives drive the client's remaining-monster
         # counter. Retail normally asks for this tracker from the UI, but
@@ -1502,6 +1503,72 @@ class QuestService:
             0,
             "h0006_normal_hunt_lantern_04_running_sandling_normal_spawnpoint",
         ),))
+
+    def _quest_ensure_defence_totem_guards(self, s: Session) -> None:
+        """Spawn only the totem guards named by an active kill task."""
+
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is None or map_key(runtime.map_id) != "b1204_dun":
+            return
+        quest_id = "b1200-DefenceTotem-01-n"
+        quest = self._quest_catalog().quest(quest_id)
+        progress = next(
+            (value for key, value in _quest_log(s).items()
+             if key.casefold() == quest_id.casefold()),
+            None,
+        )
+        if (
+            quest is None
+            or progress is None
+            or progress.state != QUEST_STATE_ACCEPTED
+        ):
+            return
+
+        spawnpoint_by_template = {
+            "b1204_g_norsegnome_q_defencetotem_01":
+                (
+                    "b1204_g_norsegnome_q_defencetotem_01_spawnpoint",
+                    "quest_b1200_DefenceTotem_01_norsegnome_item",
+                ),
+            "b1204_g_soulless_norseman_q_defencetotem_01":
+                (
+                    "b1204_g_soulless_norseman_q_defencetotem_01_spawnpoint",
+                    "quest_b1200_DefenceTotem_01_norseman_item",
+                ),
+            "b1204_g_troll_q_defencetotem_01":
+                (
+                    "b1204_g_troll_q_defencetotem_01_spawnpoint",
+                    "quest_b1200_DefenceTotem_01_troll_item",
+                ),
+            "b1204_g_thing_swamp_q_defencetotem_01":
+                (
+                    "b1204_g_thing_swamp_q_defencetotem_01_spawnpoint",
+                    "quest_b1200_DefenceTotem_01_thing_swamp_item",
+                ),
+        }
+        with s.flow_lock:
+            pending_collect_ids = frozenset(
+                str(getattr(drop, "quest_collect_id", "")).casefold()
+                for drop in getattr(s, "gameplay_world_loot", {}).values()
+                if str(getattr(drop, "quest_id", "")).casefold()
+                == quest_id.casefold()
+            )
+        specifications = {
+            (template_id, spawnpoint, collect_id)
+            for task in active_tasks(quest, progress)
+            for event in task.events
+            if event.kind.casefold() == "kill"
+            for template_id in (event.value.casefold(),)
+            if (target := spawnpoint_by_template.get(template_id))
+            for spawnpoint, collect_id in (target,)
+            if collect_id.casefold() not in pending_collect_ids
+        }
+        if specifications:
+            self._quest_spawn_monsters(s, tuple(
+                QuestSpawn(template_id, "", 0, spawnpoint)
+                for template_id, spawnpoint, _collect_id
+                in sorted(specifications)
+            ))
 
     def _quest_publish_ice_guardian(
             self, s: Session, runtime, combat, actor_ids,
@@ -3008,6 +3075,7 @@ class QuestService:
         self._quest_start_active_holdgrounds(s)
         self._quest_ensure_cult_shaman(s)
         self._quest_ensure_ice_guardian(s)
+        self._quest_ensure_defence_totem_guards(s)
         self._quest_ensure_lantern_scout(s)
         CharacterService._request_account_save(s, "quest accepted")
         self._quest_fire_signal(s, "PlayerOpenedQuest", (quest.quest_id,))
@@ -3584,6 +3652,7 @@ class QuestService:
         self._send_quest_commands(s, commands, label="quest-progress")
         self._quest_ensure_cult_shaman(s)
         self._quest_ensure_ice_guardian(s)
+        self._quest_ensure_defence_totem_guards(s)
         self._quest_spawn_revealed_npcs(s)
         self._quest_refresh_map_phases(s)
         self._quest_ensure_lantern_scout(s)

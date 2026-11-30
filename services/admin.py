@@ -226,6 +226,8 @@ def convert_class_incompatible_items(
             (class_name,),
         ).fetchall()
 
+    # Include the retired class token so class-locked items can be converted
+    # when an existing character is moved to one of the supported classes.
     class_tokens = {str(value).casefold() for value in CLASS_NAMES.values()} | {"niwalk"}
 
     def item_signature(template_id, slot):

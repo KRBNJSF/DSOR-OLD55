@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from functools import lru_cache
+import math
 import sqlite3
 
 from dso_server.protocol.membership_protocol import parse_membership_expiry
@@ -186,6 +187,7 @@ class PlayerRespawnService:
         CharacterService._cancel_player_death_dialog(s)
         s.gameplay_death_pending = False
         s.gameplay_respawn_in_progress = False
+        s.gameplay_pending_group_resurrection = None
         s.gameplay_revive_movement_until = 0.0
         s.gameplay_revive_movement_correction_until = 0.0
         s.gameplay_respawn_protection_instance_id = None
@@ -391,6 +393,18 @@ class PlayerRespawnService:
     def _handle_respawn(self, s: Session, payload: bytes) -> None:
         try:
             request = decode_respawn(payload, getattr(s, "current_message_bit_length", None))
+        except ValueError as exc:
+            print(f"[{GAMEPLAY_SERVICE_NAME}] rejected RespawnCommand: {exc}")
+            return
+        CharacterService._perform_respawn(self, s, request)
+
+    def _perform_respawn(
+            self, s: Session, request, *, free: bool = False,
+            health_fraction: float = 1.0) -> bool:
+        """Revive a dead player; group resurrection can waive the price and
+        restore the item's share of maximum health through this same path.
+        """
+        try:
             map_id = str(s.gameplay_map)
             database_path = str(self.static_database_path)
             allowed = respawn_map_allowed(database_path, map_id)
@@ -398,9 +412,13 @@ class PlayerRespawnService:
                 not request.nearest_exit
                 or not _is_boss_map(database_path, map_id)
             )
+            health_fraction = float(health_fraction)
+            if (not math.isfinite(health_fraction)
+                    or health_fraction <= 0.0 or health_fraction > 1.0):
+                raise ValueError("health fraction must be in (0, 1]")
         except (ValueError, OSError, sqlite3.Error) as exc:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected RespawnCommand: {exc}")
-            return
+            return False
         # The middle death-screen choice respawns at the nearest exit on the
         # same map. Boss rooms do not allow that destination; town and
         # same-spot respawns remain available.
@@ -409,14 +427,16 @@ class PlayerRespawnService:
                 f"[{GAMEPLAY_SERVICE_NAME}] rejected nearest-exit respawn "
                 f"on boss map={map_id!r}"
             )
-            return
+            return False
         if (getattr(s, "gameplay_match", None) is not None
                 and getattr(s, "gameplay_match_callback", None) is not None):
+            if free:
+                return False
             # The PvP death dialog's Respawn button sends this command too
             # (PVPDeathDialog 0x140302b14). Battleground deaths are resolved
             # by the match, never by the open-world respawn options.
             s.gameplay_match_callback(s, ("match_respawn_request", request))
-            return
+            return False
         with s.flow_lock:
             combat = s.gameplay_combat_state
             if (not allowed or s.gameplay_match is not None or not s.connected
@@ -425,9 +445,10 @@ class PlayerRespawnService:
                     or s.gameplay_exit_transition_started or s.gameplay_presence_departed
                     or s.gameplay_respawn_in_progress or combat is None
                     or s.gameplay_character is None or s.gameplay_inventory is None):
-                return
+                return False
             s.gameplay_respawn_in_progress = True
         committed = False
+        published = False
         revival_unlocked = False
         revived_pool = None
         try:
@@ -439,7 +460,7 @@ class PlayerRespawnService:
                         f"[{GAMEPLAY_SERVICE_NAME}] rejected RespawnCommand: "
                         f"actor {actor_id} is not dead (health={health})"
                     )
-                    return
+                    return False
             CharacterService._cancel_player_death_dialog(s)
             if not request.nearest_exit and not request.same_spot:
                 town = s.gameplay_last_visited_town or self._nearest_login_hub(s.gameplay_map)
@@ -449,7 +470,7 @@ class PlayerRespawnService:
                     s, town, spawn_position=load_local_spawn_position(self.static_database_path, town),
                     reason="respawn-town", gameplay_switch=True,
                 )
-                return
+                return False
 
             with s.flow_lock:
                 move = s.gameplay_last_move
@@ -467,9 +488,12 @@ class PlayerRespawnService:
             respawn_move = Move.from_values(
                 frame.world_to_wire(position), 0.0, heading, heading, tick, 0
             )
-            premium = _premium_respawn(s)
-            prices = _respawn_prices(str(self.static_database_path))
-            cost = 0 if premium else prices[1 if request.same_spot else 0]
+            if free:
+                cost = 0
+            else:
+                premium = _premium_respawn(s)
+                prices = _respawn_prices(str(self.static_database_path))
+                cost = 0 if premium else prices[1 if request.same_spot else 0]
             with connect(self.static_database_path) as database:
                 # Retail uses different animation/protection pairs for each
                 # destination, even when the player pays for the revival.
@@ -508,7 +532,7 @@ class PlayerRespawnService:
                         or s.gameplay_exit_transition_started
                         or s.gameplay_presence_departed or currency is None
                         or inventory is None):
-                    return
+                    return False
                 if int(currency.currency_type) < cost:
                     raise _InsufficientRespawnFunds()
                 s.gameplay_death_pending = True
@@ -519,9 +543,12 @@ class PlayerRespawnService:
                         or s.gameplay_chase_generation != generation
                         or not s.connected or s.gameplay_exit_transition_started
                         or s.gameplay_presence_departed):
-                    return
+                    return False
                 revived_pool = health
-                health[0] = current_health = max(1, int(health[1]))
+                maximum_health = max(1, int(health[1]))
+                health[0] = current_health = max(
+                    1, int(maximum_health * health_fraction)
+                )
                 resource = float(combat.player_resource.get(actor_id, [0.0])[0])
                 if actor_id == combat.player_actor_id:
                     combat.player_current_health = current_health
@@ -531,10 +558,10 @@ class PlayerRespawnService:
                         or s.gameplay_inventory is not inventory
                         or not s.connected or s.gameplay_exit_transition_started
                         or s.gameplay_presence_departed):
-                    return
+                    return False
                 currency = s.gameplay_currency_state
                 if currency is None:
-                    return
+                    return False
                 if int(currency.currency_type) < cost:
                     raise _InsufficientRespawnFunds()
                 currency = replace(currency, currency_type=int(currency.currency_type) - cost)
@@ -555,6 +582,7 @@ class PlayerRespawnService:
                 s.gameplay_revive_movement_correction_until = 0.0
                 s.gameplay_spawn_position = tuple(position)
                 s.gameplay_last_move = respawn_move
+                s.gameplay_pending_group_resurrection = None
                 s.gameplay_move_budget = 0.0
                 s.gameplay_movement_allowance = None
                 s.gameplay_move_correction_at = 0.0
@@ -568,6 +596,7 @@ class PlayerRespawnService:
                 s, actor_id=actor_id, position=position,
                 heading=heading, health=current_health, resource=resource,
             )
+            published = True
             if s.gameplay_presence_callback is not None:
                 s.gameplay_presence_callback(s, (
                     "player_revived", position, heading, current_health, resource,
@@ -598,7 +627,7 @@ class PlayerRespawnService:
                     s, "revive120", server_tick=tick, event_seed=tick
                 )
             CharacterService._update_low_health_socket_state(
-                s, current_health=current_health, maximum_health=current_health,
+                s, current_health=current_health, maximum_health=maximum_health,
                 server_tick=tick, event_seed=tick,
             )
             CharacterService._accept_gameplay_state_command(s, RESPAWN_COMMAND)
@@ -606,9 +635,11 @@ class PlayerRespawnService:
             s.send_reliable_ordered(
                 encode_death_dialog(), track=True, label="respawn-insufficient-funds"
             )
+            return False
         except (OSError, ValueError, sqlite3.Error) as exc:
             action = "respawn delivery failed" if committed else "rejected respawn"
             print(f"[{GAMEPLAY_SERVICE_NAME}] {action}: {exc}")
+            return published
         finally:
             if not committed and revived_pool is not None:
                 with combat.lock:
@@ -624,3 +655,4 @@ class PlayerRespawnService:
                 CharacterService._persist_gameplay_session(
                     self, s, reason="player respawn", flush=True
                 )
+        return published

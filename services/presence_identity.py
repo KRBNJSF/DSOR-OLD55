@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.services.presence_movement import remote_player_position
 
 
 class PresenceIdentityService:
@@ -167,7 +168,7 @@ class PresenceIdentityService:
         )
         if group is None:
             return ()
-        source_move = getattr(source, "gameplay_last_move", None)
+        source_position = remote_player_position(source)
         result = []
         seen_characters = {int(character.character_id)}
         for peer in tuple(peers):
@@ -186,13 +187,11 @@ class PresenceIdentityService:
             other = store.group_for(peer_character.character_id)
             if other is None or other.group_id != group.group_id:
                 continue
-            peer_move = getattr(peer, "gameplay_last_move", None)
-            if source_move is not None and peer_move is not None:
+            peer_position = remote_player_position(peer)
+            if source_position is not None and peer_position is not None:
                 distance = math.hypot(
-                    source_move.relative_position[0]
-                    - peer_move.relative_position[0],
-                    source_move.relative_position[2]
-                    - peer_move.relative_position[2],
+                    source_position[0] - peer_position[0],
+                    source_position[2] - peer_position[2],
                 )
                 if distance > PLAYER_ACTIVITY_VICINITY_RADIUS:
                     continue

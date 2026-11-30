@@ -532,7 +532,6 @@ _CLASS_ALIASES = {
     "ranger": frozenset({"ranger"}),
     "steammechanic": frozenset({"steammechanic", "dwarf"}),
     "dwarf": frozenset({"steammechanic", "dwarf"}),
-    "niwalk": frozenset({"niwalk"}),
 }
 _CLASS_ID_MARKERS = frozenset(
     alias

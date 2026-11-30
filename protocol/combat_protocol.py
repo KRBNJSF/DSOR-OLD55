@@ -49,7 +49,9 @@ SKILL_COMMAND_DERIVED_FLAG: bool | None = None
 SKILL_HIT_MARKER_BITS = False
 
 # One owner ``MoveCommand`` followed by one summon ``SustainedSkillCommand``.
-SUSTAINED_SUMMON_BATCH_BITS = 1025
+# R225 serializes four common timing fields and one sustained-specific
+# hit-range field. The loop start frame comes from the static skill template.
+SUSTAINED_SUMMON_BATCH_BITS = 993
 
 
 @dataclass(frozen=True)
@@ -254,8 +256,10 @@ class SustainedSkillServerCommand:
     """Authoritative sustained cone/beam command recovered from retail.
 
     The native command contains the ordinary cast header followed by a
-    repeated loop header and two timing/placement blocks. The second block
-    intentionally has no trailing predicted bit.
+    repeated loop header, common skill timing/placement data, and the
+    sustained-specific repeated timing/placement block. ``loop_start_frame``
+    is retained as local scheduling metadata; the client gets it from the
+    static skill template.
     """
 
     value: SkillCast
@@ -675,17 +679,13 @@ def encode_monster_attack_batch(
             writer.write_uint32_le(value.server_tick)
             writer.write_uint32_le(attack.actor_id)
             context = attack.context
+            _write_skill_context(writer, context)
+            # SustainedSkill's server-data override repeats the common
+            # context, inserting hit_range after hit_frame. The client reads
+            # loop_start_frame from its static skill data.
             writer.write_uint32_le(context.impact_tick)
-            writer.write_uint32_le(attack.loop_start_frame)
-            writer.write_uint32_le(context.motion_unblock_frame)
-            writer.write_uint32_le(context.skill_unblock_frame)
-            writer.write_uint32_le(context.reserved)
-            for component in context.position:
-                writer.write_float(component)
-            writer.write_bool(context.predicted)
-            writer.write_uint32_le(context.impact_tick)
-            writer.write_uint32_le(attack.hit_range)
             writer.write_uint32_le(context.hit_frame)
+            writer.write_uint32_le(attack.hit_range)
             writer.write_uint32_le(context.motion_unblock_frame)
             writer.write_uint32_le(context.skill_unblock_frame)
             for component in context.position:
@@ -870,11 +870,7 @@ def decode_monster_attack_batch(
             loop_aim_angle = reader.read_float()
             loop_server_tick = reader.read_uint32_le()
             actor_id = reader.read_uint32_le()
-            first_integers = tuple(
-                reader.read_uint32_le() for _ in range(5)
-            )
-            position = tuple(reader.read_float() for _ in range(4))
-            predicted = reader.read_bool()
+            context = _read_skill_context(reader)
             second_integers = tuple(
                 reader.read_uint32_le() for _ in range(5)
             )
@@ -885,21 +881,15 @@ def decode_monster_attack_batch(
                 loop_skill_index != skill_index
                 or loop_server_tick != server_tick
                 or abs(loop_aim_angle - aim_angle) > 1e-5
-                or second_integers[0] != first_integers[0]
-                or second_position != position
+                or second_integers[0] != context.impact_tick
+                or second_integers[1] != context.hit_frame
+                or second_integers[3] != context.motion_unblock_frame
+                or second_integers[4] != context.skill_unblock_frame
+                or second_position != context.position
             ):
                 raise ValueError(
                     "SustainedSkill repeated loop fields disagree"
                 )
-            context = SkillExecutionContext(
-                impact_tick=first_integers[0],
-                hit_frame=second_integers[2],
-                motion_unblock_frame=first_integers[2],
-                skill_unblock_frame=first_integers[3],
-                reserved=first_integers[4],
-                position=position,
-                predicted=predicted,
-            )
             attacks.append(
                 SustainedSkillServerCommand(
                     SkillCast(
@@ -912,8 +902,8 @@ def decode_monster_attack_batch(
                     ),
                     actor_id,
                     context,
-                    first_integers[1],
-                    second_integers[1],
+                    0,
+                    second_integers[2],
                 )
             )
         elif command_id == TARGET_BULLET_SKILL_COMMAND:

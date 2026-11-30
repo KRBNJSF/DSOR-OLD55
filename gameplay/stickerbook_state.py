@@ -74,6 +74,13 @@ class CollectorEffectDefinition:
 
 
 @dataclass(frozen=True)
+class CollectorItemReward:
+    key: str
+    template_id: str
+    amount: int
+
+
+@dataclass(frozen=True)
 class StickerUpgradeDefinition:
     source_resource_id: str
     target_resource_id: str
@@ -725,6 +732,106 @@ def owned_source_item_ids(
         if definition is not None:
             result.update(definition.source_item_ids)
     return frozenset(result)
+
+
+def _reached_collection_rewards(
+    database: sqlite3.Connection,
+    owned_resource_ids: tuple[str, ...],
+) -> list[tuple[str, int, str, str]]:
+    """Resolve item and status rewards whose collection thresholds are met."""
+
+    owned = set(owned_resource_ids)
+    live = (
+        "IsLive<>0"
+        if "IsLive" in columns(database, "_Template_StickerbookItem")
+        else "1"
+    )
+    subgroup_counts: dict[str, int] = {}
+    for row in database.execute(
+        "SELECT Id, Items, RarityUpgradeItems, StickerbookId "
+        f"FROM _Template_StickerbookItem WHERE {live}"
+    ):
+        resources = {
+            str(row["Id"]),
+            *_split(row["Items"]),
+            *(
+                resource_id
+                for resource_id, _cost in _rarity_upgrade_stages(
+                    row["Items"], row["RarityUpgradeItems"]
+                )
+            ),
+        }
+        if not resources.intersection(owned):
+            continue
+        subgroup = str(row["StickerbookId"] or "")
+        if subgroup:
+            subgroup_counts[subgroup] = subgroup_counts.get(subgroup, 0) + 1
+
+    reached = []
+    for subgroup, count in subgroup_counts.items():
+        row = database.execute(
+            "SELECT StickerbookRewardItems FROM _Template_Stickerbook "
+            "WHERE Id=? LIMIT 1",
+            (subgroup,),
+        ).fetchone()
+        if row is None:
+            continue
+        for encoded in _split(row["StickerbookRewardItems"]):
+            parts = tuple(part.strip() for part in encoded.split(":"))
+            if len(parts) < 2:
+                continue
+            try:
+                threshold = int(parts[0])
+            except ValueError:
+                continue
+            if count >= threshold:
+                reached.append((
+                    subgroup, threshold, parts[1],
+                    parts[2] if len(parts) > 2 else "",
+                ))
+    return reached
+
+
+@lru_cache(maxsize=256)
+def _collector_item_rewards_cached(
+    static_database_path: Path,
+    owned_resource_ids: tuple[str, ...],
+) -> tuple[CollectorItemReward, ...]:
+    with _open_read_only(static_database_path) as database:
+        rewards = []
+        for subgroup, threshold, reward_id, amount in sorted(
+            _reached_collection_rewards(database, owned_resource_ids)
+        ):
+            is_status = database.execute(
+                "SELECT 1 FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
+                (reward_id,),
+            ).fetchone()
+            if is_status is not None:
+                continue
+            try:
+                reward_amount = int(amount or 1)
+            except ValueError:
+                continue
+            if reward_amount <= 0:
+                continue
+            rewards.append(CollectorItemReward(
+                f"{subgroup}:{threshold}:{reward_id}",
+                reward_id,
+                reward_amount,
+            ))
+        return tuple(rewards)
+
+
+def collector_item_rewards(
+    static_database_path: str | Path,
+    owned_resource_ids: tuple[str, ...] | set[str],
+) -> tuple[CollectorItemReward, ...]:
+    """Return reached item rewards, whether or not they have been paid."""
+
+    return _collector_item_rewards_cached(
+        Path(static_database_path),
+        tuple(sorted(str(value) for value in owned_resource_ids)),
+    )
 
 
 @lru_cache(maxsize=256)

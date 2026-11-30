@@ -107,6 +107,25 @@ _AUTHORED_SPAWNPOINT_TEMPLATE_OVERRIDES = {
         "b1101_s_undead_mage_q_SilentScreams06",
 }
 
+# These four guardians are quest targets around the Defence Totems. Their map
+# rows have no EventSet gate, so the ordinary map-entry loader would spawn them
+# even when the corresponding kill tasks are inactive. services.quests
+# materializes the authored anchors only while those task objectives are live.
+_QUEST_GATED_FIXED_SPAWN_TEMPLATES = {
+    # Stonekeep has three ungated SpawnPoints for the same Miller template.
+    # Without .mvr metadata, all three load as map-entry actors, so leave
+    # them out of the initial population; the final mill wave creates one.
+    "pw007_stonekeep_01_dun": frozenset({
+        "pw007_01_leader_undead_mage_heroic",
+    }),
+    "b1204_dun": frozenset({
+        "b1204_g_norsegnome_q_defencetotem_01",
+        "b1204_g_soulless_norseman_q_defencetotem_01",
+        "b1204_g_troll_q_defencetotem_01",
+        "b1204_g_thing_swamp_q_defencetotem_01",
+    }),
+}
+
 # c2202_pve's extracted map database omits the four Gorgon Guard spawnpoints
 # used by WarriorsDestiny-02. Keep the four cages playable without modifying
 # the client map data by spawning those quest guards around the cage area.
@@ -137,6 +156,9 @@ _SECRET_MYSTERIES_LIBRARY_ASSISTANT_COUNT = 12
 
 LOCAL_MONSTER_ACTOR_BASE = 0x00030000
 _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
+    # Tutorial monsters at 0x30000 and 0x30001 reuse the client slots
+    # occupied by the first scene NPC and the local player (low 16 bits).
+    "a0001_start_tutorial_dun",
     "a0008_crypt_dun",
     "a0302_wildforest",
     "a0303_wildcave",
@@ -1094,15 +1116,21 @@ def is_pvp_progression_template(
 
 
 def _parse_resistances(value: str) -> dict[str, float]:
+    required = ("Fire", "Ice", "Lightning", "Poison", "DarkMagic")
+    normalized = str(value or "").strip()
+    if normalized == "0":
+        # Some authored monster templates use a bare zero for no elemental
+        # resistance (for example the player-owned Jack-in-the-Box summon).
+        return {name: 0.0 for name in required}
+
     result = {}
-    for entry in str(value or "").split(";"):
+    for entry in normalized.split(";"):
         if not entry:
             continue
         name, separator, number = entry.partition(":")
         if not separator:
             raise ValueError(f"invalid monster resistance entry {entry!r}")
         result[name] = float(number)
-    required = ("Fire", "Ice", "Lightning", "Poison", "DarkMagic")
     missing = [name for name in required if name not in result]
     if missing:
         raise ValueError("monster is missing resistances: " + ", ".join(missing))
@@ -1314,8 +1342,15 @@ def _monster_rank_rows(static_database_path: Path) -> dict[str, str]:
 _ELITE_RANK_FAMILIES = ("champion", "leader", "guardian")
 
 
+def _rank_token(rank: str) -> str:
+    """Normalize rank names that appear with a case-insensitive Rank_ prefix."""
+
+    token = str(rank or "").strip().casefold()
+    return token[5:] if token.startswith("rank_") else token
+
+
 def _monster_rank_family(rank: str) -> str:
-    r = str(rank or "").removeprefix("Rank_").casefold()
+    r = _rank_token(rank)
     for family in _ELITE_RANK_FAMILIES:
         if family in r:
             return family
@@ -1348,9 +1383,16 @@ def _spawn_rank_override(
         return ""
     if str(character_set or "").casefold().endswith("_miniboss"):
         return ""
-    return _monster_rank_rows(static_database_path).get(
-        requested.casefold(), ""
-    )
+    rank_rows = _monster_rank_rows(static_database_path)
+    rank_key = requested.casefold()
+    if rank_key in rank_rows:
+        return rank_rows[rank_key]
+    normalized_key = _rank_token(requested)
+    if normalized_key in rank_rows:
+        return rank_rows[normalized_key]
+    # A few map SpawnPoint rows use names such as rank_leader without the
+    # corresponding _Template_MonsterRanks Id; resolve those to their family.
+    return rank_rows.get(_monster_rank_family(normalized_key), "")
 
 
 @lru_cache(maxsize=64)
@@ -1434,7 +1476,7 @@ def _load_monster(
         static_database_path, str(template_id)
     )
     rank_id = _spawn_rank_override(
-        Path(static_database_path), rank_override, character_set,
+        Path(static_database_path), rank_override or rank, character_set,
     )
     is_boss = (
         is_boss_rank(rank)
@@ -3186,7 +3228,7 @@ def _area_template_pool(
 
 
 def _canonical_monster_rank(rank: str) -> str:
-    r = str(rank or "").removeprefix("Rank_").casefold()
+    r = _rank_token(rank)
     if "champion" in r:
         return "champion"
     if "leader" in r:
@@ -3201,21 +3243,25 @@ def _canonical_monster_rank(rank: str) -> str:
 
 
 def _is_champion_rank(rank: str) -> bool:
-    r = str(rank or "").removeprefix("Rank_").casefold()
+    r = _rank_token(rank)
     return r.startswith("champion")
 
 
 def _is_leader_rank(rank: str) -> bool:
-    r = str(rank or "").removeprefix("Rank_").casefold()
+    r = _rank_token(rank)
     return r.startswith("leader")
 
 
 def _is_elite_rank(rank: str) -> bool:
-    return _is_champion_rank(rank) or _is_leader_rank(rank)
+    return (
+        _is_champion_rank(rank)
+        or _is_leader_rank(rank)
+        or _monster_rank_family(rank) == "guardian"
+    )
 
 
 def _is_monster_rank(rank: str) -> bool:
-    r = str(rank or "").removeprefix("Rank_").casefold()
+    r = _rank_token(rank)
     return r.startswith("monster") or r in {"normal", ""}
 
 
@@ -3223,52 +3269,95 @@ def _ensure_dungeon_elites(
     static_database_path, monsters, *, fixed_monster_count=0,
     scaling_difficulty=0, population_settings=None, scaling_dungeon=False,
 ):
-    """Scale champion and leader counts with the selected dungeon tier."""
+    """Fill configured Guardian, Champion, and Leader counts from the mob pool."""
     from dataclasses import replace
 
-    settings = population_settings or {"base": 10, "per_difficulty": 2,
-                                       "leaders_per_two_difficulties": 1,
-                                       "leaders_base": 1}
-    difficulty = max(0, int(scaling_difficulty))
-    target_total = max(0, int(settings.get("base", 10))) + difficulty * max(
-        0, int(settings.get("per_difficulty", 2))
-    )
-    leaders_base = max(0, int(settings.get("leaders_base", 1)))
-    target_leaders = min(
-        target_total,
-        leaders_base + (difficulty // 2) * max(0, int(settings.get("leaders_per_two_difficulties", 1))),
-    )
-    current_elites = sum(_is_elite_rank(monster.rank) for monster in monsters)
-    current_leaders = sum(_is_leader_rank(monster.rank) for monster in monsters)
-    need_total = max(0, target_total - current_elites)
-    need_leaders = max(0, target_leaders - current_leaders)
-    champion_candidates = [i for i, monster in enumerate(monsters)
-                           if _is_champion_rank(monster.rank)]
-    monster_candidates = [i for i, monster in enumerate(monsters)
-                          if _is_monster_rank(monster.rank)]
-    # Keep hand-authored actors eligible when a dungeon is authored entirely
-    # with SpawnPoints; rank changes preserve their template/quest identity.
-    if not champion_candidates and not monster_candidates:
-        return monsters
-    converted_leaders = min(need_leaders, len(champion_candidates))
-    leader_indices = [
-        (champion_candidates[int((n + .5) * len(champion_candidates) / converted_leaders)], True)
-        for n in range(converted_leaders)
-    ] if converted_leaders else []
-    new_leaders = min(need_leaders - converted_leaders, len(monster_candidates))
-    if new_leaders:
-        leader_indices.extend(
-            (monster_candidates[int((n + .5) * len(monster_candidates) / new_leaders)], False)
-            for n in range(new_leaders)
+    settings = population_settings or {
+        "base": 10, "per_difficulty": 2,
+        "leaders_per_two_difficulties": 1, "leaders_base": 1,
+    }
+    target_counts = settings.get("targets")
+    promotions: list[tuple[int, str]] = []
+    monster_candidates = [
+        i for i, monster in enumerate(monsters)
+        if _is_monster_rank(monster.rank)
+    ]
+
+    if isinstance(target_counts, dict):
+        desired = {
+            kind: max(0, int(target_counts.get(kind, 0)))
+            for kind in ("guardian", "champion", "leader")
+        }
+        current = {
+            "guardian": sum(
+                _monster_rank_family(monster.rank) == "guardian"
+                for monster in monsters
+            ),
+            "champion": sum(_is_champion_rank(monster.rank) for monster in monsters),
+            "leader": sum(_is_leader_rank(monster.rank) for monster in monsters),
+        }
+        available = list(monster_candidates)
+        for kind in ("leader", "champion", "guardian"):
+            count = min(max(0, desired[kind] - current[kind]), len(available))
+            if not count:
+                continue
+            selected = [
+                available[int((ordinal + 0.5) * len(available) / count)]
+                for ordinal in range(count)
+            ]
+            promotions.extend((index, kind) for index in selected)
+            selected_set = set(selected)
+            available = [index for index in available if index not in selected_set]
+    else:
+        # Retain the legacy combined population setting for existing callers.
+        difficulty = max(0, int(scaling_difficulty))
+        target_total = max(0, int(settings.get("base", 10))) + difficulty * max(
+            0, int(settings.get("per_difficulty", 2))
         )
-    used_monsters = {index for index, _converted in leader_indices if index in monster_candidates}
-    remaining = [index for index in monster_candidates if index not in used_monsters]
-    champion_count = min(max(0, need_total - new_leaders), len(remaining))
-    champion_indices = [
-        remaining[int((n + .5) * len(remaining) / champion_count)]
-        for n in range(champion_count)
-    ] if champion_count else []
-    if not leader_indices and not champion_indices:
+        target_leaders = min(
+            target_total,
+            max(0, int(settings.get("leaders_base", 1)))
+            + (difficulty // 2) * max(
+                0, int(settings.get("leaders_per_two_difficulties", 1))
+            ),
+        )
+        current_elites = sum(
+            _is_champion_rank(monster.rank) or _is_leader_rank(monster.rank)
+            for monster in monsters
+        )
+        current_leaders = sum(_is_leader_rank(monster.rank) for monster in monsters)
+        need_total = max(0, target_total - current_elites)
+        need_leaders = max(0, target_leaders - current_leaders)
+        champion_candidates = [
+            i for i, monster in enumerate(monsters)
+            if _is_champion_rank(monster.rank)
+        ]
+        converted_leaders = min(need_leaders, len(champion_candidates))
+        leader_indices = [
+            champion_candidates[
+                int((ordinal + 0.5) * len(champion_candidates) / converted_leaders)
+            ]
+            for ordinal in range(converted_leaders)
+        ] if converted_leaders else []
+        new_leaders = min(need_leaders - converted_leaders, len(monster_candidates))
+        if new_leaders:
+            leader_indices.extend(
+                monster_candidates[
+                    int((ordinal + 0.5) * len(monster_candidates) / new_leaders)
+                ]
+                for ordinal in range(new_leaders)
+            )
+        used_monsters = set(leader_indices).intersection(monster_candidates)
+        remaining = [index for index in monster_candidates if index not in used_monsters]
+        champion_count = min(max(0, need_total - new_leaders), len(remaining))
+        champion_indices = [
+            remaining[int((ordinal + 0.5) * len(remaining) / champion_count)]
+            for ordinal in range(champion_count)
+        ] if champion_count else []
+        promotions.extend((index, "leader") for index in leader_indices)
+        promotions.extend((index, "champion") for index in champion_indices)
+
+    if not promotions:
         return monsters
     with _open_read_only(static_database_path) as database:
         factors = {str(row[0]).casefold(): tuple(float(value) for value in row[1:])
@@ -3277,8 +3366,11 @@ def _ensure_dungeon_elites(
             "FROM _Template_MonsterRanks")}
     result = list(monsters)
     factor_suffix = "_scalingDungeon" if scaling_dungeon else ""
-    target_leader_rank = "leader"
-    target_champion_rank = "champion"
+    target_rank_names = {
+        "guardian": "guardian",
+        "champion": "champion",
+        "leader": "leader",
+    }
     rank_ids = _monster_rank_rows(Path(static_database_path))
 
     def elite_rank_id(kind: str) -> str:
@@ -3288,8 +3380,9 @@ def _ensure_dungeon_elites(
                 return found
         return ""
 
-    leader_rank_id = elite_rank_id("leader")
-    champion_rank_id = elite_rank_id("champion")
+    target_rank_ids = {
+        kind: elite_rank_id(kind) for kind in target_rank_names
+    }
 
     def elite_override(monster, rank_id: str) -> dict:
         """Rank-override fields for a promoted monster, if safe to send."""
@@ -3304,14 +3397,8 @@ def _ensure_dungeon_elites(
         if character_set.casefold().endswith("_miniboss"):
             return {}
         return {"field_e4": True, "rank_id": rank_id}
-    for i, m in enumerate(result):
-        if _is_champion_rank(m.rank):
-            result[i] = replace(m, rank=target_champion_rank)
-        elif _is_leader_rank(m.rank):
-            result[i] = replace(m, rank=target_leader_rank)
-    for index, _converted in leader_indices:
+    for index, rank_kind in promotions:
         original = result[index]
-        rank_kind = "leader"
         previous_rank = original.rank.removeprefix("Rank_").casefold()
         old = factors.get(f"{previous_rank}{factor_suffix}".casefold(),
                           factors.get(previous_rank, factors.get("monster", (1, 1, 1, 1))))
@@ -3322,28 +3409,10 @@ def _ensure_dungeon_elites(
         stats = tuple(replace(stat, value=stat.value * ratios.get(stat.kind, 1))
                       for stat in original.stats)
         result[index] = replace(
-            original, stats=stats, rank=target_leader_rank,
+            original, stats=stats, rank=target_rank_names[rank_kind],
             field_88=round(original.field_88 * new[0] / old[0]),
             field_90=round(original.field_90 * new[0] / old[0]),
-            **elite_override(original, leader_rank_id),
-        )
-    for index in champion_indices:
-        original = result[index]
-        rank_kind = "champion"
-        previous_rank = original.rank.removeprefix("Rank_").casefold()
-        old = factors.get(f"{previous_rank}{factor_suffix}".casefold(),
-                          factors.get(previous_rank, factors.get("monster", (1, 1, 1, 1))))
-        new = factors.get(f"{rank_kind}{factor_suffix}".casefold(), factors.get(rank_kind, old))
-        ratios = {2: new[0] / old[0], 8: new[0] / old[0],
-                  11: new[1] / old[1], 12: new[2] / old[2]}
-        ratios.update({stat_kind: new[3] / old[3] for stat_kind in range(20, 26)})
-        stats = tuple(replace(stat, value=stat.value * ratios.get(stat.kind, 1))
-                      for stat in original.stats)
-        result[index] = replace(
-            original, stats=stats, rank=target_champion_rank,
-            field_88=round(original.field_88 * new[0] / old[0]),
-            field_90=round(original.field_90 * new[0] / old[0]),
-            **elite_override(original, champion_rank_id),
+            **elite_override(original, target_rank_ids[rank_kind]),
         )
     return tuple(result)
 
@@ -3550,6 +3619,14 @@ def _load_dynamic_monster_encounter(
                 ):
                     fixed_respawn_delays[int(row_id)] = float(respawn_time)
         all_fixed_rows = tuple(all_fixed_rows)
+        quest_gated_templates = _QUEST_GATED_FIXED_SPAWN_TEMPLATES.get(
+            str(map_id).casefold(), frozenset(),
+        )
+        if quest_gated_templates:
+            all_fixed_rows = tuple(
+                row for row in all_fixed_rows
+                if str(row[2]).casefold() not in quest_gated_templates
+            )
         # Tier-only rows: the bloody sludges exist in every dungeon's table
         # without an EventSet but belong to Bloodshed (tier 8) alone.
         from dso_server.gameplay.map_event_state import (
@@ -3912,6 +3989,17 @@ def _load_dynamic_monster_encounter(
             )
         except ValueError:
             return False
+        if (
+            int(scaling_difficulty) == 0
+            and _is_elite_rank(monster.rank)
+            and not is_boss_spawn_template(static_database_path, template_id)
+        ):
+            # Normal difficulty has no Guardian/Champion/Leader ranks. Keep
+            # authored quest actors and their positions, but register them as
+            # ordinary monsters so they do not receive elite rank treatment.
+            monster = replace(
+                monster, rank="monster", field_e4=False, rank_id="",
+            )
         if hazard:
             monster = replace(monster, field_a0=float(authored_yaw))
         _occupy_spawn_position(occupied_positions, position)
@@ -4603,36 +4691,36 @@ def _load_dynamic_monster_encounter(
         population_settings = None
         try:
             from dso_server.paths import DEFAULT_DUNGEON_ELITES_CONFIG_PATH
-            if DEFAULT_DUNGEON_ELITES_CONFIG_PATH.is_file():
-                # CMS counts are an explicit operator override.
-                from dso_server.gameplay import dungeon_elites as _dungeon_elites
+            from dso_server.gameplay import dungeon_elites as _dungeon_elites
+            is_event_map = (
+                "event" in encounter_policy.map_type.casefold()
+                or str(map_id).casefold().startswith("e_")
+            )
+            has_elite_config = DEFAULT_DUNGEON_ELITES_CONFIG_PATH.is_file()
+            if int(scaling_difficulty) > 0 and (
+                (
+                    has_elite_config
+                    and (not is_event_map or _dungeon_elites.include_event_maps())
+                )
+                or (
+                    not has_elite_config
+                    and not is_event_map
+                    and area_type in {"closedpve", "openpve"}
+                )
+            ):
+                # CMS targets take precedence. Without a saved file, use the
+                # built-in tier targets on scaled maps; many of their DB4
+                # populations contain no authored elite ranks.
                 targets = _dungeon_elites.elite_targets(
                     str(map_id), scaling_difficulty
                 )
-                leaders = max(0, int(targets.get("leaders", 0)))
-                total = (
-                    leaders + max(0, int(targets.get("champions", 0)))
-                    + max(0, int(targets.get("guardians", 0)))
-                )
                 population_settings = {
-                    "base": total,
-                    "per_difficulty": 0,
-                    "leaders_base": leaders,
-                    "leaders_per_two_difficulties": 0,
+                    "targets": {
+                        "guardian": max(0, int(targets.get("guardians", 0))),
+                        "champion": max(0, int(targets.get("champions", 0))),
+                        "leader": max(0, int(targets.get("leaders", 0))),
+                    },
                 }
-            elif (
-                int(scaling_difficulty) == 0
-                and area_type in {"closedpve", "openpve"}
-            ):
-                # Keep the legacy elite population only for Normal dungeons
-                # and Normal OpenPVE maps. Higher tiers use map DB4 ranks.
-                from dso_server.gameplay.monster_loot_settings import (
-                    read_monster_loot_config,
-                )
-                population_settings = read_monster_loot_config()[
-                    "elite_population"
-                ]
-
             if population_settings is not None:
                 monsters = list(_ensure_dungeon_elites(
                     static_database_path, tuple(monsters),

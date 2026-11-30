@@ -115,7 +115,8 @@ class TalentProtocolTests(unittest.TestCase):
             600,
         )
 
-    def test_niwalk_traits_have_a_class(self):
+    def test_later_class_traits_remain_class_scoped(self):
+        # Keep unsupported-class traits from being treated as global talents.
         self.assertEqual(
             TalentDatabase._class_from_talent_id("niwalk_fame_trait_x"),
             "niwalk",

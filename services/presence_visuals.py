@@ -18,6 +18,8 @@ from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.player_summon_lifecycle import player_summon_preparation_batch
 
+_REMOTE_PROJECTILE_MIN_IMPACT_LEAD_TICKS = 3
+
 
 class PresenceVisualService:
     """Build and publish remote player, summon, and effect snapshots."""
@@ -462,6 +464,37 @@ class PresenceVisualService:
         """
 
         cast_tick = int(skill.server_tick) & 0xFFFFFFFF
+        is_projectile = isinstance(
+            skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)
+        )
+
+        def keep_projectile_deadline_live(impact_tick: int) -> int:
+            if not is_projectile:
+                return int(impact_tick) & 0xFFFFFFFF
+            current_tick = int(
+                getattr(session, "gameplay_chase_server_tick", 0) or 0
+            ) & 0xFFFFFFFF
+            if current_tick == 0:
+                return int(impact_tick) & 0xFFFFFFFF
+            elapsed = (current_tick - cast_tick) & 0xFFFFFFFF
+            if elapsed >= 0x80000000:
+                # The session clock is behind this cast, or it belongs to an
+                # uninitialized timing domain; retain the authored deadline.
+                return int(impact_tick) & 0xFFFFFFFF
+            remaining = (int(impact_tick) - current_tick) & 0xFFFFFFFF
+            if (
+                remaining >= 0x80000000
+                or remaining < _REMOTE_PROJECTILE_MIN_IMPACT_LEAD_TICKS
+            ):
+                # A queued cast can reach a peer after its short authored
+                # flight deadline. Retail drops that projectile as already
+                # impacted, so retain a small visible flight window from the
+                # caster's current shared server tick.
+                return (
+                    current_tick + _REMOTE_PROJECTILE_MIN_IMPACT_LEAD_TICKS
+                ) & 0xFFFFFFFF
+            return int(impact_tick) & 0xFFFFFFFF
+
         if isinstance(skill, ShiftedSkill):
             release, impact = (
                 shifted_skill_phases(geometry, timing_scale)
@@ -497,11 +530,11 @@ class PresenceVisualService:
             if 0 < ((tick - cast_tick) & 0xFFFFFFFF) < 0x80000000
         )
         if future:
-            return ((cast_tick + min(future)) & 0xFFFFFFFF, 0)
+            return (
+                keep_projectile_deadline_live(cast_tick + min(future)), 0,
+            )
 
-        if geometry is not None and isinstance(
-            skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)
-        ):
+        if geometry is not None and is_projectile:
             emit_seconds = projectile_emit_delay(geometry, timing_scale)
             travel_seconds = max(0.0, float(geometry.projectile_lifetime)) * max(
                 0.01, float(geometry.skill_timing_multiplier)
@@ -528,12 +561,12 @@ class PresenceVisualService:
                     * SERVER_TICKS_PER_SECOND
                 )),
             )
-            return ((cast_tick + lifetime_ticks) & 0xFFFFFFFF, 0)
+            return (
+                keep_projectile_deadline_live(cast_tick + lifetime_ticks), 0,
+            )
 
-        return (
-            (cast_tick + max(1, int(hit_frame))) & 0xFFFFFFFF,
-            0,
-        )
+        impact_tick = cast_tick + max(1, int(hit_frame))
+        return keep_projectile_deadline_live(impact_tick), 0
 
     @staticmethod
     def _send_remote_player_skill(
@@ -555,6 +588,18 @@ class PresenceVisualService:
             _kind, skill, pending, position, source_actor_id = event
             modifier_sources = ()
             skill_speed_multiplier = 1.0
+        if isinstance(
+            skill, (BulletSkill, TargetBulletSkill, TargetPointBulletSkill)
+        ):
+            current_tick = int(
+                getattr(session, "gameplay_chase_server_tick", 0) or 0
+            ) & 0xFFFFFFFF
+            cast_age = (current_tick - int(skill.server_tick)) & 0xFFFFFFFF
+            if current_tick and 0 < cast_age < 0x80000000:
+                # The input worker can publish a cast after its client tick
+                # has already elapsed. Anchor remote playback to this shared
+                # server tick so peers start the projectile on receipt.
+                skill = replace(skill, server_tick=current_tick)
         combat = session.gameplay_combat_state
         geometry = (
             combat._load_player_skill_geometry(skill.skill_index)
@@ -943,8 +988,6 @@ class PresenceVisualService:
             if has_left_hand:
                 return f"dwarf{gender_part}_1h_weapon_shield"
             return f"dwarf{gender_part}_1h_weapon"
-        if class_id == 4:
-            return "niwalk_female_1h" if female else "niwalk_1h"
         return fallback
 
     def _remote_equipment_visuals(

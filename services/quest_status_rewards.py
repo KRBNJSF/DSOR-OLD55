@@ -21,6 +21,8 @@ from dso_server.protocol.item_receipt_protocol import (
 from dso_server.protocol.loot_protocol import _credit_currency
 from dso_server.protocol.player_init_protocol import (
     CURRENCY_CHANGED_COMMAND, INVENTORY_INFO_COMMAND, ServerCommand, encode_server_command_batch,
+    TALENT_CATEGORY_POINTS_INFO_COMMAND, TALENT_SELECTION_INFO_COMMAND,
+    TalentCategoryPointsInfo, TalentSelectionInfo,
 )
 from dso_server.protocol.skill_book_protocol import experience_commands
 from dso_server.services.base import CharacterService
@@ -96,6 +98,31 @@ def stage_quest_status_rewards_locked(session, plan, cleanup):
             commands.extend(experience_commands(plan.path, character.class_id, transition,
                                                actor_id=LOCAL_PLAYER_ACTOR_ID,
                                                quick_slots=session.gameplay_quick_slots))
+            if (
+                transition.level_up
+                and len(points) == 4
+                and len(session.gameplay_talent_categories) == 4
+            ):
+                updated_points = (
+                    transition.xp,
+                    int(points[1]),
+                    int(points[2]),
+                    int(points[3]),
+                )
+                commands.extend((
+                    ServerCommand(
+                        TALENT_CATEGORY_POINTS_INFO_COMMAND,
+                        TalentCategoryPointsInfo(0xFF, updated_points),
+                        0,
+                    ),
+                    ServerCommand(
+                        TALENT_SELECTION_INFO_COMMAND,
+                        TalentSelectionInfo(
+                            0, tuple(session.gameplay_talent_categories)
+                        ),
+                        0,
+                    ),
+                ))
     currency = session.gameplay_currency_state
     if plan.gold > 0:
         currency = _credit_currency(currency, "money_vc_gold", plan.gold)

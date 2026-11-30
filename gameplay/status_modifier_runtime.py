@@ -88,6 +88,12 @@ class ModifierAmounts:
         )
         return max(int(minimum), int(math.floor(result + 0.5)))
 
+    def apply_float(self, base: float, *, minimum: float = 0.0) -> float:
+        """Apply native additive buckets without rounding a duration."""
+
+        result = float(base) * max(0.0, 1.0 + self.relative) + self.absolute
+        return max(float(minimum), result)
+
 
 @dataclass(frozen=True)
 class ActiveStatusModifiers:

@@ -427,12 +427,30 @@ class ConsumableService:
                 int(points[2]),
                 int(points[3]),
             )
+            updated_points = tuple(s.gameplay_talent_category_points)
+            talent_categories = tuple(s.gameplay_talent_categories)
             s.gameplay_projectile_timers.pop(timer_key, None)
-        packet, packet_bits = encode_server_command_batch(experience_commands(
+        commands = list(experience_commands(
             database_path, character.class_id, transition,
             actor_id=ConsumableService._consumable_actor_id(s),
             quick_slots=s.gameplay_quick_slots,
-        ), include_terminator=True)
+        ))
+        if transition.level_up and len(talent_categories) == 4:
+            commands.extend((
+                ServerCommand(
+                    TALENT_CATEGORY_POINTS_INFO_COMMAND,
+                    TalentCategoryPointsInfo(0xFF, updated_points),
+                    0,
+                ),
+                ServerCommand(
+                    TALENT_SELECTION_INFO_COMMAND,
+                    TalentSelectionInfo(0, talent_categories),
+                    0,
+                ),
+            ))
+        packet, packet_bits = encode_server_command_batch(
+            tuple(commands), include_terminator=True
+        )
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label='instant-consumable-xp'
         )

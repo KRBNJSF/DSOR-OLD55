@@ -179,16 +179,17 @@ Both traversed the login and gameplay reconnects successfully, with no repeated
 ## Quest administration
 
 The character **Main quests** page can complete all eligible World story quests,
-complete only campaign Acts 0–8 plus the Land of Immortals storyline, or remove
-completed main-quest records so they can be replayed. Both completion scopes
-also close the one-time Local, Heroic and Event quests linked to the selection
-through authored required/followup chains; repeatable quests stay open. Quest
-actions require an audit reason and do not grant or reverse quest rewards.
+complete only World quests assigned to Acts in this server's chapter catalog,
+or remove completed main-quest records so they can be replayed. Both completion
+scopes also close one-time Local and Heroic quests linked to the selection
+through authored required/followup chains; the all-main scope also includes
+linked Event quests. Repeatable quests stay open. The Act-only scope excludes
+chapterless World quests and Event branches. Quest actions require an audit
+reason and do not grant or reverse quest rewards.
 Completion saves quest-gated map access and refreshes live quest gates and the
 door events they start. Undo removes the same main and linked-branch records and
-leaves saved map access and rewards intact. The Parallel Worlds introduction is
-included in the all-main action, not the Act-only action. CE 2026 story quests
-are excluded; Act-only completion also skips event quests.
+leaves saved map access and rewards intact. All scopes are selected from the
+server's quest and chapter catalogs.
 
 ## Active game events
 

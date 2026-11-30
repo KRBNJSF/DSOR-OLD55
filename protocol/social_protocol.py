@@ -1211,10 +1211,10 @@ class GuildMember:
     name: str
     # The class byte precedes the level; the rank byte follows the three
     # flags.  The generated decoder stores them at +0x48 and +0x54, and
-    # ``SocialWidget::CreateGuildListElement()`` switches +0x48 over the five
-    # class icons (warrior/wizard/ranger/dwarf/niwalk) while rendering +0x54
-    # through the three-value rank enum.  Only the rank slot is validated: a
-    # value outside -1..2 aborts ``GuildStatusCommand::Decode``.
+    # ``SocialWidget::CreateGuildListElement()`` switches +0x48 over its class
+    # icons while rendering +0x54 through the three-value rank enum. This
+    # server emits only the four supported class ids. Only the rank slot is
+    # validated: a value outside -1..2 aborts ``GuildStatusCommand::Decode``.
     class_id: int
     level: int
     online: bool  # Native +0x50 controls member-name styling.

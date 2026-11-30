@@ -108,6 +108,9 @@ XP_CHANGED_COMMAND = command_id("Commands::XPChangedCommand", 0x007D)
 GROUP_XP_CHANGED_COMMAND = command_id(
     "Commands::GroupXPChangedCommand", 0x007E
 )
+GROUP_XP_FACTOR_CHANGED_COMMAND = command_id(
+    "Commands::GroupXPFactorChangeCommand", 0x013A
+)
 SKILL_BOOK_INFO_COMMAND = command_id("SkillBookInfoCommand", 0x0058)
 QUICK_SLOTS_INFO_COMMAND = command_id("Commands::QuickSlotsInfoCommand", 0x0050)
 QUICKBAR_INFO_COMMAND = command_id("Commands::QuickbarInfoCommand", 0x0052)
@@ -495,6 +498,31 @@ class GroupXPChanged:
     xp: int
     level: int
     level_up: bool = False
+
+
+@dataclass(frozen=True)
+class GroupXPFactorTalentContributor:
+    """One talent contribution carried with a nearby group member."""
+
+    resource_id: str
+    field_00: int
+    field_04: bool
+
+
+@dataclass(frozen=True)
+class GroupXPFactorMember:
+    """A nearby member and their talent-contribution records."""
+
+    member_id: int
+    contributors: tuple[GroupXPFactorTalentContributor, ...] = ()
+
+
+@dataclass(frozen=True)
+class GroupXPFactorChanged:
+    """Nearby contributors and the signed change to the XP multiplier."""
+
+    members: tuple[GroupXPFactorMember, ...]
+    factor: float
 
 
 @dataclass(frozen=True)
@@ -1235,6 +1263,28 @@ def _read_group_xp_changed_body(reader: BitReader) -> GroupXPChanged:
     )
 
 
+def _read_group_xp_factor_changed_body(
+    reader: BitReader,
+) -> GroupXPFactorChanged:
+    return GroupXPFactorChanged(
+        tuple(
+            GroupXPFactorMember(
+                reader.read_uint32_le(),
+                tuple(
+                    GroupXPFactorTalentContributor(
+                        reader.read_string(),
+                        reader.read_uint32_le(),
+                        reader.read_bool(),
+                    )
+                    for _ in range(reader.read_uint32_le())
+                ),
+            )
+            for _ in range(reader.read_uint32_le())
+        ),
+        reader.read_float(),
+    )
+
+
 def _write_xp_changed_body(writer: BitWriter, value: XPChanged) -> None:
     writer.write_uint32_le(value.xp)
     writer.write_uint32_le(value.level)
@@ -1249,6 +1299,20 @@ def _write_group_xp_changed_body(
     writer.write_uint32_le(value.xp)
     writer.write_uint32_le(value.level)
     writer.write_bool(value.level_up)
+
+
+def _write_group_xp_factor_changed_body(
+    writer: BitWriter, value: GroupXPFactorChanged,
+) -> None:
+    writer.write_uint32_le(len(value.members))
+    for member in value.members:
+        writer.write_uint32_le(int(member.member_id))
+        writer.write_uint32_le(len(member.contributors))
+        for contributor in member.contributors:
+            writer.write_string(str(contributor.resource_id))
+            writer.write_uint32_le(int(contributor.field_00))
+            writer.write_bool(bool(contributor.field_04))
+    writer.write_float(float(value.factor))
 
 
 def _read_skill_book_info_body(reader: BitReader) -> SkillBookInfo:
@@ -1985,6 +2049,7 @@ _BODY_READERS = {
     PLAYER_LEVEL_UPDATE_COMMAND: _read_player_level_update_body,
     XP_CHANGED_COMMAND: _read_xp_changed_body,
     GROUP_XP_CHANGED_COMMAND: _read_group_xp_changed_body,
+    GROUP_XP_FACTOR_CHANGED_COMMAND: _read_group_xp_factor_changed_body,
     SKILL_BOOK_INFO_COMMAND: _read_skill_book_info_body,
     QUICK_SLOTS_INFO_COMMAND: _read_quick_slots_info_body,
     QUICKBAR_INFO_COMMAND: _read_quickbar_info_body,
@@ -2045,6 +2110,7 @@ _BODY_WRITERS = {
     PLAYER_LEVEL_UPDATE_COMMAND: _write_player_level_update_body,
     XP_CHANGED_COMMAND: _write_xp_changed_body,
     GROUP_XP_CHANGED_COMMAND: _write_group_xp_changed_body,
+    GROUP_XP_FACTOR_CHANGED_COMMAND: _write_group_xp_factor_changed_body,
     SKILL_BOOK_INFO_COMMAND: _write_skill_book_info_body,
     QUICK_SLOTS_INFO_COMMAND: _write_quick_slots_info_body,
     QUICKBAR_INFO_COMMAND: _write_quickbar_info_body,

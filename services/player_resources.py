@@ -190,7 +190,23 @@ class PlayerResourceService:
                     maximum_health=maximum,
                     label=(health_snapshot_label or f"{label}-max"),
                 )
-            return published_health, maximum, current_resource
+            result = published_health, maximum, current_resource
+
+        presence_callback = getattr(s, "gameplay_presence_callback", None)
+        if (callable(presence_callback)
+                and getattr(s, "gameplay_presence_ready", False)
+                and not getattr(s, "gameplay_presence_departed", False)):
+            presence_callback(
+                s,
+                (
+                    "player_vitals",
+                    int(actor_id),
+                    int(published_health),
+                    int(maximum),
+                    float(current_resource),
+                ),
+            )
+        return result
 
     @staticmethod
     def _end_player_runtime_effects(s: Session, matches, *, label: str) -> bool:
@@ -251,6 +267,9 @@ class PlayerResourceService:
             s.gameplay_presence_callback(s, ("status_effects", (value,)))
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False
+        )
+        CharacterService._apply_player_status_resource(
+            s, tuple(removed), phase="stop",
         )
         return True
 
@@ -728,12 +747,13 @@ class PlayerResourceService:
     @staticmethod
     def _apply_player_status_resource(
             s: Session, definitions, *, ticks: bool = False,
-            show_combat_text: bool = True) -> None:
-        """Apply start or periodic ``CurrSkillResource`` status programs."""
+            show_combat_text: bool = True, phase: str = "start") -> None:
+        """Apply start, periodic, or terminal ``CurrSkillResource`` programs."""
 
         definitions = tuple(
             definition for definition in definitions
-            if "currskillresource" in definition.modifier_kinds
+            if str(phase).casefold() in {"done", "stop"}
+            or "currskillresource" in definition.modifier_kinds
         )
         if not definitions:
             return
@@ -768,6 +788,12 @@ class PlayerResourceService:
             if ticks:
                 delta = combat.player_status_resource_delta(
                     definitions, maximum_resource=maximum, ticks=True
+                )
+            elif str(phase).casefold() in {"done", "stop"}:
+                delta = combat.player_status_resource_delta(
+                    definitions,
+                    maximum_resource=maximum,
+                    phase=str(phase).casefold(),
                 )
             else:
                 # Keep compatibility with small protocol harnesses and other

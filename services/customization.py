@@ -9,12 +9,28 @@ import sqlite3
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
+from dso_server.gameplay.stickerbook_state import collector_item_rewards
+from dso_server.protocol.commerce_protocol import load_purchase_item_definition
+from dso_server.protocol.inventory_economy_protocol import (
+    InventoryMutationBuilder,
+    credit_currency_template,
+)
+from dso_server.protocol.item_receipt_protocol import (
+    ITEM_RECEIVED_TEMPLATE_CATEGORIES,
+    ItemReceiptGrant,
+    build_item_receipts,
+    item_received_message,
+)
 from dso_server.protocol.gameplay_protocol import USE_STICKER_BOOK_ITEM_COMMAND
 from dso_server.protocol.item_customization_protocol import (
     APPLY_ITEM_CUSTOMIZATION_COMMAND, CUSTOMIZATION_SLOTS,
     decode_item_customization_changes, apply_item_customizations,
 )
 from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
+from dso_server.gameplay.status_modifier_runtime import (
+    evaluate_active_status_modifiers,
+    load_status_modifier_catalog,
+)
 from dso_server.services.admin_effects import (
     ADMIN_EFFECTS, matching_admin_effects, limited_admin_speed_entries,
 )
@@ -1021,6 +1037,156 @@ class CustomizationService:
                 progress=len(by_kind.get(kind, ())),
             )
 
+    def _grant_stickerbook_rewards(self, s: Session) -> None:
+        """Pay reached collection item rewards once, retrying when possible."""
+
+        for _attempt in range(3):
+            with s.flow_lock:
+                if (s.gameplay_exit_transition_started or not s.connected
+                        or s.gameplay_character is None):
+                    return
+                inventory = original_inventory = s.gameplay_inventory
+                currency = original_currency = s.gameplay_currency_state
+                wallet = dict(s.gameplay_game_currencies)
+                original_wallet = dict(wallet)
+                next_item_id = int(s.gameplay_next_item_id)
+                original_next_item_id = next_item_id
+                paid = tuple(s.gameplay_stickerbook_rewards)
+                owned = tuple(s.gameplay_stickerbook_entries)
+                level = max(1, int(s.gameplay_character.level))
+            if not owned or inventory is None or currency is None:
+                return
+            pending = tuple(
+                reward for reward in collector_item_rewards(
+                    self.static_database_path, owned,
+                )
+                if reward.key not in paid
+            )
+            if not pending:
+                return
+            commands = []
+            granted = []
+            for reward in pending:
+                try:
+                    credit = credit_currency_template(
+                        self.static_database_path, currency, wallet,
+                        reward.template_id, reward.amount,
+                        scale_by_item_value=False,
+                    )
+                    if credit is not None:
+                        receipts, next_item_id = build_item_receipts(
+                            inventory, inventory, (), {},
+                            (ItemReceiptGrant(
+                                reward.template_id, reward.amount,
+                                materialized=False,
+                            ),),
+                            next_item_id=next_item_id,
+                        )
+                        if credit.currency != currency:
+                            commands.append(ServerCommand(
+                                CURRENCY_CHANGED_COMMAND, credit.currency,
+                                LOCAL_PLAYER_ACTOR_ID,
+                            ))
+                        if credit.game_currency_update is not None:
+                            commands.append(ServerCommand(
+                                GAME_CURRENCY_CHANGED_COMMAND,
+                                credit.game_currency_update,
+                                LOCAL_PLAYER_ACTOR_ID,
+                            ))
+                        currency = credit.currency
+                        wallet = dict(credit.game_currencies)
+                        final_commands = ()
+                    else:
+                        definition = load_purchase_item_definition(
+                            self.static_database_path, reward.template_id,
+                        )
+                        builder = InventoryMutationBuilder(inventory, next_item_id)
+                        builder.add_item(
+                            definition, reward.amount, item_level=level,
+                        )
+                        mutation = builder.finish()
+                        receipts, next_item_id = build_item_receipts(
+                            inventory, mutation.inventory,
+                            (item.item_id for item in mutation.changed_items),
+                            mutation.replacements,
+                            (ItemReceiptGrant(
+                                definition.template_id, reward.amount,
+                                include_template_id=(
+                                    definition.item_category
+                                    in ITEM_RECEIVED_TEMPLATE_CATEGORIES
+                                ),
+                            ),),
+                            next_item_id=mutation.next_item_id,
+                        )
+                        inventory = mutation.inventory
+                        # This checkout names the ingredient-bag item IDs
+                        # array field_180; newer protocol models rename it.
+                        if set(item.item_id for item in mutation.changed_items
+                               ).intersection(inventory.field_180):
+                            commands.append(ServerCommand(
+                                INVENTORY_INFO_COMMAND, inventory,
+                                LOCAL_PLAYER_ACTOR_ID,
+                            ))
+                            final_commands = ()
+                        else:
+                            commands.append(ServerCommand(
+                                INVENTORY_INFO_COMMAND, mutation.delta,
+                                LOCAL_PLAYER_ACTOR_ID,
+                            ))
+                            final_commands = (ServerCommand(
+                                INVENTORY_INFO_COMMAND, mutation.final,
+                                LOCAL_PLAYER_ACTOR_ID,
+                            ),)
+                except (OSError, ValueError, KeyError) as exc:
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] sticker-book reward "
+                        f"{reward.key!r} pending: {exc}"
+                    )
+                    continue
+                commands.extend(ServerCommand(
+                    MESSAGE_COMMAND, item_received_message(receipt),
+                    LOCAL_PLAYER_ACTOR_ID,
+                ) for receipt in receipts)
+                commands.extend(final_commands)
+                granted.append(reward.key)
+            if not granted:
+                return
+            packet, packet_bits = encode_server_command_batch(
+                tuple(commands), include_terminator=True,
+            )
+            with s.flow_lock:
+                if (s.gameplay_inventory is not original_inventory
+                        or s.gameplay_currency_state != original_currency
+                        or dict(s.gameplay_game_currencies) != original_wallet
+                        or int(s.gameplay_next_item_id) != original_next_item_id
+                        or tuple(s.gameplay_stickerbook_rewards) != paid):
+                    continue
+                s.gameplay_inventory = inventory
+                s.gameplay_currency_state = currency
+                s.gameplay_game_currencies = wallet
+                s.gameplay_next_item_id = next_item_id
+                s.gameplay_stickerbook_rewards = (*paid, *granted)
+            break
+        else:
+            return
+        CharacterService._request_account_save(
+            s, "Collector's Bag rewards granted", flush=True,
+        )
+        s.send_reliable_ordered_split(
+            packet, total_bit_length=packet_bits, track=True,
+            label_prefix="stickerbook-rewards",
+        )
+        for currency_id, balance in wallet.items():
+            gained = int(balance) - int(original_wallet.get(currency_id, 0))
+            if gained > 0:
+                CharacterService._achievement_feed(
+                    self, s, "collectedgamecurrency", (currency_id,), count=gained,
+                )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] granted {len(granted)} sticker-book "
+            f"reward(s) to {s.addr}: {granted}"
+        )
+
     def _handle_add_stickerbook_from_inventory(
             self, s: Session, payload: bytes) -> None:
         """Consume one inventory item and permanently unlock its cosmetic."""
@@ -1131,12 +1297,22 @@ class CustomizationService:
                 'stickerbook-unlock-stickerbook-unlock'
             ),
         )
+        if collector_transition.status_effect is not None:
+            CharacterService._refresh_player_combat_vitals(
+                s, inventory_changed=False,
+            )
         if not progression_queue.defer(
             CharacterService._achievement_on_stickerbook_changed, self, s,
             label="sticker-book achievements",
             guard=progression_queue.same_character(s),
         ):
             CharacterService._achievement_on_stickerbook_changed(self, s)
+        if not progression_queue.defer(
+            CharacterService._grant_stickerbook_rewards, self, s,
+            label="sticker-book rewards",
+            guard=progression_queue.same_character(s),
+        ):
+            CharacterService._grant_stickerbook_rewards(self, s)
         if definition.kind == "mercenary":
             CharacterService._ensure_mercenary_quickbar_shortcut(
                 s, definition.resource_id
@@ -1490,6 +1666,26 @@ class CustomizationService:
             reason="replaced by a new mount",
             label="mount-ride-replaced",
             persist=False,
+        )
+
+        cast_duration_modifiers = evaluate_active_status_modifiers(
+            load_status_modifier_catalog(self.static_database_path),
+            CharacterService._active_skill_modifier_sources(s),
+        ).status_group_duration(("Mount",))
+        cast_duration_ticks = max(
+            1,
+            int(round(
+                cast_duration_modifiers.apply_float(
+                    definition.cast_duration_seconds, minimum=0.0
+                ) * SERVER_TICKS_PER_SECOND
+            )),
+        )
+        definition = replace(
+            definition,
+            cast_duration_ticks=cast_duration_ticks,
+            cast_duration_seconds=(
+                cast_duration_ticks / SERVER_TICKS_PER_SECOND
+            ),
         )
 
         with s.flow_lock:

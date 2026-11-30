@@ -490,15 +490,30 @@ def cleanse_unequipped_items(s, previous_inventory, inventory):
 def reconcile_item_set_programs(s):
     """A removed set/tier cannot leave its triggered programs running."""
     evaluation = getattr(s, "gameplay_item_set_evaluation", None)
-    from dso_server.gameplay.item_set_procs import skill_status_parts
+    from dso_server.gameplay.item_set_procs import (
+        collect_trigger_rules, skill_status_parts,
+    )
     skill_roots = {
         parsed[2]
         for rule in getattr(evaluation, "skill_effect_rules", ())
         if (parsed := skill_status_parts(tuple(rule.arguments))) is not None
     }
-    from dso_server.services.item_set_events import active_item_set_evaluation
+    from dso_server.services.item_set_events import (
+        active_item_set_evaluation, active_wisdom_talent_evaluation,
+    )
     evaluation = active_item_set_evaluation(s, evaluation, database_path(s))
-    roots = skill_roots | {str(rule.actor_effect_id) for rule in getattr(evaluation, "actor_effect_rules", ())}
+    wisdom_evaluation = active_wisdom_talent_evaluation(s, database_path(s))
+    wisdom_roots = {
+        rule.resource_id for rule in collect_trigger_rules(wisdom_evaluation)
+    }
+    roots = (
+        skill_roots
+        | {
+            str(rule.actor_effect_id)
+            for rule in getattr(evaluation, "actor_effect_rules", ())
+        }
+        | wisdom_roots
+    )
     tracked = tuple(getattr(s, "gameplay_item_set_programs", {}).values())
     # A child belongs to the rule that started its chain: Jewel of Glory's
     # Stirring Frost stacks stay while the jewel's set rule does. What an
@@ -524,7 +539,6 @@ def reconcile_item_set_programs(s):
     # conditional root. Start only missing EquippedOffenseLH roots; the
     # ordinary LowHealth event remains transition-driven.
     if CharacterService._player_is_low_health(s):
-        from dso_server.gameplay.item_set_procs import collect_trigger_rules
         conditional_roots = {
             rule.resource_id for rule in collect_trigger_rules(evaluation)
             if rule.trigger == "equippedoffenselh"

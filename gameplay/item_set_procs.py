@@ -366,6 +366,8 @@ class SetTriggerRule:
 SUPPORTED_TRIGGERS = {
     "kill", "hit", "pickuphealthglobe", "pickupingredientitem",
     "hitblocked", "lowhealth", "costskillresource",
+    "hitcritical", "hitlowhealth", "killmarked", "hitstunned",
+    "disabled", "nohealth",
     "equippedoffenselh",
     "maxstacksizeearthquake", "maxstacksizesimpleshot10",
     "maxstacksizesimpleshot20", "maxstacksizesimpleshot30",

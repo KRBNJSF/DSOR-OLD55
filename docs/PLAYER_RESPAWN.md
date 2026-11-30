@@ -76,6 +76,35 @@ Arena deaths receive no ordinary death dialog and cannot buy a revival.
 The existing round controller waits for team elimination (immediate in 1v1)
 and restores participants for the next round, including an explicit Revive.
 
+## Quick resurrection of a group member
+
+`QuickResurrectGroupMemberCommand` is opcode `0x0121` in the supported
+release225_13 command table. The R225 client encoder at `0x14085eaf0` writes
+the target member's remote actor ID as one 32-bit field at `+0x20`; its decoder
+at `0x140858d34` reads the same 32-bit field. The request is handled only when
+the living rescuer and dead target are in the same group and map instance, and
+neither is in a battleground match.
+
+The server sends the target an R225 `ResurrectCommand` consent prompt (opcode
+`0x006d`) and keeps a 60-second pending offer. The target must accept with its
+`ResurrectCommand` response (target actor ID, rescuer actor ID, state `2`);
+declining with another state clears the offer. A normal same-spot
+`RespawnCommand` remains the target's paid death-screen option. No revival or
+item consumption happens when the invitation is sent. If accepted, the
+target uses the same-spot respawn path without its
+Andermant price and returns with the percentage of maximum health specified
+by the item (80% for `misc_resurrect_partymember_01`). The item is consumed
+and saved only after the target's revive has been published. Expired or
+invalid accepted invitations leave the target dead and reopen the death
+dialog. The ordinary death-dialog respawn keeps its existing destination and
+payment rules.
+
+The recovered `ResurrectCommand` serializer writes two `u32` body fields and
+one state byte, then the rescuer's actor context. The invitation uses the
+target's assigned world actor ID, currently sends zero in the second field,
+and sets state `1` to open the consent prompt. This matches the world actor
+ID used by the existing player-revive packets.
+
 ## Packet evidence
 
 Capture: `logs/capture_20260909_000000_sample_06.log`.

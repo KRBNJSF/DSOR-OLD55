@@ -23,7 +23,7 @@ def map_reply():
     sender = Session(("127.0.0.1", 52000), Mock())
     sender.gameplay_mode = sender.connected = True
     sender.gameplay_map = "a0200_kingscity"
-    sender.gameplay_character = SimpleNamespace(level=100, class_id=4, character_id=42)
+    sender.gameplay_character = SimpleNamespace(level=100, class_id=3, character_id=42)
     receiver = Session(("127.0.0.1", 2192), Mock())
     client = RakNetServer.__new__(RakNetServer)
     delivered = []

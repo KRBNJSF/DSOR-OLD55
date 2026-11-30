@@ -2055,6 +2055,41 @@ def _calculate_defenses_and_life_leech(
 
 
 _PLAYER_COMBAT_STATS_CACHE_MAXIMUM = 1024
+
+
+@lru_cache(maxsize=4096)
+def _is_hub_movement_map(database_path: str, map_id: str) -> bool:
+    """Cache authored Hub rules instead of guessing from map names."""
+
+    if not map_id:
+        return False
+    try:
+        from dso_server.persistence.static_game_database import (
+            StaticGameDatabase,
+        )
+
+        return StaticGameDatabase(database_path).gameplay_map_ruleset(map_id) == 5
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _movement_contexts_for_owner(owner, database_path: str | Path) -> tuple[str, ...]:
+    """Return map-specific Speed scopes for a live player snapshot."""
+
+    map_id = str(getattr(owner, "gameplay_map", "") or "").casefold()
+    if not map_id:
+        combat = getattr(owner, "gameplay_combat_state", None)
+        map_id = str(
+            getattr(getattr(combat, "encounter", None), "map_id", "")
+            or ""
+        ).casefold()
+    return (
+        ("hub",)
+        if _is_hub_movement_map(str(database_path), map_id)
+        else ()
+    )
+
+
 _player_combat_stats_cache: OrderedDict[tuple, PlayerCombatStats] = (
     OrderedDict()
 )
@@ -2284,6 +2319,7 @@ def calculate_player_combat_stats(
     inventory,
     modifier_sources: tuple[object, ...] = (),
     cache_owner=None,
+    movement_contexts: tuple[str, ...] = (),
 ) -> PlayerCombatStats:
     """Calculate and structurally cache a player's current combat snapshot.
 
@@ -2297,7 +2333,14 @@ def calculate_player_combat_stats(
     """
 
     sources = tuple(modifier_sources)
+    movement_contexts = tuple(sorted({
+        str(context).casefold() for context in movement_contexts if context
+    }))
     if cache_owner is not None:
+        movement_contexts = tuple(sorted(
+            set(movement_contexts)
+            | set(_movement_contexts_for_owner(cache_owner, database_path))
+        ))
         # A calculation captured before a concurrent inventory commit must
         # not move the owner's cache back to an obsolete object. It remains a
         # valid immutable snapshot for that cast, so use the structural cache
@@ -2313,6 +2356,7 @@ def calculate_player_combat_stats(
                 level=level,
                 inventory=inventory,
                 modifier_sources=sources,
+                movement_contexts=movement_contexts,
             )
 
     database = prime_player_combat_database(database_path)
@@ -2326,6 +2370,7 @@ def calculate_player_combat_stats(
             _combat_modifier_signature(source, database)
             for source in sources
         ),
+        movement_contexts,
     )
     with _player_combat_stats_cache_lock:
         cached = _player_combat_stats_cache.get(cache_key)
@@ -2338,6 +2383,7 @@ def calculate_player_combat_stats(
         level=level,
         inventory=inventory,
         modifier_sources=sources,
+        movement_contexts=movement_contexts,
     )
     with _player_combat_stats_cache_lock:
         existing = _player_combat_stats_cache.get(cache_key)
@@ -2358,6 +2404,7 @@ def _calculate_owner_player_combat_stats(
     level: int,
     inventory,
     modifier_sources: tuple[object, ...],
+    movement_contexts: tuple[str, ...],
 ) -> PlayerCombatStats:
     """Resolve one session snapshot without structural work on cache hits."""
 
@@ -2407,6 +2454,7 @@ def _calculate_owner_player_combat_stats(
             str(class_name).casefold(),
             max(1, int(level)),
             source_signature,
+            movement_contexts,
         )
         cached = cache.entries.get(cache_key)
         if cached is not None:
@@ -2428,6 +2476,7 @@ def _calculate_owner_player_combat_stats(
         level=level,
         inventory=inventory,
         modifier_sources=modifier_sources,
+        movement_contexts=movement_contexts,
     )
 
     with cache.lock:
@@ -2450,6 +2499,7 @@ def _calculate_owner_player_combat_stats(
 
 def _calculate_movement(
     database, class_name, instructions, variables, *, item_programs=(),
+    movement_contexts=(),
 ):
     """Item-local speed, capped actor movement, then the bonus channel."""
     base = database.player_template_movement.get(class_name.casefold(), 5.0)
@@ -2485,7 +2535,11 @@ def _calculate_movement(
         value = sum(amount) / 2.0
         scopes = _scopes(modifier.arguments)
         operation = modifier.arguments[1].casefold()
-        if scopes.intersection({"movement", "all"}):
+        required_contexts = scopes.intersection({"hub"})
+        if (
+            scopes.intersection({"movement", "all"})
+            and required_contexts.issubset(movement_contexts)
+        ):
             if operation == "absolute":
                 absolute += value
             elif operation == "relative":
@@ -2672,6 +2726,7 @@ def _calculate_player_combat_stats(
     level: int,
     inventory,
     modifier_sources: tuple[object, ...] = (),
+    movement_contexts: tuple[str, ...] = (),
 ) -> PlayerCombatStats:
     """Uncached implementation for one immutable structural snapshot."""
 
@@ -2686,6 +2741,7 @@ def _calculate_player_combat_stats(
         movement = _calculate_movement(
             database, class_name, movement_instructions,
             _apply_variable_programs(movement_instructions, database.actor_variables),
+            movement_contexts=movement_contexts,
         )
         (
             armor_rating,
@@ -2816,6 +2872,7 @@ def _calculate_player_combat_stats(
             instructions for _item, _definition, instructions
             in item_instruction_groups
         ),
+        movement_contexts=movement_contexts,
     )
     skill_sources = tuple(
         _materialized_skill_source(instruction, variables)

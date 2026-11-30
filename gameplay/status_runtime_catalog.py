@@ -9,7 +9,7 @@ per database revision and shares it between map instances.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -29,6 +29,9 @@ class StatusRuntimeCatalog:
     # Wire id -> template Id: the stable name saves record next to each id.
     effect_names: Mapping[int, str] = MappingProxyType({})
     paused_persistent_effect_ids: frozenset[int] = frozenset()
+    terminal_programs: Mapping[int, tuple[str, str]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 def _tokens(*values: object) -> frozenset[str]:
@@ -53,7 +56,8 @@ def _load_status_runtime_catalog(path_text: str) -> StatusRuntimeCatalog:
             SELECT rowid - 1, Id, COALESCE(StatusEffectTickRate, 1),
                    COALESCE(TickModifiers, ''),
                    COALESCE(StartModifiers, ''), Groups, ExclusiveGroup, StatusEffectDuration,
-                   COALESCE(Persistent, 0), COALESCE(StatusEffectRealTime, 0)
+                   COALESCE(Persistent, 0), COALESCE(StatusEffectRealTime, 0),
+                   COALESCE(DoneModifiers, ''), COALESCE(StopModifiers, '')
             FROM _Template_StatusEffect
             """
         ).fetchall()
@@ -87,6 +91,11 @@ def _load_status_runtime_catalog(path_text: str) -> StatusRuntimeCatalog:
             int(row[0]) for row in status_rows
             if bool(row[8]) and not bool(row[9])
         ),
+        terminal_programs=MappingProxyType({
+            int(row[0]): (str(row[10]), str(row[11]))
+            for row in status_rows
+            if row[10] or row[11]
+        }),
     )
 
 

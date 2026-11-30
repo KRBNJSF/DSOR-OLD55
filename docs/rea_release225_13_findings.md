@@ -106,3 +106,26 @@ applied and published with `ActorStatsUpdate`, and the published vitals pair
 is recorded so a later pool republish is not mistaken for a change that needs
 another Hit. All other resource popups (including Ranger's Mightystab
 concentration popup) remain unchanged.
+
+## 2026-11-30: attribute summon damage text to the player on R225
+
+On the same `release225_13_64b` client (SHA-256
+`ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f`),
+`HandleHitCommand` at `0x1401a0268` uses Hit `+0x5c` (attacker) to classify the
+normal hit-text path. For a player-created turret, the turret actor is not the
+local player's actor, so the R225 client does not treat it as the player's
+outgoing damage text. Hit `+0x60` (source) plus positive `+0x68` (impact
+strength) instead creates a separate `AddCombatValue` at the source actor;
+that produced a value over the dwarf that looked like healing.
+
+For positive summon hits, the wire `Hit` now names the summon owner as both
+attacker and source, and keeps `impact_strength=0`. This leaves authoritative
+damage applied to the target actor while routing its combat text through the
+local-player attacker path and avoids the separate self-value popup. Kill
+attribution and turret skill animation commands retain their actual turret
+actor IDs.
+
+Evidence: REA pseudocode for `0x1401a0268`,
+`ev_18cbe0bfd56ace5c2b2237763d704bee2d10df3bb7dd3a3a2d8f1878863d9b4a`;
+the latest attached server log confirms positive turret damage and target HP
+reduction but cannot itself confirm client rendering.

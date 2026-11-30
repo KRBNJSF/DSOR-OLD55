@@ -8,8 +8,8 @@
     "Verification flags remain false until per-command evidence is recorded."
   ],
   "summary": {
-    "no_resolution_site_found": 81,
-    "source_reference_only": 236
+    "no_resolution_site_found": 80,
+    "source_reference_only": 237
   },
   "commands": [
     {
@@ -313,7 +313,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 28,
+          "line": 31,
           "requested_name": "ActorRequestCommand"
         }
       ],
@@ -330,7 +330,7 @@
       "server_resolution_sites": [
         {
           "file": "protocol/gameplay_commands.py",
-          "line": 22,
+          "line": 28,
           "requested_name": "Commands::NewPlayerCommand"
         },
         {
@@ -374,7 +374,7 @@
       "server_resolution_sites": [
         {
           "file": "protocol/gameplay_commands.py",
-          "line": 23,
+          "line": 29,
           "requested_name": "Commands::PlayerReadyCommand"
         },
         {
@@ -542,7 +542,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 29,
+          "line": 32,
           "requested_name": "Commands::NPCRequestCommand"
         }
       ],
@@ -1010,7 +1010,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 30,
+          "line": 33,
           "requested_name": "SkillCommand"
         }
       ],
@@ -1032,7 +1032,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 31,
+          "line": 34,
           "requested_name": "TargetSkillCommand"
         }
       ],
@@ -1054,7 +1054,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 32,
+          "line": 35,
           "requested_name": "BulletSkillCommand"
         }
       ],
@@ -1076,7 +1076,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 33,
+          "line": 36,
           "requested_name": "TargetPointBulletSkillCommand"
         }
       ],
@@ -1098,7 +1098,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 34,
+          "line": 37,
           "requested_name": "ShiftedSkillCommand"
         }
       ],
@@ -1188,7 +1188,7 @@
       "server_resolution_sites": [
         {
           "file": "protocol/gameplay_commands.py",
-          "line": 24,
+          "line": 30,
           "requested_name": "Commands::QuickSlotsInfoCommand"
         },
         {
@@ -1227,7 +1227,7 @@
       "server_resolution_sites": [
         {
           "file": "protocol/gameplay_commands.py",
-          "line": 25,
+          "line": 31,
           "requested_name": "Commands::QuickbarInfoCommand"
         },
         {
@@ -1266,7 +1266,7 @@
       "server_resolution_sites": [
         {
           "file": "protocol/gameplay_commands.py",
-          "line": 26,
+          "line": 32,
           "requested_name": "Commands::InventoryInfoCommand"
         },
         {
@@ -1293,7 +1293,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 35,
+          "line": 38,
           "requested_name": "InventoryCommand"
         }
       ],
@@ -1473,7 +1473,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 36,
+          "line": 39,
           "requested_name": "MoveCommand"
         }
       ],
@@ -1512,7 +1512,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 37,
+          "line": 40,
           "requested_name": "TravelCommand"
         }
       ],
@@ -1539,7 +1539,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 38,
+          "line": 41,
           "requested_name": "RespawnCommand"
         }
       ],
@@ -1578,7 +1578,7 @@
         },
         {
           "file": "runtime/latency_stats.py",
-          "line": 39,
+          "line": 43,
           "requested_name": "PickupItemCommand"
         }
       ],
@@ -4619,10 +4619,17 @@
       "opcode": "0x0121",
       "client_encode": "0x14085eaf0",
       "client_decode": "0x140858d34",
-      "server_resolution_sites": [],
-      "status": "no_resolution_site_found",
-      "wire_layout_verified": false,
-      "native_session_verified": false
+      "server_resolution_sites": [
+        {
+          "file": "protocol/respawn_protocol.py",
+          "line": 16,
+          "requested_name": "Commands::QuickResurrectGroupMemberCommand"
+        }
+      ],
+      "status": "source_reference_only",
+      "wire_layout_verified": true,
+      "native_session_verified": false,
+      "wire_layout_evidence": "docs/PLAYER_RESPAWN.md#quick-resurrection-of-a-group-member"
     },
     {
       "name": "Commands::CharacterServiceAccountLogoutCommand",
@@ -4959,7 +4966,7 @@
       "server_resolution_sites": [
         {
           "file": "services/map_events.py",
-          "line": 231,
+          "line": 236,
           "requested_name": "Commands::MapAccessLockedCommand"
         }
       ],
@@ -4998,7 +5005,7 @@
       "server_resolution_sites": [
         {
           "file": "services/dispatch.py",
-          "line": 976,
+          "line": 985,
           "requested_name": "Commands::GroupMemberEqiupmentInfoCommand"
         }
       ],

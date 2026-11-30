@@ -736,8 +736,8 @@ helpers; their partial-send recovery is not covered by the NPC/exit retry fix.
 - **Other retained commands:** currency conversion, vouchers,
   payment/promotional calendars, and spectator commands need a current UI or
   capture-backed use case. A registered class alone is insufficient evidence.
-- **`niwalk` skill rows:** 26 rows exist in current data, but that does not
-  establish a currently supported fifth playable class.
+- **Later-class skill rows:** rows for later client builds do not establish
+  support beyond this server's four playable classes.
 - **Retail economy parity:** exact random loot probabilities and some event,
   commerce, and reward policies may be server-only data. Explicitly distinguish
   chosen local rules from recovered retail behavior.

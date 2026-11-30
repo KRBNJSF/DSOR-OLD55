@@ -34,6 +34,10 @@ from dso_server.protocol.command_ids import (
 )
 from dso_server.protocol.daily_challenge_protocol import DAILY_CHALLENGE_SELECTION_COMMAND
 from dso_server.protocol.item_customization_protocol import APPLY_ITEM_CUSTOMIZATION_COMMAND
+from dso_server.protocol.respawn_protocol import (
+    QUICK_RESURRECT_GROUP_MEMBER_COMMAND,
+    RESURRECT_COMMAND,
+)
 from dso_server.protocol.ranking_protocol import RANKING_REQUEST_COMMANDS
 from dso_server.protocol.social_protocol import SOCIAL_MANAGEMENT_COMMANDS
 from dso_server.protocol.pvp_match_protocol import PVP_OBJECTIVE_COMMANDS
@@ -95,7 +99,8 @@ _PROGRESSION_FENCE_COMMANDS = frozenset({
     NPC_REQUEST_COMMAND, ENCOUNTER_COMMAND, TALK_COMMAND,
     DELIVER_COMMAND, PAY_COMMAND, DEFEND_COMMAND, QUEST_COMMAND,
     MAP_TRAVEL_COMMAND, UNLOCK_MAP_COMMAND,
-    USE_TRAVEL_ITEM_COMMAND, RESPAWN_COMMAND, LOGOUT_COMMAND,
+    USE_TRAVEL_ITEM_COMMAND, RESPAWN_COMMAND, RESURRECT_COMMAND,
+    LOGOUT_COMMAND,
     JOIN_BATTLEGROUND_RESPONSE_COMMAND, LEAVE_PVP_COMMAND,
 })
 
@@ -623,6 +628,21 @@ class DispatchService:
                 self._handle_map_travel(s, payload)
             elif command_id == RESPAWN_COMMAND:
                 self._handle_respawn(s, payload)
+            elif command_id == RESURRECT_COMMAND:
+                from dso_server.services.group_resurrection import (
+                    handle_group_resurrection_response,
+                )
+
+                handle_group_resurrection_response(
+                    self, s, payload,
+                    getattr(s, "current_message_bit_length", None),
+                )
+            elif command_id == QUICK_RESURRECT_GROUP_MEMBER_COMMAND:
+                from dso_server.services.group_resurrection import (
+                    handle_quick_resurrect_group_member,
+                )
+
+                handle_quick_resurrect_group_member(self, s, payload)
             elif command_id == USE_TRAVEL_ITEM_COMMAND:
                 self._handle_use_travel_item(s, payload)
             elif command_id == ACTIVE_EVENTS_COMMAND:
@@ -860,6 +880,18 @@ class DispatchService:
                 ),
                 None,
             )
+            if selected is not None and selected.class_id not in CLASS_NAMES:
+                # Retired/unsupported class profiles remain stored so an
+                # administrator can convert them, but must never reach player
+                # initialization, which assumes a supported class loadout.
+                self._send_character_operation_response(
+                    s, 4, character_id
+                )
+                print(
+                    "[DrasaCharacterService] refused Play for unsupported "
+                    f"class id {selected.class_id} on character {character_id}"
+                )
+                return
             if selected is not None:
                 gameplay_map = self._persisted_gameplay_map(
                     selected,

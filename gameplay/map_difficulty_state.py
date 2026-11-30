@@ -39,24 +39,6 @@ _SECRET_LAIR_BOSS_FLAGS = frozenset({
     "arachna", "asar", "bearach", "bloodmage", "heredur", "karabossa",
     "magotina", "medusa", "nefertari",
 })
-# Authored platform/wave event counts in the lair scenes: normal 4x10,
-# scaling 6x10, event 8x10 and PW 12x10 (verified against every scene's
-# _Instance_EventSets rows). Unknown flags are harmless: the client only
-# materializes rows whose EventSet names match its scene.
-_SECRET_LAIR_WAVE_COUNTS = {
-    "normal_01": (4, 10),
-    "scaling": (6, 10),
-    "event": (8, 10),
-    "pw": (12, 10),
-}
-# Access-group channel spelling -> authored wave variant.
-_SECRET_LAIR_WAVE_VARIANTS = {
-    "pw": "pw",
-    "event": "event",
-    "scale": "scaling",
-}
-
-
 def is_secret_lair_access(access) -> bool:
     """Whether an access selection targets an elemental Secret Lair scene."""
 
@@ -107,14 +89,11 @@ def secret_lair_obstacle_state(access) -> int | None:
 
 
 def secret_lair_event_flags(access) -> frozenset[str]:
-    """Select the authored ``ed_*`` flags for one Secret Lair run.
+    """Select only entry and boss flags for one Secret Lair run.
 
-    The access row distinguishes the event (Normal..Fatal), PW (Infernal..)
-    and scaling (small lair) variants. Activating the whole variant's wave
-    flags populates every room the run can reach; the authored hidden barrier
-    stays closed unless the PW entry flags are active. A small scene's
-    scaling EventSets read both the ``scaling`` and the plain ``_01`` normal
-    waves, so a normal route above difficulty 0 enables both families.
+    Platform wave EventSets are enabled by the map's MonstersEliminated
+    signals as each starter group is cleared. Setting every wave flag here
+    opens all rooms at map entry and materializes the whole run at once.
     """
 
     if not is_secret_lair_access(access):
@@ -144,29 +123,6 @@ def secret_lair_event_flags(access) -> frozenset[str]:
     else:
         flags.update(("ed_small_normal_entry_01", "ed_small_normal_entry_02"))
 
-    # The access group spells the scaling channel ``_scale_`` while the scenes
-    # author their wave EventSets as ``..._scaling``; without this mapping a
-    # scaling run enabled the plain 4x10 normal waves and left platforms 5-6
-    # empty.
-    wave_variant = (
-        _SECRET_LAIR_WAVE_VARIANTS.get(route)
-        or ("normal_01" if not big else "event")
-    )
-    platforms, waves = _SECRET_LAIR_WAVE_COUNTS[wave_variant]
-    for platform in range(1, platforms + 1):
-        for wave in range(1, waves + 1):
-            flags.add(
-                f"ed_platform_{platform:02d}_wave_{wave:02d}_{wave_variant}"
-            )
-    # The scaling variant only exists in the small scenes. Their scaling
-    # EventSets also consume the plain ``..._01`` normal waves, so a scaling
-    # route that reached difficulty 1+ without the ``scale`` channel (authored
-    # normal route) has to enable both families or the extra rooms stay
-    # locked.
-    if not big and route != "scale" and difficulty > 0:
-        for platform in range(1, _SECRET_LAIR_WAVE_COUNTS["scaling"][0] + 1):
-            for wave in range(1, _SECRET_LAIR_WAVE_COUNTS["scaling"][1] + 1):
-                flags.add(f"ed_platform_{platform:02d}_wave_{wave:02d}_scaling")
     return frozenset(flags)
 
 

@@ -24,6 +24,9 @@ SKILL_TRACE = os.getenv("DSO_SKILL_TRACE", "0").strip().lower() in {
 class PlayerCombatService(PlayerCastTimingService):
     """Player skill validation, targeting, projectiles, and impacts."""
 
+    GROUP_MOMENTUM_AURA_RESOURCE = "groupskill_mage_teleport_buff_aura"
+    GROUP_MOMENTUM_COOLDOWN_SECONDS = 90.0
+
     @staticmethod
     def _cast_clock_anchor(s: Session, wall_now: float) -> float:
         """Anchor cast impact timing to packet arrival and measured client RTT.
@@ -51,17 +54,21 @@ class PlayerCombatService(PlayerCastTimingService):
     @staticmethod
     def _accept_player_skill_timing(
         s, combat, *, skill_index, modifier_sources, speed, now,
-        pay_resources=True,
-    ) -> bool:
+        pay_resources=True, include_reason=False,
+    ) -> bool | tuple[bool, str | None]:
         """Gate one client request before any resource or combat side effects.
 
         Geometry resolution never holds flow_lock while waiting on map state.
         The reservation also serializes duplicate requests; failed resource
         payment rolls it back so a rejected cast does not start a cooldown.
         """
+
+        def result(accepted, reason=None):
+            return (accepted, reason) if include_reason else accepted
+
         geometry = combat._load_player_skill_geometry(skill_index)
         if geometry is None:
-            return False
+            return result(False, "geometry")
         geometry = combat._modified_player_skill_geometry(
             geometry, tuple(modifier_sources)
         )
@@ -78,7 +85,7 @@ class PlayerCombatService(PlayerCastTimingService):
         if reservation is None:
             if SKILL_TRACE:
                 print(f"[{GAMEPLAY_SERVICE_NAME}] skill {skill_index} rejected: cooldown or casting cadence")
-            return False
+            return result(False, "timing")
         if pay_resources:
             committed = False
 
@@ -100,8 +107,74 @@ class PlayerCombatService(PlayerCastTimingService):
             if not accepted:
                 if not committed:
                     rollback_player_skill_timing(s, reservation)
-                return False
-        return True
+                return result(False, "resource")
+        return result(True)
+
+    @staticmethod
+    def _reserve_group_momentum_effect(
+        s: Session, definitions, *, map_id: str,
+        cast_id: int | None = None,
+        remember_cast_reservation: bool = False,
+        consume_cast_reservation: bool = False,
+    ):
+        """Reserve Teleport's party aura once per map cooldown."""
+
+        definitions = tuple(definitions)
+        aura_resource = PlayerCombatService.GROUP_MOMENTUM_AURA_RESOURCE
+        if not any(
+            str(getattr(definition, "resource_id", "")).casefold()
+            == aura_resource
+            for definition in definitions
+        ):
+            return True
+
+        now = time.monotonic()
+        with s.flow_lock:
+            map_context = (
+                str(map_id or "").casefold(),
+                int(s.gameplay_chase_generation),
+            )
+            reservations = getattr(
+                s, "gameplay_group_momentum_cast_reservations", {},
+            )
+            reservations = {
+                key: value
+                for key, value in reservations.items()
+                if value[0] == map_context and float(value[1]) > now
+            }
+            if cast_id is not None:
+                reservation = reservations.get(int(cast_id))
+                if reservation is not None:
+                    if consume_cast_reservation:
+                        reservations.pop(int(cast_id), None)
+                    s.gameplay_group_momentum_cast_reservations = reservations
+                    return True
+                if consume_cast_reservation and reservations:
+                    pending_cast_id = next(iter(reservations))
+                    reservations.pop(pending_cast_id, None)
+                    s.gameplay_group_momentum_cast_reservations = reservations
+                    return True
+            current = getattr(
+                s, "gameplay_group_momentum_cooldown", None,
+            )
+            if (
+                not isinstance(current, tuple)
+                or len(current) != 2
+                or current[0] != map_context
+                or float(current[1]) <= now
+            ):
+                s.gameplay_group_momentum_cooldown = (
+                    map_context,
+                    now + PlayerCombatService.GROUP_MOMENTUM_COOLDOWN_SECONDS,
+                )
+                if remember_cast_reservation and cast_id is not None:
+                    reservations[int(cast_id)] = (
+                        map_context, now + 30.0,
+                    )
+                s.gameplay_group_momentum_cast_reservations = reservations
+                return True
+
+        return False
 
     @staticmethod
     def _trace_spatial_skill(
@@ -461,18 +534,40 @@ class PlayerCombatService(PlayerCastTimingService):
                 ):
                     return
 
-        if (
-            rejection is None
-            and combat is not None
-            and not CharacterService._accept_player_skill_timing(
-                s, combat,
-                skill_index=skill.skill_index,
-                modifier_sources=tuple(modifier_effect_ids),
-                speed=skill_speed_multiplier, now=now,
-                pay_resources=runtime_cast,
+        if rejection is None and combat is not None:
+            timing_accepted, timing_rejection = (
+                CharacterService._accept_player_skill_timing(
+                    s, combat,
+                    skill_index=skill.skill_index,
+                    modifier_sources=tuple(modifier_effect_ids),
+                    speed=skill_speed_multiplier, now=now,
+                    pay_resources=runtime_cast, include_reason=True,
+                )
             )
-        ):
-            return
+            if not timing_accepted:
+                # Preserve the remote animation for a valid client cast that
+                # the timing or resource gate rejected. Hit planning and
+                # damage remain authoritative; only the visual cast is sent.
+                if (
+                    timing_rejection in {"timing", "resource"}
+                    and runtime_cast
+                    and position is not None
+                    and source_actor_id is not None
+                    and s.gameplay_presence_callback is not None
+                ):
+                    s.gameplay_presence_callback(
+                        s,
+                        (
+                            "player_bullet",
+                            client_skill,
+                            None,
+                            position,
+                            source_actor_id,
+                            tuple(modifier_effect_ids),
+                            float(skill_speed_multiplier),
+                        ),
+                    )
+                return
         if rejection is None:
             CharacterService._cancel_mount_cast(s, "combat skill started")
             CharacterService._remove_mount_ride(s, reason="combat skill started")
@@ -485,6 +580,28 @@ class PlayerCombatService(PlayerCastTimingService):
             )
 
         phase.mark("timing and essence")
+        # Relay the accepted cast before hit discovery and projectile planning.
+        # Remote clients can start its animation while the server resolves the
+        # authoritative impact.
+        if (
+            runtime_cast
+            and position is not None
+            and source_actor_id is not None
+            and s.gameplay_presence_callback is not None
+        ):
+            s.gameplay_presence_callback(
+                s,
+                (
+                    "player_bullet",
+                    client_skill,
+                    None,
+                    position,
+                    source_actor_id,
+                    tuple(modifier_effect_ids),
+                    float(skill_speed_multiplier),
+                ),
+            )
+        phase.mark("cast publish")
         # Never wait for the shared map-combat lock while owning the session
         # lock. Autosave, presence, and map retirement need flow_lock and can
         # independently be waiting for a combat snapshot.
@@ -647,24 +764,6 @@ class PlayerCombatService(PlayerCastTimingService):
             timers.extend(pvp_timers)
         for old_timer in old_timers:
             old_timer.cancel()
-        if (
-            runtime_cast
-            and position is not None
-            and source_actor_id is not None
-            and s.gameplay_presence_callback is not None
-        ):
-            s.gameplay_presence_callback(
-                s,
-                (
-                    "player_bullet",
-                    client_skill,
-                    pending,
-                    position,
-                    source_actor_id,
-                    tuple(modifier_effect_ids),
-                    float(skill_speed_multiplier),
-                ),
-            )
         phase.mark("pvp and presence")
         if runtime_cast and combat is not None and position is not None and source_actor_id is not None:
             CharacterService._send_player_skill_status_effects(
@@ -884,6 +983,7 @@ class PlayerCombatService(PlayerCastTimingService):
         location_visual_definitions = ()
         location_visual_delay = 0.0
         location_owner_effects = ()
+        skillstart_effects = ()
         pvp_timers = ()
         entity_plan = None
         pvp_snapshot = ((), ())
@@ -1084,6 +1184,27 @@ class PlayerCombatService(PlayerCastTimingService):
                 s, combat, skill_index=client_skill.skill_index
             )
 
+        # The cast is valid here. Publish its remote visual before resolving
+        # collisions or PvP impacts, which can otherwise delay playback.
+        if (
+            rejection is None
+            and position is not None
+            and source_actor_id is not None
+            and s.gameplay_presence_callback is not None
+        ):
+            s.gameplay_presence_callback(
+                s,
+                (
+                    "player_skill",
+                    client_skill,
+                    None,
+                    position,
+                    source_actor_id,
+                    tuple(modifier_effect_ids),
+                    float(skill_speed_multiplier),
+                ),
+            )
+
         # Resolve shared map state without flow_lock. Holding both locks made
         # this cast path part of the session/combat lock cycle seen under
         # autosave and populated-map activity.
@@ -1204,6 +1325,10 @@ class PlayerCombatService(PlayerCastTimingService):
                     kwargs={
                         "round_token": CharacterService._pvp_round_token(s),
                         "pvp_damage_range": player_pvp_damage_range,
+                        "critical_hit_chance": player_critical_hit_chance,
+                        "critical_damage_multiplier": (
+                            player_critical_damage_multiplier
+                        ),
                     },
                 )
                 summon_timer.daemon = True
@@ -1275,26 +1400,8 @@ class PlayerCombatService(PlayerCastTimingService):
             )
         for timer in old_timers:
             timer.cancel()
-        if (
-            position is not None
-            and source_actor_id is not None
-            and s.gameplay_presence_callback is not None
-        ):
-            s.gameplay_presence_callback(
-                s,
-                (
-                    "player_skill",
-                    client_skill,
-                    pending_hits[0] if pending_hits else None,
-                    position,
-                    source_actor_id,
-                    tuple(modifier_effect_ids),
-                    float(skill_speed_multiplier),
-                ),
-            )
         if combat is not None and position is not None and source_actor_id is not None:
-            CharacterService._send_player_skill_status_effects(
-                s,
+            skillstart_effects = (
                 combat.player_skill_user_effects(
                     client_skill.skill_index,
                     cast_id=client_skill.cast_id,
@@ -1303,7 +1410,53 @@ class PlayerCombatService(PlayerCastTimingService):
                 )
                 + CharacterService._item_set_user_proc_effects(
                     s, client_skill.skill_index, triggers=("skillstart",)
-                ),
+                )
+            )
+            momentum_effects = (
+                *skillstart_effects,
+                *location_owner_effects,
+                *location_visual_definitions,
+            )
+            momentum_is_present = any(
+                str(getattr(definition, "resource_id", "")).casefold()
+                == PlayerCombatService.GROUP_MOMENTUM_AURA_RESOURCE
+                for definition in momentum_effects
+            )
+            momentum_allowed = CharacterService._reserve_group_momentum_effect(
+                s,
+                momentum_effects,
+                map_id=str(getattr(encounter, "map_id", "")),
+                cast_id=int(client_skill.cast_id),
+                remember_cast_reservation=True,
+            )
+            if momentum_is_present:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] [GroupMomentum] "
+                    f"actor={int(source_actor_id)} "
+                    f"cast={int(client_skill.cast_id)} "
+                    f"map={str(getattr(encounter, 'map_id', ''))!r} "
+                    f"allowed={momentum_allowed}"
+                )
+            if not momentum_allowed:
+                is_momentum_aura = lambda definition: (
+                    str(getattr(definition, "resource_id", "")).casefold()
+                    == PlayerCombatService.GROUP_MOMENTUM_AURA_RESOURCE
+                )
+                skillstart_effects = tuple(
+                    definition for definition in skillstart_effects
+                    if not is_momentum_aura(definition)
+                )
+                location_owner_effects = tuple(
+                    definition for definition in location_owner_effects
+                    if not is_momentum_aura(definition)
+                )
+                location_visual_definitions = tuple(
+                    definition for definition in location_visual_definitions
+                    if not is_momentum_aura(definition)
+                )
+            CharacterService._send_player_skill_status_effects(
+                s,
+                skillstart_effects,
                 server_tick=client_skill.server_tick,
                 label="player-skillstart-status-effects",
                 effect_position=(location_position_world if command_id == SHIFTED_SKILL_COMMAND else None),

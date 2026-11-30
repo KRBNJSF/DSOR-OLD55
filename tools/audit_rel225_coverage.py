@@ -9,6 +9,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Static wire-layout reviews tied to the checked-in R225 client artifact.
+# Keep the evidence path beside the flag so report regeneration preserves the
+# distinction between a recovered serializer address and a reviewed layout.
+WIRE_LAYOUT_EVIDENCE = {
+    'Commands::QuickResurrectGroupMemberCommand': (
+        'docs/PLAYER_RESPAWN.md#quick-resurrection-of-a-group-member'
+    ),
+}
+
 
 def build_report(root: Path = ROOT) -> dict:
     table = json.loads((root / 'docs/command_ids_rel225_13.json').read_text())
@@ -33,14 +42,18 @@ def build_report(root: Path = ROOT) -> dict:
     for name, entry in sorted(table.items(), key=lambda pair: pair[1]['id']):
         native = serializers.get(name, {})
         refs = references.get(name.split('::')[-1], [])
-        commands.append({
+        command = {
             'name': name, 'id': entry['id'], 'opcode': f"0x{entry['id']:04x}",
             'client_encode': native.get('encode', {}).get('address'),
             'client_decode': native.get('decode', {}).get('address'),
             'server_resolution_sites': refs,
             'status': 'source_reference_only' if refs else 'no_resolution_site_found',
-            'wire_layout_verified': False, 'native_session_verified': False,
-        })
+            'wire_layout_verified': name in WIRE_LAYOUT_EVIDENCE,
+            'native_session_verified': False,
+        }
+        if name in WIRE_LAYOUT_EVIDENCE:
+            command['wire_layout_evidence'] = WIRE_LAYOUT_EVIDENCE[name]
+        commands.append(command)
     names = {name.split('::')[-1] for name in table}
     return {
         'client_sha256': identity['sha256'], 'revision': identity['revision'],

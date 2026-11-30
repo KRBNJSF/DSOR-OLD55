@@ -20,7 +20,8 @@ from dso_server.services.base import CharacterService
 # avoids rolling those procs twice when the same impact also fires jewels.
 BRIDGED_EVENTS = frozenset({
     "pickuphealthglobe", "pickupingredientitem", "hitblocked",
-    "lowhealth", "costskillresource",
+    "lowhealth", "costskillresource", "hitcritical", "hitlowhealth",
+    "killmarked", "hitstunned", "disabled", "nohealth",
 })
 
 @lru_cache(maxsize=256)
@@ -110,6 +111,69 @@ def active_item_set_evaluation(session, evaluation, database_path):
     return SimpleNamespace(actor_effect_rules=(
         *evaluation.actor_effect_rules, *equipment_rules, *upgrades,
     ))
+
+
+def active_wisdom_talent_evaluation(session, database_path):
+    """Expose Wisdom talent event rules to the shared combat dispatcher.
+
+    Talent status effects are installed as persistent player effects, but
+    their authored ``ActorStatusEffect`` event registrations are not part of
+    the equipment set evaluation. Build the small rule view from the active
+    Wisdom talent effect instances so their combat triggers can use the same
+    resolver as equipped effects.
+    """
+    lock = getattr(session, "flow_lock", None)
+    if lock is None:
+        effect_ids = dict(getattr(
+            session, "gameplay_talent_effect_instance_ids", {},
+        ))
+        persistent = dict(getattr(
+            session, "gameplay_persistent_status_effects", {},
+        ))
+    else:
+        with lock:
+            effect_ids = dict(getattr(
+                session, "gameplay_talent_effect_instance_ids", {},
+            ))
+            persistent = dict(getattr(
+                session, "gameplay_persistent_status_effects", {},
+            ))
+    talent_instances = tuple(
+        (str(key), int(instance_id))
+        for key, instance_ids in tuple(effect_ids.items())
+        if str(key).partition(":")[0] == "1"
+        for instance_id in instance_ids
+    )
+    if not talent_instances:
+        return None
+
+    catalog = load_status_modifier_catalog(database_path)
+    modifiers = []
+    for talent_key, instance_id in talent_instances:
+        entry = persistent.get(instance_id)
+        if entry is None:
+            continue
+        definition = catalog.definitions.get(int(entry.effect_id))
+        if definition is None:
+            continue
+        for instruction in definition.start_modifiers:
+            if instruction.kind.casefold() != "actorstatuseffect":
+                continue
+            modifiers.append(ItemSetModifier(
+                kind="ActorStatusEffect",
+                arguments=tuple(instruction.arguments),
+                label=instruction.label,
+                raw=instruction.raw,
+                # Wisdom event effects can be short-lived carrier statuses
+                # whose StartModifiers register further ActorStatusEffect
+                # children (Second Chance's 300 s cooldown is one). Route
+                # them through the same accepted-program lifecycle used by
+                # item-set event roots so those children are actually applied.
+                source_set_id=f"wisdom:{talent_key}",
+            ))
+    if not modifiers:
+        return None
+    return SimpleNamespace(actor_effect_rules=tuple(modifiers))
 
 
 def dispatch_item_set_event(session, event, *, server_tick, event_seed=0):

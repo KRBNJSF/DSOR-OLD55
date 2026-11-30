@@ -16,6 +16,10 @@ import threading
 import time
 
 from dso_server.protocol.command_ids import command_id
+from dso_server.protocol.respawn_protocol import (
+    QUICK_RESURRECT_GROUP_MEMBER_COMMAND,
+    RESURRECT_COMMAND,
+)
 
 
 # A dungeon fight is often over within a minute; a shorter window keeps it
@@ -36,6 +40,8 @@ COMMAND_NAMES = {
     command_id("MoveCommand", 0x005F): "move",
     command_id("TravelCommand", 0x0061): "travel",
     command_id("RespawnCommand", 0x0062): "respawn",
+    RESURRECT_COMMAND: "resurrect-response",
+    QUICK_RESURRECT_GROUP_MEMBER_COMMAND: "quick-resurrect-group-member",
     command_id("PickupItemCommand", 0x0064): "pickup-item",
 }
 

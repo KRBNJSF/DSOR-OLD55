@@ -2339,6 +2339,15 @@ class MapEventService:
         if newly_discovered:
             CharacterService._request_account_save(s, "map discovered")
         CharacterService._ranking_on_map_entered(self, s)
+        # CMS can fill the saved sticker book while the character is offline.
+        # Reconcile reached rewards as soon as the next login finishes, even
+        # when this map has no map-event runtime.
+        if not progression_queue.defer(
+            CharacterService._grant_stickerbook_rewards, self, s,
+            label="sticker-book rewards",
+            guard=progression_queue.same_character(s),
+        ):
+            CharacterService._grant_stickerbook_rewards(self, s)
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         if runtime is None:
             return
@@ -2665,6 +2674,10 @@ class MapEventService:
                 definition,
                 prop_id=next_prop_id,
                 position=position,
+                # The authored scene chest has a GUID tied to its original
+                # entity. A relocated chest must be instantiated as a fresh
+                # prop, or the client may resolve it against the wrong actor.
+                instance_guid=ZERO_GUID,
                 event_set_row=-1,
                 one_shot=True,
             )
@@ -2930,6 +2943,50 @@ class MapEventService:
                     class_name=class_name,
                     item_level=player_level,
                     rarity="Rare",
+                    rng=rng,
+                )
+                for _ in range(rng.randint(4, 5))
+            ]
+        elif loot_list_id == "chest_lootlist_clover_pw":
+            from dso_server.protocol.world_loot_protocol import (
+                _difficulty_scaled_stack_amount,
+                _gem_rank_for_map_difficulty,
+                roll_equipment_reward,
+            )
+
+            rng = random.SystemRandom()
+            with s.flow_lock:
+                character = s.gameplay_character
+                difficulty = selected_map_difficulty(s)
+                map_level = selected_map_level(s)
+            class_name = CLASS_NAMES[
+                int(getattr(character, "class_id", 0))
+            ].lower()
+            item_level = max(
+                1,
+                int(map_level or getattr(character, "level", 1) or 1),
+            )
+            static_loot = prime_world_loot_cache(self.static_database_path)
+            base_coins = max(
+                1, round(item_level * rng.uniform(2.8, 4.0)),
+            )
+            specifications = [(
+                "money_vc",
+                _difficulty_scaled_stack_amount(
+                    static_loot, "money_vc", base_coins, difficulty,
+                ),
+            )]
+            gem_pool = static_loot.gems_for_rank(
+                _gem_rank_for_map_difficulty(difficulty)
+            )
+            if gem_pool:
+                specifications.append((rng.choice(gem_pool).template_id, 1))
+            equipment_rolls = [
+                roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=item_level,
+                    rarity=rng.choice(("Magic", "Rare")),
                     rng=rng,
                 )
                 for _ in range(rng.randint(4, 5))

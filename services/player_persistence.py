@@ -327,6 +327,7 @@ class PlayerPersistenceService:
                 s.gameplay_stickerbook_entries[key]
                 for key in sorted(s.gameplay_stickerbook_entries)
             )
+            stickerbook_rewards = tuple(s.gameplay_stickerbook_rewards)
             recipe_book_resources = tuple(
                 s.gameplay_recipe_book_resources
             )
@@ -566,6 +567,7 @@ class PlayerPersistenceService:
             map_difficulty=map_difficulty,
             scaling_difficulty=scaling_difficulty,
             stickerbook_entries=stickerbook_entries,
+            stickerbook_rewards=stickerbook_rewards,
             active_costume=active_costume,
             hidden_equipment_skins=hidden_equipment_skins,
             unlocked_skins=unlocked_skins,

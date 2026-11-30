@@ -8,8 +8,8 @@ jewels/runes are excluded.
 
 The catalogue has 340 templates: 192 jewels and 148 runes. The ordinary shop
 loader applies each item's `CharClass` restriction. Warrior, mage, ranger and
-dwarf each see 153 jewels and 148 runes; niwalk sees 140 shared jewels and all
-148 runes. Existing weapons and cloaks retain their offers and prices.
+dwarf each see 153 jewels and 148 runes. Existing weapons and cloaks retain
+their offers and prices.
 
 The native client has a fixed tab enum. Bella uses the otherwise unused-in-NPC-
 shops `ItemGemCe55` category (30), with its English label changed to

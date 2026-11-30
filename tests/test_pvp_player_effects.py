@@ -15,6 +15,8 @@ from dso_server.protocol.combat_protocol import (
     decode_combat_batch,
 )
 from dso_server.protocol.gameplay_protocol import StatusEffectServerCommand
+from dso_server.protocol.inventory_codec import InventoryInfo
+from dso_server.protocol.talent_protocol import TalentDatabase
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.gameplay.local_monster_state import load_local_player_only_encounter
 from dso_server.gameplay.player_combat_stats import calculate_player_combat_stats
@@ -113,6 +115,41 @@ class PVPPlayerEffectTests(unittest.TestCase):
         self.impact(damage=1000)
         self.assert_body_position((25.49, 0.0, 53.57))
         self.assertTrue(self.target.gameplay_death_pending)
+
+    def test_second_chance_rescues_a_lethal_pvp_hit(self):
+        talent_database = TalentDatabase(DEFAULT_STATIC_DB_PATH)
+        talent = talent_database.definition(
+            "trait_wisdom_all_death_Trigger"
+        )
+        effects = talent_database.status_effect_entries(
+            talent,
+            target_rank=1,
+            actor_id=self.target.gameplay_remote_actor_id,
+            first_instance_id=9000,
+            server_tick=200,
+        )
+        self.target.gameplay_persistent_status_effects.update(
+            {effect.field_04: effect for effect in effects}
+        )
+        self.target.gameplay_inventory = InventoryInfo(health_points=1000)
+        with patch.object(
+            CharacterService, "_active_skill_modifier_sources",
+            return_value=effects,
+        ):
+            self.impact(damage=1000)
+
+        self.assertEqual(
+            self.combat.player_health[
+                self.target.gameplay_remote_actor_id
+            ],
+            [750, 1000],
+        )
+        self.assertEqual(self.target.gameplay_inventory.health_points, 750)
+        self.assertFalse(self.target.gameplay_death_pending)
+        self.assertTrue(any(
+            call.args[:2] == (self.target, "nohealth")
+            for call in CharacterService._dispatch_socket_event.call_args_list
+        ))
 
     def test_lethal_dot_uses_current_world_position_after_victim_moves(self):
         with patch.object(self.combat, "monster_status_damage_program",

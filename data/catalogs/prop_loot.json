@@ -13,6 +13,10 @@
       "comment": "Locked scaling epic chests spend 100 lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
       "entries": []
     },
+    "CHEST_lootlist_clover_pw": {
+      "comment": "Parallel World special monster chest: map-difficulty-scaled coins, 4-5 class/level-eligible Magic or Extraordinary equipment drops, and one gem at the map's difficulty tier. Implemented in services/map_events.py.",
+      "entries": []
+    },
     "CHEST_lootlist_killAll_CLOVER_low": {
       "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
       "entries": [

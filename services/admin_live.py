@@ -324,15 +324,37 @@ class LiveAdministration:
                 class_id, class_name = int(character.class_id), character.class_name
                 level, xp = int(character.level), int(character.progression_u32)
                 quick_slots = s.gameplay_quick_slots
+                talent_points = tuple(s.gameplay_talent_category_points)
+                talent_categories = tuple(s.gameplay_talent_categories)
             path = self.service.static_database_path
             base_xp, next_xp = player_level_xp(path, class_name, level)
             transition = PlayerXPTransition(
                 awarded=0, xp=xp, level=level, level_base_xp=base_xp,
                 next_level_base_xp=next_xp, level_up=level > int(previous_level))
-            packet, packet_bits = encode_server_command_batch(experience_commands(
+            commands = list(experience_commands(
                 path, class_id, transition,
                 actor_id=int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(cid)), quick_slots=quick_slots,
-            ), include_terminator=True)
+            ))
+            if (
+                transition.level_up
+                and len(talent_points) == 4
+                and len(talent_categories) == 4
+            ):
+                commands.extend((
+                    ServerCommand(
+                        TALENT_CATEGORY_POINTS_INFO_COMMAND,
+                        TalentCategoryPointsInfo(0xFF, talent_points),
+                        0,
+                    ),
+                    ServerCommand(
+                        TALENT_SELECTION_INFO_COMMAND,
+                        TalentSelectionInfo(0, talent_categories),
+                        0,
+                    ),
+                ))
+            packet, packet_bits = encode_server_command_batch(
+                tuple(commands), include_terminator=True
+            )
             CharacterService._send_world_loot_state_batch(
                 s, packet, packet_bits, label="admin-cms-level")
             if level != int(previous_level):

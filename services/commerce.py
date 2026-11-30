@@ -10,8 +10,15 @@ import time
 from dso_server.protocol.reward_protocol import (
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
     decode_redeem_voucher_request, encode_redeem_voucher_response,
+    membership_package_days,
     storage_extension_offers,
 )
+from dso_server.protocol.membership_protocol import (
+    MEMBERSHIP_UPDATE_COMMAND,
+    membership_updates,
+)
+from dso_server.services.membership_items import extend_membership_session
+from dso_server.protocol.gameplay_protocol import StatusEffect
 from dso_server.protocol.currency_protocol import (
     CURRENCY_CONVERSION_COMMAND, decode_currency_conversion,
 )
@@ -710,6 +717,8 @@ class CommerceService:
 
     def _settle_ocp_booking(
             self, s: Session, pending_key: str, reward) -> None:
+        membership_status = None
+        membership_plan = None
         with s.flow_lock:
             claims = dict(s.gameplay_timed_offer_purchases)
             if not claims.get(pending_key, 0):
@@ -720,7 +729,26 @@ class CommerceService:
             character = copy.deepcopy(s.gameplay_character)
             target_actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(character.character_id))
             commands = []
-            if reward.item_id == 'money_rc':
+            membership = membership_package_days(reward.offer_id)
+            if membership is not None:
+                tier, days = membership
+                membership_plan, effect_entries = extend_membership_session(
+                    s, self.static_database_path, tier, days,
+                )
+                commands.extend(
+                    ServerCommand(
+                        MEMBERSHIP_UPDATE_COMMAND, update,
+                        LOCAL_PLAYER_ACTOR_ID,
+                    )
+                    for update in membership_updates(*membership_plan)
+                )
+                if effect_entries:
+                    membership_status = StatusEffect(False, effect_entries)
+                    commands.append(ServerCommand(
+                        STATUS_EFFECT_COMMAND, membership_status,
+                        LOCAL_PLAYER_ACTOR_ID,
+                    ))
+            elif reward.item_id == 'money_rc':
                 if currency is None:
                     raise ValueError('player currency state is not initialized')
                 balance = int(currency.currency_type) + reward.amount
@@ -800,10 +828,20 @@ class CommerceService:
                 'ocp-booking-settlement'
             ),
         )
-        print(
-            f'[{GAMEPLAY_SERVICE_NAME}] settled OCP booking: '
-            f'{reward.amount}x {reward.item_id}'
-        )
+        if membership_status is not None and s.gameplay_presence_callback is not None:
+            s.gameplay_presence_callback(s, ("status_effects", (membership_status,)))
+        if membership_plan is not None:
+            CharacterService._refresh_premium_bags(s)
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] settled OCP membership package '
+                f'{reward.offer_id}: tier {membership_plan[0]} until '
+                f'{membership_plan[1]}'
+            )
+        else:
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] settled OCP booking: '
+                f'{reward.amount}x {reward.item_id}'
+            )
 
     @staticmethod
     def _send_redeem_voucher_response(

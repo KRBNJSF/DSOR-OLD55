@@ -203,6 +203,8 @@ class AccountState:
     map_difficulty: int = 0
     scaling_difficulty: int = 0
     stickerbook_entries: tuple[StickerbookEntry, ...] = ()
+    # Collector's Bag item rewards already paid, "subgroup:threshold:item".
+    stickerbook_rewards: tuple[str, ...] = ()
     active_costume: str = ""
     # EquipmentSlotType -> skin resource hidden by the client's transmog UI.
     hidden_equipment_skins: dict[int, str] = field(default_factory=dict)
@@ -683,6 +685,7 @@ def _state_to_document(state: AccountState) -> dict:
         "stickerbook_entries": [
             asdict(entry) for entry in state.stickerbook_entries
         ],
+        "stickerbook_rewards": list(state.stickerbook_rewards),
         "active_costume": str(state.active_costume),
         "hidden_equipment_skins": {
             str(int(slot)): str(skin)
@@ -945,6 +948,9 @@ def _state_from_document(document: dict) -> AccountState:
             for entry in document.get("stickerbook_entries", ())
             if str(entry.get("resource_id", ""))
         ),
+        stickerbook_rewards=tuple(
+            str(value) for value in document.get("stickerbook_rewards", ())
+        ),
         active_costume=str(document.get("active_costume", "")),
         hidden_equipment_skins={
             int(slot): str(skin)
@@ -1075,6 +1081,9 @@ def _profile_from_document(document: dict) -> CharacterProfile:
         raise ValueError("created character id must be positive")
     if not profile.name or not profile.map_id:
         raise ValueError("created character name and map must not be empty")
+    # Keep the retired class id readable so an existing character can be
+    # converted through the admin panel; creation and play are gated against
+    # the currently supported CLASS_NAMES set.
     if not 0 <= profile.class_id <= 4:
         raise ValueError("created character class id is invalid")
     if profile.gender < 0 or profile.gender > 0xFF:

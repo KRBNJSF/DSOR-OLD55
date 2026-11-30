@@ -68,7 +68,7 @@ def populated():
 @pytest.fixture
 def owner(clock, populated):
     session = _session(52361, 361, "Test Player")
-    session.gameplay_character.class_id = 4
+    session.gameplay_character.class_id = 3
     session.gameplay_combat_state = LocalCombatState(
         load_local_monster_encounter(
             DEFAULT_STATIC_DB_PATH, "b1201_pve", include_spawn_areas=populated,

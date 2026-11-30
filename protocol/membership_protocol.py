@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from dso_server.protocol.character_selection import BitReader, BitWriter
 
@@ -127,6 +127,93 @@ def membership_update_from_expiry(
         CalendarTime.from_datetime(parse_membership_expiry(expires_at)),
         bool(active),
     )
+
+
+def extend_membership(
+    membership_type: int,
+    expires_at: str,
+    active: bool,
+    premium_expires_at: str,
+    tier: int,
+    days: int,
+    *,
+    now: datetime | None = None,
+) -> tuple[int, str, bool, str]:
+    """Add time to a Premium or Deluxe plan.
+
+    Deluxe is the running plan while active. Premium time is retained and
+    paused until Deluxe ends, then resumes from its stored absolute expiry.
+    """
+
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
+    deluxe_end = (
+        parse_membership_expiry(expires_at)
+        if int(membership_type) == DELUXE_MEMBERSHIP
+        and membership_is_active(membership_type, active, expires_at, now=now)
+        else None
+    )
+    premium_end = None
+    if int(membership_type) == PREMIUM_MEMBERSHIP and membership_is_active(
+        membership_type, active, expires_at, now=now
+    ):
+        premium_end = parse_membership_expiry(expires_at)
+    elif premium_expires_at and membership_is_active(
+        PREMIUM_MEMBERSHIP, True, premium_expires_at, now=now
+    ):
+        premium_end = parse_membership_expiry(premium_expires_at)
+
+    running_until = max(now, deluxe_end or now)
+    if int(tier) == DELUXE_MEMBERSHIP:
+        paused_premium = (
+            premium_end - running_until
+            if premium_end is not None and premium_end > running_until
+            else None
+        )
+        deluxe = running_until + timedelta(days=int(days))
+        premium = (deluxe + paused_premium).isoformat() if paused_premium else ""
+        return DELUXE_MEMBERSHIP, deluxe.isoformat(), True, premium
+
+    if int(tier) != PREMIUM_MEMBERSHIP:
+        raise ValueError("invalid membership tier")
+    premium = max(running_until, premium_end or now) + timedelta(days=int(days))
+    premium_expiry = premium.isoformat()
+    if deluxe_end is not None:
+        return DELUXE_MEMBERSHIP, str(expires_at), True, premium_expiry
+    return PREMIUM_MEMBERSHIP, premium_expiry, True, premium_expiry
+
+
+def membership_updates(
+    membership_type: int,
+    expires_at: str,
+    active: bool,
+    premium_expires_at: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[MembershipUpdate, ...]:
+    """Return both plan expiries, with the currently running plan last."""
+
+    updates = []
+    if (
+        int(membership_type) == DELUXE_MEMBERSHIP
+        and premium_expires_at
+        and membership_is_active(
+            PREMIUM_MEMBERSHIP, True, premium_expires_at, now=now
+        )
+    ):
+        updates.append(membership_update_from_expiry(
+            premium_expires_at,
+            membership_type=PREMIUM_MEMBERSHIP,
+            active=True,
+        ))
+    updates.append(membership_update_from_expiry(
+        expires_at,
+        membership_type=membership_type,
+        active=active,
+    ))
+    return tuple(updates)
 
 
 def read_membership_update_body(reader: BitReader) -> MembershipUpdate:

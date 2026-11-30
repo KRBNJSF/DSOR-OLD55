@@ -596,6 +596,22 @@ class PlayerProjectileService:
                         low_health_casts=low_health_socket_casts,
                     )
                 )
+                if resolution.killed and marked_hit:
+                    socket_events.append((
+                        "killmarked",
+                        int(resolution.server_tick),
+                        (
+                            int(pending.cast_id)
+                            + int(pending.projectile_index) * 257
+                            + int(pending.impact_index)
+                        ),
+                        int(pending.skill_index),
+                        tuple(float(value) for value in resolution.position),
+                        (
+                            max(0.0, float(pending.player_minimum_damage)),
+                            max(0.0, float(pending.player_maximum_damage)),
+                        ),
+                    ))
                 for definition in pending.user_status_effects:
                     if (
                         normalize_socket_trigger(definition.trigger)

@@ -86,6 +86,9 @@ def _bounded_channel(name: str, default: int) -> int:
 # DSO_META_CHANNEL=0 keeps all result families on channel 0 unless a family is
 # explicitly configured. The two family overrides default to 2 and 3.
 META_RELIABLE_CHANNEL = _bounded_channel("DSO_META_CHANNEL", 1)
+REMOTE_PLAYER_RELIABLE_CHANNEL = _bounded_channel(
+    "DSO_REMOTE_PLAYER_CHANNEL", 4,
+)
 TRANSACTION_RELIABLE_CHANNEL = _bounded_channel(
     "DSO_TRANSACTION_CHANNEL", 2 if META_RELIABLE_CHANNEL else 0,
 )
@@ -198,6 +201,11 @@ def reliable_channel_for(label: str) -> int:
         return 0
     label = str(label)
     base = label.split("-split-", 1)[0]
+    # All remote actor lifecycle and skill frames share one independent order
+    # stream. This prevents a skill visual from overtaking the actor enter/info
+    # frames while keeping both off the structural world channel.
+    if base.startswith("remote-player-"):
+        return REMOTE_PLAYER_RELIABLE_CHANNEL
     if any(
         base.startswith(prefix) for prefix in _COMBAT_LABEL_PREFIXES
     ):
@@ -212,6 +220,21 @@ def reliable_channel_for(label: str) -> int:
         base.startswith(prefix) for prefix in _PROGRESSION_LABEL_PREFIXES
     ):
         return PROGRESSION_RELIABLE_CHANNEL
+    return 0
+
+
+def reliable_priority_for(channel: int) -> int:
+    """Map independent ordered streams to their outbound priority lane.
+
+    Channel zero is deliberately never prioritized: it can be configured as
+    the shared stream for every message family, where overtaking is unsafe.
+    """
+
+    channel = int(channel)
+    if channel and channel == REMOTE_PLAYER_RELIABLE_CHANNEL:
+        return 2
+    if channel and channel == META_RELIABLE_CHANNEL:
+        return 1
     return 0
 
 
@@ -1038,6 +1061,7 @@ class Session:
         self.gameplay_mount_cast_timer = None
         self.gameplay_mount_generation = 0
         self.gameplay_stickerbook_entries = {}
+        self.gameplay_stickerbook_rewards = ()
         self.gameplay_recipe_book_resources = ()
         self.gameplay_rune_trinket_unlocked_slots = set()
         self.gameplay_active_costume = ""
@@ -1219,7 +1243,7 @@ class Session:
 
     def _send_locked(
             self, data: bytes, *, track: bool, label: str,
-            pace_after: float = 0.0) -> tuple[bool, float]:
+            pace_after: float = 0.0, priority: int = 0) -> tuple[bool, float]:
         """Register and transmit one already-framed datagram.
 
         The caller owns ``outbound_lock``. Production enqueues to a bounded
@@ -1271,7 +1295,10 @@ class Session:
         send_started = time.perf_counter()
         if self.outbound_sender is not None:
             try:
-                self.outbound_sender.enqueue(self, data, pace_after=pace_after)
+                self.outbound_sender.enqueue(
+                    self, data, pace_after=pace_after,
+                    priority=priority, label=label,
+                )
             except (OutboundCapacityError, RuntimeError) as exc:
                 self.transport_failure_reason = str(exc)
                 raise
@@ -1327,11 +1354,15 @@ class Session:
                 f"backlog={self.reliable_backlog_size()}"
             )
 
-    def send(self, data: bytes, *, track: bool = False, label: str = 'reliable'):
+    def send(
+            self, data: bytes, *, track: bool = False,
+            label: str = 'reliable', priority: int | None = None):
         assert_no_state_locks_held("Session.send")
+        if priority is None:
+            priority = reliable_priority_for(reliable_channel_for(label))
         with self.outbound_lock:
             backpressure_began, socket_seconds = self._send_locked(
-                data, track=track, label=label
+                data, track=track, label=label, priority=priority,
             )
         self._report_send_health(
             label=label,
@@ -1355,6 +1386,7 @@ class Session:
         assert_no_state_locks_held("Session.send_reliable_ordered")
         if channel is None:
             channel = reliable_channel_for(label)
+        priority = reliable_priority_for(channel)
         # Decide before allocating: an order index taken for an unsplit frame
         # and then abandoned would itself stall the ordered stream.
         body, bit_length = FrameBuilder._payload_spec(payload)
@@ -1370,7 +1402,7 @@ class Session:
             if SEND_TRACE:
                 print(f"[Send] {label} bytes={len(data)}")
             backpressure_began, socket_seconds = self._send_locked(
-                data, track=track, label=label
+                data, track=track, label=label, priority=priority,
             )
         finally:
             self.outbound_lock.release()
@@ -1407,7 +1439,8 @@ class Session:
                     data,
                     fragment_label,
                     *self._send_locked(
-                        data, track=track, label=fragment_label
+                        data, track=track, label=fragment_label,
+                        priority=reliable_priority_for(channel),
                     ),
                 )
             )
@@ -1583,6 +1616,7 @@ class Session:
                 track=track,
                 label=label,
                 pace_after=pace_seconds if self.outbound_sender is not None else 0.0,
+                priority=reliable_priority_for(channel),
             )
             send_health.append((label, backpressure_began, socket_seconds))
 
@@ -2335,7 +2369,7 @@ class RakNetServer:
             burst_limit=_REPAIR_BURST_PER_PASS
         )
         for sequence, packet, label, attempt in retransmissions:
-            session.send(packet)
+            session.send(packet, label=label)
             if attempt == RELIABLE_MAX_ATTEMPTS + 1:
                 print(
                     f'[{self.service_name}] reliable {label} '
@@ -2703,7 +2737,7 @@ class RakNetServer:
             self._parse_ack_sequences(data)
         )
         for sequence, packet, label, attempt in retransmissions:
-            s.send(packet)
+            s.send(packet, label=label)
             if attempt == RELIABLE_MAX_ATTEMPTS + 1:
                 print(
                     f'[{self.service_name}] reliable {label} exceeded '

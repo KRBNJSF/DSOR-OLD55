@@ -443,6 +443,12 @@ class PlayerProgressionService:
             s, packet, packet_bits, label='group-progression-update'
         )
         CharacterService._request_account_save(s, 'group progression')
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] [GroupXP] "
+            f"{getattr(s.gameplay_character, 'name', '?')!r} "
+            f"character={int(getattr(s.gameplay_character, 'character_id', 0) or 0)} "
+            f"gained={updated_xp - current}, total={updated_xp}, level={level}"
+        )
         return updated_xp - current
 
     @staticmethod
@@ -499,12 +505,47 @@ class PlayerProgressionService:
                     int(points[2]),
                     int(points[3]),
                 )
+                points = (
+                    transition.xp,
+                    int(points[1]),
+                    int(points[2]),
+                    int(points[3]),
+                )
+                talent_categories = tuple(
+                    copy.deepcopy(s.gameplay_talent_categories)
+                )
+            else:
+                talent_categories = ()
 
         target_actor_id = CharacterService._inventory_actor_id(s)
-        packet, packet_bits = encode_server_command_batch(experience_commands(
+        commands = list(experience_commands(
             database_path, character.class_id, transition,
             actor_id=target_actor_id, quick_slots=s.gameplay_quick_slots,
-        ), include_terminator=True)
+        ))
+        if (
+            transition.level_up
+            and len(points) == 4
+            and len(talent_categories) == 4
+        ):
+            # XPChanged updates the character level, but the talent manager
+            # caches its available Skill points. Refresh both its progression
+            # and selection snapshot in the same ordered batch so new points
+            # can be spent immediately without reopening the tree or relogging.
+            commands.extend((
+                ServerCommand(
+                    TALENT_CATEGORY_POINTS_INFO_COMMAND,
+                    TalentCategoryPointsInfo(0xFF, points),
+                    0,
+                ),
+                ServerCommand(
+                    TALENT_SELECTION_INFO_COMMAND,
+                    TalentSelectionInfo(0, talent_categories),
+                    0,
+                ),
+            ))
+        packet, packet_bits = encode_server_command_batch(
+            tuple(commands), include_terminator=True
+        )
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label=label
         )

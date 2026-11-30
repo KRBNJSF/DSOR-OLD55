@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import random
 import sqlite3
+import struct
 
 from dso_server.gameplay.local_map_state import (
     load_local_npc_definitions,
@@ -19,9 +20,12 @@ from dso_server.gameplay.map_event_state import GatedSpawnRow, map_key
 
 
 # Stonekeep's mill script uses five overlapping SpawnAreas for the sequence.
-# The final champion area is the authored Demonic Miller encounter, but its
-# SpawnListId is only ``special_spawn`` (the spawn-list contents are not
-# present in static.db4), so the generic fallback would select a normal mob.
+# The final wave's champion area is the authored Demonic Miller encounter,
+# but its SpawnListId is only ``special_spawn`` (the spawn-list contents are
+# not present in static.db4), so the generic fallback would select a normal
+# mob. Match the map event flag instead of a baked row number: EventSetRow
+# values differ between the server and client map database exports.
+_STONEKEEP_MILLER_TEMPLATE = "pw007_01_leader_undead_mage_heroic"
 _ORSHA_MACHINE_BABY_TEMPLATES = (
     "pw212_normal_mechgunner_01_q_orsha",
     "pw212_normal_tank_01_q_orsha",
@@ -31,12 +35,6 @@ _ORSHA_MACHINE_BABY_TEMPLATES = (
 )
 
 _EVENT_AREA_TEMPLATE_OVERRIDES = {
-    # Only area 21 is the final Demonic Miller encounter. Event set 3460 also
-    # contains the five overlapping mill-wave areas; applying this override
-    # to the event set as a whole spawned one boss in every wave location.
-    ("pw007_stonekeep_01_dun", 3460, 21): (
-        "pw007_01_leader_undead_mage_heroic",
-    ),
     # The PW017 seal's main wave is authored as ``group_seal_01_wave_main``.
     # Without the retail spawn-list registry, the generic name matcher picks
     # the invisible ``pw017_seal_01`` controller (it is also a Rank_monster
@@ -111,6 +109,28 @@ def _orsha_machine_baby_position(runtime, encounter, area):
     except (ValueError, RuntimeError):
         return ()
     return (position,)
+
+
+def _stonekeep_mill_position(encounter):
+    """Read the authored mill prop position for the final scripted leader."""
+
+    try:
+        with sqlite3.connect(
+            map_database_path(
+                encounter.static_database_path,
+                "pw007_stonekeep_01_dun",
+            )
+        ) as db:
+            row = db.execute(
+                "SELECT Transform FROM _Instance_StateObject "
+                "WHERE lower(Id)='pw007_mill' LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        matrix = struct.unpack("<16f", bytes(row[0]))
+    except (OSError, sqlite3.Error, TypeError, ValueError, struct.error):
+        return None
+    return tuple(float(value) for value in matrix[12:15])
 
 
 def event_area_spawn_rows(
@@ -189,6 +209,20 @@ def event_area_spawn_rows(
         )
         for area in areas
     }
+    stonekeep_miller_areas = set()
+    if map_key(runtime.map_id) == "pw007_stonekeep_01_dun":
+        event_sets_by_row = getattr(
+            getattr(runtime, "content", None), "event_sets", {},
+        )
+        for area in areas:
+            definition = event_sets_by_row.get(int(area.event_set_row))
+            events = getattr(definition, "events", ())
+            if any(
+                str(event).casefold() == "pw007_mill_wave_05"
+                for event in events
+            ):
+                overrides[area.row_id] = (_STONEKEEP_MILLER_TEMPLATE,)
+                stonekeep_miller_areas.add(area.row_id)
     # Reserve the shared mill arena for its boss before placing the regular
     # waves, which use overlapping authored volumes and the same candidate
     # positions.
@@ -280,6 +314,16 @@ def event_area_spawn_rows(
                 encounter.navigation, encounter.terrain, area,
                 area.candidate_positions(),
             )
+        if area.row_id in stonekeep_miller_areas and positions:
+            mill_position = _stonekeep_mill_position(encounter)
+            if mill_position is not None:
+                positions = tuple(sorted(
+                    positions,
+                    key=lambda position: math.hypot(
+                        position[0] - mill_position[0],
+                        position[2] - mill_position[2],
+                    ),
+                ))
         if area.row_id in a_mighty_add_area_ids:
             positions = tuple(sorted(
                 positions,
@@ -299,7 +343,15 @@ def event_area_spawn_rows(
                 pool[(area.row_id + ordinal) % len(pool)]
                 if quest_pool and not override else random.choice(pool)
             )
-            result.append(GatedSpawnRow(-area.row_id, area.event_set_row,
-                                       template, position))
+            # One SpawnArea can emit many actors. Give each position its own
+            # row identity: the event spawner keys duplicate detection by
+            # row_id, so reusing -area.row_id made one existing monster
+            # suppress every other position in that area.
+            spawn_row_id = -(
+                1_000_000_000 + (int(area.row_id) << 16) + ordinal + 1
+            )
+            result.append(GatedSpawnRow(
+                spawn_row_id, area.event_set_row, template, position,
+            ))
             ordinal += 1
     return tuple(result)

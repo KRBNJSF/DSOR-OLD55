@@ -18,6 +18,10 @@ from dso_server.protocol.commerce_protocol import (
     load_purchase_item_definition,
 )
 from dso_server.protocol.gameplay_protocol import OCPMethod, OCPOffer
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
+)
 
 
 ACCEPTED_TIER_SPENDER_COMMAND = command_id("Commands::AcceptedTierSpenderChallengesCommand", 0x0139)
@@ -80,6 +84,43 @@ class OCPBookingReward:
     item_id: str
     amount: int
     rarity: str = 'Common'
+
+
+# The client already has native payment packages for each plan duration.
+# Values are (membership tier, duration in days, notification item, quantity).
+MEMBERSHIP_PACKAGE_REWARDS = {
+    "6_premiumgold_1.0000_1_MONTHS": (
+        PREMIUM_MEMBERSHIP, 30, "premium_teaser_one_month", 1,
+    ),
+    "6_premiumgold_1.0000_3_MONTHS": (
+        PREMIUM_MEMBERSHIP, 90, "premium_teaser_one_month", 3,
+    ),
+    "6_premiumgold_1.0000_6_MONTHS": (
+        PREMIUM_MEMBERSHIP, 180, "premium_teaser_one_month", 6,
+    ),
+    "6_premiumgold_1.0000_12_MONTHS": (
+        PREMIUM_MEMBERSHIP, 365, "premium_teaser_one_year", 1,
+    ),
+    "6_deluxe_1.0000_1_MONTHS": (
+        DELUXE_MEMBERSHIP, 30, "deluxe_teaser_one_month", 1,
+    ),
+    "6_deluxe_1.0000_3_MONTHS": (
+        DELUXE_MEMBERSHIP, 90, "deluxe_teaser_one_month", 3,
+    ),
+    "6_deluxe_1.0000_6_MONTHS": (
+        DELUXE_MEMBERSHIP, 180, "deluxe_teaser_one_month", 6,
+    ),
+    "6_deluxe_1.0000_12_MONTHS": (
+        DELUXE_MEMBERSHIP, 365, "deluxe_teaser_one_year", 1,
+    ),
+}
+
+
+def membership_package_days(product_key: str) -> tuple[int, int] | None:
+    """Return the membership tier and duration for an OCP product key."""
+
+    entry = MEMBERSHIP_PACKAGE_REWARDS.get(str(product_key))
+    return (entry[0], entry[1]) if entry is not None else None
 
 
 def _client_reader(
@@ -221,6 +262,9 @@ def resolve_ocp_booking_reward(
         raise ValueError(f'unsupported OCP payment method {payment_method!r}')
     if offer_id not in {offer.product_key for offer in LOCAL_OCP_OFFERS}:
         raise ValueError(f'unknown OCP offer {offer_id!r}')
+    membership = MEMBERSHIP_PACKAGE_REWARDS.get(offer_id)
+    if membership is not None:
+        return OCPBookingReward(offer_id, membership[2], membership[3])
     match = re.fullmatch(
         r'1_realCurrency_(\d+)(?:\.\d+)?_0_NONE', offer_id
     )
@@ -694,6 +738,16 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(87_052, 24.99, False, "€", "1_realCurrency_24000.0000_0_NONE", "", ""),
     OCPOffer(123_835, 49.99, False, "€", "1_realCurrency_48000.0000_0_NONE", "", ""),
     OCPOffer(123_880, 99.99, False, "€", "1_realCurrency_114000.0000_0_NONE", "", ""),
+    # Native Premium and Deluxe subscriptions for 1, 3, 6, and 12 months.
+    # All eight use the requested local development price of one euro.
+    OCPOffer(180_289, 1.00, False, "€", "6_premiumgold_1.0000_1_MONTHS", "", ""),
+    OCPOffer(180_290, 1.00, False, "€", "6_premiumgold_1.0000_3_MONTHS", "", ""),
+    OCPOffer(180_291, 1.00, False, "€", "6_premiumgold_1.0000_6_MONTHS", "", ""),
+    OCPOffer(180_292, 1.00, False, "€", "6_premiumgold_1.0000_12_MONTHS", "", ""),
+    OCPOffer(180_293, 1.00, False, "€", "6_deluxe_1.0000_1_MONTHS", "", ""),
+    OCPOffer(180_294, 1.00, False, "€", "6_deluxe_1.0000_3_MONTHS", "", ""),
+    OCPOffer(180_295, 1.00, False, "€", "6_deluxe_1.0000_6_MONTHS", "", ""),
+    OCPOffer(180_296, 1.00, False, "€", "6_deluxe_1.0000_12_MONTHS", "", ""),
 )
 
 LOCAL_OCP_METHODS = (

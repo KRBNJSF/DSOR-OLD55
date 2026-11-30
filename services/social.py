@@ -372,6 +372,14 @@ class SocialService:
                 track=True,
                 label=f"{kind}-status-after-invitation",
             )
+            if kind == "group":
+                callback = getattr(
+                    member_session, "gameplay_presence_callback", None,
+                )
+                if callback is not None:
+                    callback(
+                        member_session, ("group_membership_changed",)
+                    )
             if kind == "guild":
                 SocialService._refresh_guild_activity_bonus(
                     self, member_session

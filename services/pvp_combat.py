@@ -1186,6 +1186,10 @@ class PVPCombatService:
                 status_group_test(victim_sources, ("mark",))
                 if status_group_test is not None else False
             )
+            stunned_hit = bool(
+                status_group_test(victim_sources, ("stun", "disabled"))
+                if status_group_test is not None else False
+            )
             mage_charged_hit = bool(
                 status_group_test(victim_sources, ("magecharged",))
                 if status_group_test is not None else False
@@ -1253,6 +1257,7 @@ class PVPCombatService:
                 frost_hit=frost_hit,
                 low_health=wearer_low_health,
                 marked_hit=marked_hit,
+                stunned_hit=stunned_hit,
                 mage_charged_hit=mage_charged_hit,
                 damage_type=target_geometry.damage_type,
                 player_damage_range=tuple(
@@ -1424,12 +1429,12 @@ class PVPCombatService:
                 low_health=bool(getattr(pending, "low_health", False)),
                 frost_hit=bool(getattr(pending, "frost_hit", False)),
                 marked_hit=bool(getattr(pending, "marked_hit", False)),
+                stunned_hit=bool(getattr(pending, "stunned_hit", False)),
                 mage_charged_hit=bool(getattr(pending, "mage_charged_hit", False)),
                 blocked=bool(pending.blocked),
             )
         )
         if not target_is_summon and int(pending.damage) > 0:
-            CharacterService._cancel_pending_logout(target, "attacked in PvP")
             CharacterService._cancel_home_teleport(target, "attacked in PvP")
         with pending.combat.lock:
             pools = pending.combat.player_summon_health if target_is_summon else pending.combat.player_health
@@ -1458,6 +1463,7 @@ class PVPCombatService:
                 low_health=bool(getattr(pending, "low_health", False)),
                 frost_hit=bool(getattr(pending, "frost_hit", False)),
                 marked_hit=bool(getattr(pending, "marked_hit", False)),
+                stunned_hit=bool(getattr(pending, "stunned_hit", False)),
                 mage_charged_hit=bool(getattr(pending, "mage_charged_hit", False)),
                 blocked=bool(pending.blocked),
             )
@@ -1508,6 +1514,50 @@ class PVPCombatService:
                 if triggered_location_effects else None
             ),
         )
+        death_save_events = ()
+        if resolution.killed and not target_is_summon:
+            rescued, death_save_events = (
+                CharacterService._rescue_wisdom_death_trigger(
+                    target, (resolution,),
+                )
+            )
+            if rescued:
+                resolution = rescued[0]
+                current = int(resolution.current_health)
+                killed = bool(resolution.killed)
+                if death_save_events:
+                    resolved_effects = tuple(
+                        effect
+                        for effect in pending.victim_status_effects
+                        if pending.combat._effect_applies(
+                            effect,
+                            cast_id=cast_id,
+                            killed=False,
+                            critical_hit=bool(pending.critical_hit),
+                            low_health=bool(getattr(
+                                pending, "low_health", False
+                            )),
+                            frost_hit=bool(getattr(
+                                pending, "frost_hit", False
+                            )),
+                            marked_hit=bool(getattr(
+                                pending, "marked_hit", False
+                            )),
+                            stunned_hit=bool(getattr(
+                                pending, "stunned_hit", False
+                            )),
+                            mage_charged_hit=bool(getattr(
+                                pending, "mage_charged_hit", False
+                            )),
+                            blocked=bool(pending.blocked),
+                        )
+                    )
+                    effects = CharacterService._filter_pvp_actor_effects(
+                        target, pending.target_actor_id, resolved_effects,
+                    )
+                    resolution = replace(
+                        resolution, victim_status_effects=effects,
+                    )
         if damage > 0:
             CharacterService._apply_player_damage_healing(
                 s,
@@ -1523,6 +1573,13 @@ class PVPCombatService:
         with target.flow_lock:
             if not target_is_summon and target.gameplay_inventory is not None:
                 target.gameplay_inventory.health_points = float(current)
+        for server_tick, event_seed in death_save_events:
+            CharacterService._dispatch_socket_event(
+                target,
+                "nohealth",
+                server_tick=int(server_tick),
+                event_seed=int(event_seed),
+            )
         if not target_is_summon and damage > 0:
             CharacterService._cancel_respawn_protection(s)
         if resolution.triggered_location_effects:
@@ -1583,6 +1640,14 @@ class PVPCombatService:
                 event_seed=socket_seed,
                 skill_index=int(pending.skill_index),
             )
+        if killed and bool(getattr(pending, "marked_hit", False)):
+            CharacterService._dispatch_socket_event(
+                s,
+                "killmarked",
+                server_tick=int(pending.server_tick),
+                event_seed=socket_seed,
+                skill_index=int(pending.skill_index),
+            )
         if (
             not target_is_summon
             and damage > 0
@@ -1598,6 +1663,22 @@ class PVPCombatService:
             CharacterService._dispatch_socket_event(
                 target,
                 "hitblocked",
+                server_tick=int(pending.server_tick),
+                event_seed=socket_seed,
+            )
+        if not target_is_summon and pending.combat.status_sources_have_group(
+            effects, ("disabled",),
+        ):
+            CharacterService._dispatch_socket_event(
+                target,
+                "disabled",
+                server_tick=int(pending.server_tick),
+                event_seed=socket_seed,
+            )
+        if killed and not target_is_summon:
+            CharacterService._dispatch_socket_event(
+                target,
+                "nohealth",
                 server_tick=int(pending.server_tick),
                 event_seed=socket_seed,
             )
@@ -1778,7 +1859,6 @@ class PVPCombatService:
         match_opponents = not target_is_summon and CharacterService._pvp_match_opponents(s, target)
         lethal_allowed = target_is_summon or CharacterService._pvp_lethal_damage_allowed(s, target)
         if not target_is_summon and requested_damage > 0:
-            CharacterService._cancel_pending_logout(target, "attacked in PvP")
             CharacterService._cancel_home_teleport(target, "attacked in PvP")
         with combat.lock:
             pools = combat.player_summon_health if target_is_summon else combat.player_health

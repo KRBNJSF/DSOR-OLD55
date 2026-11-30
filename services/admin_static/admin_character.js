@@ -47,8 +47,10 @@ function bindPrivileges(p, id) {
 function identitySection(p, range, online) {
   const level = range ? `<label>Level<input name="level" type="number" min="${range[0]}" max="${range[1]}" step="1" value="${p.level}"><small>This class can be between level ${range[0]} and ${range[1]}. Experience is set to the start of the new level.</small></label>`
     : `<label>Level<input name="level" type="number" value="${p.level}" disabled><small>This class has no authored levels to choose from.</small></label>`;
-  const characterClass = `<label>Class<select name="class_id" ${online ? "disabled" : ""}>${classes.map((name, id) =>
-    `<option value="${id}" ${p.class_id === id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select><small>${online ? "Class can only be changed while the character is offline." : "Class-specific gear is converted when possible; talents and skill shortcuts reset."}</small></label>`;
+  const retiredClass = p.class_id > 3
+    ? `<option value="${p.class_id}" selected>Retired class ID ${p.class_id}</option>` : "";
+  const characterClass = `<label>Class<select name="class_id" ${online ? "disabled" : ""}>${retiredClass}${classes.map((name, id) =>
+    `<option value="${id}" ${p.class_id === id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select><small>${online ? "Class can only be changed while the character is offline." : "Retired classes cannot enter the game; choose a supported class to convert this character. Class-specific gear is converted when possible; talents and skill shortcuts reset."}</small></label>`;
   return section("Character identity", `<form id="identity-form" class="form-page">
     <fieldset class="form-section"><legend>Identity</legend><div class="form-grid">
       <label>Name<input name="name" type="text" maxlength="32" value="${esc(p.name)}" autocomplete="off" spellcheck="false" dir="auto"><small>Up to 32 characters, no leading or trailing spaces. No other character may already use it.</small></label>
@@ -75,7 +77,7 @@ function bindIdentity(p, id, range, online) {
       if (gender !== p.gender) changes.gender = gender;
       if (!online) {
         const classId = Number(values.get("class_id"));
-        if (!Number.isInteger(classId) || (classId !== p.class_id && (classId < 0 || classId > 4)))
+        if (!Number.isInteger(classId) || (classId !== p.class_id && (classId < 0 || classId > 3)))
           throw new Error("Choose a playable character class.");
         if (classId !== p.class_id) changes.class_id = classId;
       }
@@ -233,12 +235,12 @@ function bindInventoryCopy(id) {
 function mainQuestSection() {
   return section("Main quests", `<form id="main-quests-form" class="form-page">
     <fieldset class="form-section"><legend>Quest progress</legend>
-      <p class="help">The all-main option completes every World type quest and the Parallel Worlds introduction, including Land of Immortals, Divine Exploration in Ashraya, and Ancient Legends in Kingshill. It also completes linked one-time Local, Heroic and Event branch quests. CE 2026 story quests are left open. No quest rewards are granted. Map unlocks are saved and quest-gated doors are refreshed.</p>
-      <p class="help">The Act-only option completes campaign quests assigned to Acts 0–8 plus the Land of Immortals storyline and their linked one-time branches. CE 2026 and unrelated chapterless quests are excluded. Map unlocks are saved and quest-gated doors are refreshed.</p>
+      <p class="help">The all-main action completes every World quest in this server's quest catalog and linked one-time Local, Heroic and Event quests. Quest rewards are not granted. Map unlocks are saved and quest-gated doors are refreshed.</p>
+      <p class="help">The Act-only option completes World quests assigned to Act chapters in this server's chapter catalog, plus their linked one-time Local and Heroic quests. Chapterless World quests and Event quests are excluded. Quest rewards are not granted. Map unlocks are saved and quest-gated doors are refreshed.</p>
       <p class="help">Undo removes completed main and linked branch quest records so they can be replayed. It does not roll back rewards, levels, or map unlocks earned separately.</p>
     </fieldset>
     <p id="main-quests-error" class="error-text" role="alert"></p>
-    <div class="form-actions"><button type="submit">Complete all main quests except CE 2026</button>
+    <div class="form-actions"><button type="submit">Complete all main quests</button>
       <button id="complete-act-main-quests" type="button" class="secondary">Complete Act main quests only</button>
       <button id="undo-main-quests" type="button" class="secondary danger">Undo completed main quests</button></div></form>`);
 }
@@ -294,15 +296,15 @@ function bindMainQuests(id) {
     setBusy(true);
     try {
       const reason = await confirmAction(
-        actOnly ? "Complete Act main quests?" : "Complete all main quests except CE 2026?",
+        actOnly ? "Complete Act main quests?" : "Complete all main quests?",
         actOnly
-          ? "This marks campaign quests from Acts 0–8 and the Land of Immortals storyline, plus their linked one-time branches, as completed. CE 2026 and unrelated chapterless quests are excluded. Quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed."
-          : "This marks every World type quest except CE 2026, plus the Parallel Worlds introduction and all linked one-time Local, Heroic and Event branches, as completed. It includes Land of Immortals, Divine Exploration in Ashraya, and Ancient Legends in Kingshill. CE 2026 quests stay open; quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed.",
+          ? "This marks World quests assigned to Act chapters in this server's chapter catalog and their linked one-time Local and Heroic quests as completed. Chapterless World quests and Event quests are excluded. Quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed."
+          : "This marks every World quest in this server's quest catalog and all linked one-time Local, Heroic and Event quests as completed. Quest rewards will not be granted. Map unlocks are saved and quest-gated doors are refreshed.",
         actOnly ? "Complete Act quests" : "Complete main quests");
       if (reason === null) return;
       const endpoint = actOnly ? "complete-act-main-quests" : "complete-main-quests";
       const result = await api(`/api/characters/${id}/${endpoint}`, {reason});
-      notice(`Marked ${result.newly_completed} ${actOnly ? "Act main" : "main"} quests as completed; included ${result.branch_count} linked branches. CE 2026 quests left open: ${result.ce2026_left_open}.`);
+      notice(`Marked ${result.newly_completed} ${actOnly ? "Act main" : "main"} quests as completed; included ${result.branch_count} linked side quests.`);
       window.dispatchEvent(new Event("reload-page"));
     } catch (error) {
       const target = $("#main-quests-error");
@@ -321,7 +323,7 @@ function bindMainQuests(id) {
     setBusy(true);
     try {
       const reason = await confirmAction("Undo completed main quests?",
-        "This removes completed World quest records and the Parallel Worlds introduction prerequisite so they can be offered again. It does not roll back rewards, levels, or map unlocks earned separately.",
+        "This removes completed main and linked side-quest records so they can be offered again. It does not roll back rewards, levels, or map unlocks earned separately.",
         "Undo quests");
       if (reason === null) return;
       const result = await api(`/api/characters/${id}/undo-main-quests`, {reason});

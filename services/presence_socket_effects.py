@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.services.presence_movement import remote_player_position
 
 
 class PresenceSocketEffectService:
@@ -25,13 +26,7 @@ class PresenceSocketEffectService:
             return True
         for peer in peers:
             peer_character = peer.gameplay_character
-            peer_move = peer.gameplay_last_move
-            if (
-                peer_character is None
-                or peer_move is None
-                or peer.gameplay_combat_state
-                is not session.gameplay_combat_state
-            ):
+            if peer_character is None:
                 continue
             peer_group = self.social_store.group_for(
                 int(peer_character.character_id)
@@ -41,11 +36,14 @@ class PresenceSocketEffectService:
                 or int(peer_group.group_id) != int(source_group.group_id)
             ):
                 continue
+            peer_position = remote_player_position(peer)
+            if peer_position is None:
+                continue
             distance = math.hypot(
                 float(source_position[0])
-                - float(peer_move.relative_position[0]),
+                - float(peer_position[0]),
                 float(source_position[2])
-                - float(peer_move.relative_position[2]),
+                - float(peer_position[2]),
             )
             definitions = tuple(
                 definition

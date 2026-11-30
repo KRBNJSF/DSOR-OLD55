@@ -3419,11 +3419,7 @@ def encode_monster_update_batch(value: MonsterUpdateBatch) -> tuple[bytes, int]:
     writer = BitWriter()
     writer.write_uint8(0x85)
     writer.write_bytes(MONSTER_UPDATE_COMMAND.to_bytes(2, "little"))
-    writer.write_uint64_le(value.monster.field_20)
-    writer.write_uint64_le(value.monster.field_28)
-    writer.write_uint32_le(value.monster.field_30)
-    writer.write_uint32_le(value.monster.field_34)
-    writer.write_uint32_le(value.monster.field_38)
+    _write_monster_update_body(writer, value.monster)
     writer.write_uint32_le(value.monster_actor_id)
     writer.write_uint8(0xFF)
     writer.write_bytes(FACTION_INFO_COMMAND.to_bytes(2, "little"))
@@ -3450,13 +3446,7 @@ def decode_monster_update_batch(
         raise ValueError("MonsterUpdate capture is not a batch")
     if int.from_bytes(reader.read_bytes(2), "little") != MONSTER_UPDATE_COMMAND:
         raise ValueError("MonsterUpdate batch has the wrong first command")
-    monster = MonsterUpdate(
-        reader.read_uint64_le(),
-        reader.read_uint64_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-        reader.read_uint32_le(),
-    )
+    monster = _read_monster_update_body(reader)
     monster_actor_id = reader.read_uint32_le()
     if reader.read_uint8() != 0xFF:
         raise ValueError("MonsterUpdate is not followed by a marker")

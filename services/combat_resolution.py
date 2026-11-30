@@ -28,6 +28,9 @@ from dso_server.gameplay.status_modifier_runtime import (
 COMBAT_BATCH_COMMAND_BUDGET = 16
 WIRE_UINT32_MAX = 0xFFFFFFFF
 ATTACK_SPEED_BONUS_STACK = "AttacksPerSecondBonus_stack"
+SECOND_CHANCE_EVENT_EFFECT_RESOURCE_ID = (
+    "trait_wisdom_all_death_trigger_effect"
+)
 
 
 def _player_world_actor_id(session: Session) -> int:
@@ -138,6 +141,22 @@ def _kill_heal_programs(database_path: str):
                 (chance, amounts, bindings)
             )
     return {wire_id: tuple(rules) for wire_id, rules in result.items()}
+
+
+@lru_cache(maxsize=8)
+def _second_chance_effect_ids(database_path: str):
+    """Resolve Second Chance's authored trigger/cooldown IDs per DB build."""
+
+    from dso_server.protocol.talent_protocol import TalentDatabase
+
+    database = TalentDatabase(database_path)
+    talent = database.definition("trait_wisdom_all_death_Trigger")
+    return (
+        database.status_effect_wire_id(talent.base_status_effect_id),
+        database.status_effect_wire_id(
+            "trait_wisdom_all_death_trigger_effect_cooldown"
+        ),
+    )
 
 
 def _wire_uint32(value: int) -> int:
@@ -685,6 +704,34 @@ class CombatResolutionService:
             server_tick=int(server_tick),
             event_seed=int(recovered),
         )
+        presence_callback = getattr(s, "gameplay_presence_callback", None)
+        if (callable(presence_callback)
+                and getattr(s, "gameplay_presence_ready", False)
+                and not getattr(s, "gameplay_presence_departed", False)):
+            combat = getattr(s, "gameplay_combat_state", None)
+            with s.flow_lock:
+                inventory = s.gameplay_inventory
+            resource = None
+            if combat is not None:
+                with combat.lock:
+                    pool = combat.player_resource.get(int(actor_id))
+                    if pool is not None:
+                        resource = max(0.0, float(pool[0]))
+            if resource is None:
+                resource = max(
+                    0.0,
+                    float(getattr(inventory, "secondary_resource", 0.0)),
+                )
+            presence_callback(
+                s,
+                (
+                    "player_vitals",
+                    int(actor_id),
+                    int(current_health),
+                    int(maximum_health),
+                    resource,
+                ),
+            )
 
     @staticmethod
     def _apply_player_damage_healing(
@@ -982,6 +1029,27 @@ class CombatResolutionService:
             or bool(getattr(resolution, "damage_immune", False))
             or bool(getattr(resolution, "killed", False))
         ):
+            resolution_damage = int(getattr(resolution, "damage", 0))
+            summon_hit = getattr(
+                resolution, "life_leech_skill_index", None
+            ) is not None
+            hit_source_actor_id = (
+                resolution.source_actor_id
+                if resolution.source_actor_id is not None
+                else resolution.attacker_actor_id
+            )
+            hit_attacker_actor_id = int(resolution.attacker_actor_id)
+            if resolution_damage > 0 and summon_hit:
+                # R225 classifies outgoing damage text from Hit +0x5c. A
+                # summon's actor is not the local player, so attribute this
+                # Hit to its owner for the client's damage-text path. Keep the
+                # source as the owner too, but leave impact_strength at zero:
+                # a positive value creates a separate AddCombatValue at +0x60
+                # (which looked like a heal on the dwarf in-game).
+                hit_attacker_actor_id = int(hit_source_actor_id)
+            hit_damage_type = _wire_hit_damage_type(
+                getattr(resolution, "hit_tags", ())
+            )
             if os.getenv("DSO_HIT_TRACE", "").strip().casefold() in {
                 "1", "true", "yes", "on",
             }:
@@ -993,6 +1061,9 @@ class CombatResolutionService:
                     f"attacker={resolution.attacker_actor_id} "
                     f"damage={int(getattr(resolution, 'damage', 0))} "
                     f"tags={getattr(resolution, 'hit_tags', ())} "
+                    f"wire_attacker={hit_attacker_actor_id} "
+                    f"wire_source={hit_source_actor_id} wire_impact=0.0 "
+                    f"wire_damage_type={hit_damage_type} "
                     f"hp={resolution.current_health}/{resolution.maximum_health} "
                     f"killed={bool(getattr(resolution, 'killed', False))} "
                     f"tick={resolution.server_tick}"
@@ -1010,15 +1081,9 @@ class CombatResolutionService:
                     absorbed_damage=0,
                     shield_damage=0,
                     damage=_wire_uint32(resolution.damage),
-                    damage_type=_wire_hit_damage_type(
-                        getattr(resolution, "hit_tags", ())
-                    ),
-                    attacker_actor_id=resolution.attacker_actor_id,
-                    source_actor_id=(
-                        resolution.source_actor_id
-                        if resolution.source_actor_id is not None
-                        else resolution.attacker_actor_id
-                    ),
+                    damage_type=hit_damage_type,
+                    attacker_actor_id=hit_attacker_actor_id,
+                    source_actor_id=hit_source_actor_id,
                     skill_id=0,
                     impact_strength=0.0,
                     # In the release225 Hit handler, +0x6c is damage immunity
@@ -1166,7 +1231,7 @@ class CombatResolutionService:
 
     @staticmethod
     def _item_set_trigger_effects(s: Session, trigger: str) -> tuple:
-        """Resolve item-set effects fired by an authoritative event.
+        """Resolve equipped and Wisdom talent effects for an event.
 
         Socket triggers have their own indexed dispatcher below.  Item-set
         programs share the combat event vocabulary and are resolved here from
@@ -1175,7 +1240,7 @@ class CombatResolutionService:
 
         evaluation = getattr(s, "gameplay_item_set_evaluation", None)
         combat_state = getattr(s, "gameplay_combat_state", None)
-        if evaluation is None or combat_state is None:
+        if combat_state is None:
             return ()
         database_path = getattr(
             getattr(combat_state, "encounter", None),
@@ -1185,14 +1250,60 @@ class CombatResolutionService:
         if database_path is None:
             return ()
         try:
-            from dso_server.services.item_set_events import active_item_set_evaluation
-            evaluation = active_item_set_evaluation(s, evaluation, database_path)
-            return resolve_set_trigger_effects(
-                evaluation,
-                database_path,
-                trigger=trigger,
-                loader=LocalCombatState._load_victim_status_effects,
+            from dso_server.services.item_set_events import (
+                active_item_set_evaluation,
+                active_wisdom_talent_evaluation,
             )
+            result = []
+            if evaluation is not None:
+                evaluation = active_item_set_evaluation(
+                    s, evaluation, database_path,
+                )
+                result.extend(resolve_set_trigger_effects(
+                    evaluation,
+                    database_path,
+                    trigger=trigger,
+                    loader=LocalCombatState._load_victim_status_effects,
+                ))
+            wisdom_evaluation = active_wisdom_talent_evaluation(
+                s, database_path,
+            )
+            if wisdom_evaluation is not None:
+                wisdom_definitions = resolve_set_trigger_effects(
+                    wisdom_evaluation,
+                    database_path,
+                    trigger=trigger,
+                    loader=LocalCombatState._load_victim_status_effects,
+                )
+                if str(trigger).casefold() == "nohealth":
+                    # Lethal hits still dispatch nohealth during the 300 s
+                    # server cooldown. The client evaluates this authored
+                    # child on its own, so filter just Second Chance's
+                    # animation/effect while preserving other nohealth procs.
+                    try:
+                        _trigger_effect_id, cooldown_effect_id = (
+                            _second_chance_effect_ids(str(database_path))
+                        )
+                        cooldown_active = (
+                            int(cooldown_effect_id)
+                            in CharacterService._active_status_effect_ids(s)
+                        )
+                    except (
+                        AttributeError, OSError, sqlite3.Error, TypeError,
+                        ValueError,
+                    ):
+                        cooldown_active = False
+                    if cooldown_active:
+                        wisdom_definitions = tuple(
+                            definition
+                            for definition in wisdom_definitions
+                            if str(
+                                getattr(definition, "resource_id", "")
+                            ).casefold()
+                            != SECOND_CHANCE_EVENT_EFFECT_RESOURCE_ID.casefold()
+                        )
+                result.extend(wisdom_definitions)
+            return tuple(result)
         except Exception as exc:          # data-driven; never break combat
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] item-set {trigger} trigger "
@@ -1636,6 +1747,11 @@ class CombatResolutionService:
         retains its own reliable backlog entry.
         """
 
+        resolutions, death_save_events = (
+            CharacterService._rescue_wisdom_death_trigger(
+                s, tuple(resolutions)
+            )
+        )
         combat = getattr(s, "gameplay_combat_state", None)
         player_ids = getattr(combat, "player_health", {})
         # Kill's historically named animation_time is the corpse lifetime.
@@ -1748,6 +1864,13 @@ class CombatResolutionService:
                     ),
                 )
 
+        for server_tick, event_seed in death_save_events:
+            CharacterService._dispatch_socket_event(
+                s,
+                "nohealth",
+                server_tick=server_tick,
+                event_seed=event_seed,
+            )
         if any(
             resolution.killed
             and int(resolution.target_actor_id) in local_player_actor_ids
@@ -1756,6 +1879,143 @@ class CombatResolutionService:
             CharacterService._notify_player_death(s)
         CharacterService._apply_caster_hosted_hit_effects(s, resolutions)
         CharacterService._apply_receiver_hosted_hit_auras(s, resolutions)
+
+    @staticmethod
+    def _rescue_wisdom_death_trigger(s: Session, resolutions):
+        """Apply the one-use Second Chance heal before publishing a death hit."""
+
+        resolutions = tuple(resolutions)
+        if not resolutions:
+            return resolutions, ()
+        combat = getattr(s, "gameplay_combat_state", None)
+        if combat is None or STATUS_EFFECTS_DISABLED:
+            return resolutions, ()
+        try:
+            database_path = str(combat.encounter.static_database_path)
+            trigger_effect_id, cooldown_effect_id = (
+                _second_chance_effect_ids(database_path)
+            )
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            return resolutions, ()
+
+        local_player_actor_ids = {
+            LOCAL_PLAYER_ACTOR_ID,
+            _player_world_actor_id(s),
+        }
+        lethal_indices = tuple(
+            index for index, resolution in enumerate(resolutions)
+            if bool(getattr(resolution, "killed", False))
+            and int(resolution.target_actor_id) in local_player_actor_ids
+        )
+        if not lethal_indices:
+            return resolutions, ()
+
+        with s.flow_lock:
+            if getattr(s, "gameplay_death_pending", False):
+                return resolutions, ()
+            inventory = s.gameplay_inventory
+        if inventory is None:
+            return resolutions, ()
+
+        sources = CharacterService._active_skill_modifier_sources(s)
+        active_effect_ids = {
+            int(source.effect_id)
+            for source in sources
+            if getattr(source, "effect_id", None) is not None
+        }
+        if (
+            trigger_effect_id not in active_effect_ids
+            or cooldown_effect_id in active_effect_ids
+        ):
+            return resolutions, ()
+
+        catalog = load_status_modifier_catalog(database_path)
+        actor_variables = dict(catalog.actor_variables)
+        for source in sources:
+            definition = catalog.definitions.get(
+                int(getattr(source, "effect_id", -1))
+            )
+            if definition is None:
+                continue
+            stack_count = min(
+                definition.max_stack_size,
+                max(1, int(getattr(source, "field_18", 0)) + 1),
+            )
+            values = tuple(getattr(source, "values", ()))
+            for modifier in definition.start_modifiers:
+                arguments = modifier.arguments
+                if (
+                    modifier.kind.casefold() != "actorvariable"
+                    or len(arguments) < 3
+                ):
+                    continue
+                value = resolve_modifier_value(
+                    arguments[0], values, actor_variables
+                )
+                if value is None or not math.isfinite(value):
+                    continue
+                value *= stack_count
+                variable_id = arguments[2].split("#", 1)[0].strip().casefold()
+                current = actor_variables.get(variable_id, 0.0)
+                actor_variables[variable_id] = (
+                    current * (1.0 + value)
+                    if arguments[1].casefold() == "relative"
+                    else current + value
+                )
+        heal_fraction = min(
+            1.0, max(0.0, float(actor_variables.get("healondeath", 0.0)))
+        )
+        if heal_fraction <= 0.0:
+            return resolutions, ()
+
+        first_index = lethal_indices[0]
+        fatal_resolution = resolutions[first_index]
+        actor_id = int(fatal_resolution.target_actor_id)
+        with combat.lock:
+            health = combat.player_health.get(actor_id)
+            if health is None:
+                maximum = max(1, int(fatal_resolution.maximum_health))
+                health = [0, maximum]
+                combat.player_health[actor_id] = health
+            maximum = max(1, int(health[1] or fatal_resolution.maximum_health))
+            if int(health[0]) > 0:
+                updated = list(resolutions)
+                updated[first_index] = replace(
+                    fatal_resolution,
+                    current_health=int(health[0]),
+                    maximum_health=maximum,
+                    killed=False,
+                    triggered_location_effects=(),
+                    triggered_location_owner_actor_id=None,
+                )
+                return tuple(updated), ()
+            restored = max(1, min(maximum, int(round(maximum * heal_fraction))))
+            health[0] = restored
+            if actor_id == combat.player_actor_id:
+                combat.player_current_health = restored
+        with s.flow_lock:
+            current_inventory = s.gameplay_inventory
+            if current_inventory is not None:
+                current_inventory.health_points = float(restored)
+
+        updated = list(resolutions)
+        updated[first_index] = replace(
+            fatal_resolution,
+            current_health=restored,
+            maximum_health=maximum,
+            killed=False,
+            triggered_location_effects=(),
+            triggered_location_owner_actor_id=None,
+        )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] Second Chance saved player "
+            f"actor={actor_id} hp={restored}/{maximum}"
+        )
+        event_seed = (
+            int(fatal_resolution.attacker_actor_id)
+            ^ int(fatal_resolution.skill_index)
+        )
+        return tuple(updated), ((int(fatal_resolution.server_tick), event_seed),)
 
     @staticmethod
     def _apply_receiver_hosted_hit_auras(s: Session, resolutions) -> None:
@@ -1808,7 +2068,64 @@ class CombatResolutionService:
                 or target not in getattr(combat, "monsters", {})
             ):
                 continue
-            for definition in resolution.victim_status_effects:
+            receiver_effects = list(resolution.victim_status_effects)
+            geometry = None
+            skill_index = int(getattr(resolution, "skill_index", -1))
+            if skill_index >= 0:
+                geometry = combat._load_player_skill_geometry(skill_index)
+                if (
+                    geometry is not None
+                    and str(geometry.skill_type).casefold().startswith(
+                        "ranged"
+                    )
+                ):
+                    active_sources = CharacterService._active_skill_modifier_sources(s)
+                    if active_sources:
+                        geometry = combat._modified_player_skill_geometry(
+                            geometry, active_sources
+                        )
+                if (
+                    geometry is not None
+                    and str(geometry.skill_type).casefold().startswith(
+                        "ranged"
+                    )
+                    and bool(getattr(resolution, "killed", False))
+                ):
+                    # Kill-triggered zero-duration receiver auras are not
+                    # installed on the victim. Recover a guaranteed authored
+                    # kill payload from the cast geometry if an impact path
+                    # omitted it from the resolution, as can happen when the
+                    # victim dies before its status transaction is assembled.
+                    known_effects = {
+                        str(effect.resource_id).casefold()
+                        for effect in receiver_effects
+                    }
+                    for effect in geometry.victim_status_effects:
+                        if (
+                            str(effect.resource_id).casefold()
+                            in known_effects
+                            or str(effect.trigger).casefold() != "kill"
+                            or float(effect.chance) < 1.0 - 1e-9
+                            or int(effect.duration_ticks) > 0
+                            or float(getattr(effect, "aura_radius", 0.0))
+                            <= 0.0
+                            or not combat._effect_applies(
+                                effect,
+                                cast_id=int(
+                                    getattr(resolution, "cast_id", 0)
+                                ),
+                                killed=True,
+                                critical_hit=bool(
+                                    getattr(resolution, "critical_hit", False)
+                                ),
+                            )
+                        ):
+                            continue
+                        receiver_effects.append(effect)
+                        known_effects.add(
+                            str(effect.resource_id).casefold()
+                        )
+            for definition in receiver_effects:
                 if (
                     bool(getattr(resolution, "damage_immune", False))
                     or str(getattr(definition, "effect_hosts", "")).casefold()
@@ -1841,59 +2158,52 @@ class CombatResolutionService:
                 ):
                     continue
                 explosions.append((
-                    definition, target, resolution, None, "host"
+                    # The host can be killed and leave the active simulation
+                    # before DE elapses. Detonate at the impact snapshot, not
+                    # at a later position read from the monster table.
+                    definition, target, resolution,
+                    tuple(resolution.position), "host"
                 ))
-            if int(getattr(resolution, "skill_index", -1)) >= 0:
-                geometry = combat._load_player_skill_geometry(
-                    int(resolution.skill_index)
-                )
-                if (
-                    geometry is not None
-                    and str(geometry.skill_type).casefold().startswith(
-                        "ranged"
-                    )
-                ):
-                    active_sources = CharacterService._active_skill_modifier_sources(s)
-                    if active_sources:
-                        geometry = combat._modified_player_skill_geometry(
-                            geometry, active_sources
+            if (
+                geometry is not None
+                and str(geometry.skill_type).casefold().startswith("ranged")
+            ):
+                for definition in geometry.location_visual_effects:
+                    target_tokens = {
+                        value.strip().casefold()
+                        for value in str(definition.aura_targets)
+                        .replace(",", ";").split(";")
+                        if value.strip()
+                    }
+                    if (
+                        int(definition.duration_ticks) > 0
+                        or float(definition.aura_radius) <= 0.0
+                        or float(definition.chance) <= 0.0
+                        or not target_tokens.intersection(
+                            {"enemies", "allies", "creator"}
                         )
-                    for definition in geometry.location_visual_effects:
-                        target_tokens = {
-                            value.strip().casefold()
-                            for value in str(definition.aura_targets)
-                            .replace(",", ";").split(";")
-                            if value.strip()
-                        }
-                        if (
-                            int(definition.duration_ticks) > 0
-                            or float(definition.aura_radius) <= 0.0
-                            or float(definition.chance) <= 0.0
-                            or not target_tokens.intersection(
-                                {"enemies", "allies", "creator"}
-                            )
-                            or not combat._effect_applies(
-                                definition,
-                                cast_id=int(getattr(resolution, "cast_id", 0)),
-                                killed=bool(resolution.killed),
-                                critical_hit=bool(resolution.critical_hit),
-                            )
-                        ):
-                            continue
-                        explosion_key = (
-                            int(getattr(resolution, "cast_id", 0)),
-                            str(definition.resource_id).casefold(),
-                        )
-                        if explosion_key in scheduled_explosion_keys:
-                            continue
-                        scheduled_explosion_keys.add(explosion_key)
-                        explosions.append((
+                        or not combat._effect_applies(
                             definition,
-                            target,
-                            resolution,
-                            getattr(resolution, "impact_center", None),
-                            "caster",
-                        ))
+                            cast_id=int(getattr(resolution, "cast_id", 0)),
+                            killed=bool(resolution.killed),
+                            critical_hit=bool(resolution.critical_hit),
+                        )
+                    ):
+                        continue
+                    explosion_key = (
+                        int(getattr(resolution, "cast_id", 0)),
+                        str(definition.resource_id).casefold(),
+                    )
+                    if explosion_key in scheduled_explosion_keys:
+                        continue
+                    scheduled_explosion_keys.add(explosion_key)
+                    explosions.append((
+                        definition,
+                        target,
+                        resolution,
+                        getattr(resolution, "impact_center", None),
+                        "caster",
+                    ))
         for definition, target, resolution, center_position, target_context in explosions:
             # Preserve the authored DE on projectile blasts. Explosive Arrow's
             # 0.1 s (two server ticks) gives the direct-hit packet and impact
@@ -2098,6 +2408,7 @@ class CombatResolutionService:
             return
         from dso_server.services.player_damage import player_damage_range
         active_sources = CharacterService._active_skill_modifier_sources(s)
+        ammunition_types = combat._active_ammunition_types(active_sources)
         damage_range = player_damage_range(
             combat.encounter.static_database_path, s,
             active_sources,
@@ -2144,6 +2455,7 @@ class CombatResolutionService:
                 combat.resolve_receiver_hosted_aura(
                     owner_actor_id, centre, definition, receivers,
                     player_damage_range=damage_range,
+                    ammunition_types=ammunition_types,
                     critical_hit_chance=critical_hit_chance,
                     critical_damage_multiplier=critical_damage_multiplier,
                     critical_seed=int(critical_seed),
@@ -3403,6 +3715,7 @@ class CombatResolutionService:
     @staticmethod
     def _expire_runtime_status_effect(s, generation, entry, expected_expiry):
         reschedule = None
+        ended_naturally = False
         now = time.perf_counter()
         instance_id = int(entry.field_04)
         timer_key = ('runtime-effect-expire', instance_id)
@@ -3432,6 +3745,7 @@ class CombatResolutionService:
             else:
                 s.gameplay_projectile_timers.pop(timer_key, None)
                 s.gameplay_runtime_status_effects.pop(instance_id, None)
+                ended_naturally = runtime is not None
             removal = CharacterService._consumable_cleanup_entry(entry, server_tick=s.gameplay_chase_server_tick)
         if reschedule is not None:
             reschedule.start()
@@ -3442,6 +3756,10 @@ class CombatResolutionService:
         if s.gameplay_presence_callback:
             s.gameplay_presence_callback(s, ('status_effects', (value,)))
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        if ended_naturally:
+            CharacterService._apply_player_status_resource(
+                s, (entry,), phase="done",
+            )
 
     @staticmethod
     def _schedule_player_status_ticks(

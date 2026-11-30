@@ -29,6 +29,14 @@ class TalentService:
     """Talent presets, allocation, resets, modifiers, and PvP state."""
 
     @staticmethod
+    def _notify_group_talent_change(s: Session, category_id: int) -> None:
+        if int(category_id) != 2:
+            return
+        callback = getattr(s, "gameplay_presence_callback", None)
+        if callback is not None:
+            callback(s, ("group_talents_changed",))
+
+    @staticmethod
     def _talent_actor_id(s: Session) -> int:
         """Use the character's current map generation, including after relog."""
         actor_id = getattr(s, 'gameplay_remote_actor_id', None)
@@ -674,6 +682,7 @@ class TalentService:
             label='select-talent',
         )
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        TalentService._notify_group_talent_change(s, category_id)
         CharacterService._persist_gameplay_session(
             self, s, reason='talent selection', flush=True
         )
@@ -894,6 +903,7 @@ class TalentService:
             label="deselect-talent",
         )
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        TalentService._notify_group_talent_change(s, category_id)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent deselection", flush=True
         )
@@ -1363,6 +1373,7 @@ class TalentService:
             label="select-talent-preset",
         )
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        TalentService._notify_group_talent_change(s, category_id)
         if cooldown_entry is not None:
             CharacterService._schedule_talent_preset_cooldown(
                 s, cooldown_entry, cooldown[2]
@@ -1530,6 +1541,7 @@ class TalentService:
             label="reset-talent-category",
         )
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        TalentService._notify_group_talent_change(s, category_id)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent category reset", flush=True
         )
@@ -1698,6 +1710,7 @@ class TalentService:
             label="reset-talent-preset",
         )
         CharacterService._refresh_player_combat_vitals(s, inventory_changed=False)
+        TalentService._notify_group_talent_change(s, category_id)
         CharacterService._persist_gameplay_session(
             self, s, reason="talent preset reset", flush=True
         )

@@ -3,6 +3,14 @@ from __future__ import annotations
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.protocol.player_init_protocol import (
+    GROUP_XP_FACTOR_CHANGED_COMMAND,
+    GroupXPFactorChanged,
+    GroupXPFactorMember,
+    GroupXPFactorTalentContributor,
+    ServerCommand,
+    encode_server_command_batch,
+)
 from dso_server.gameplay.player_summon_lifecycle import player_summon_preparation_batch
 from dso_server.services.presence_movement import (
     relayed_player_move,
@@ -12,9 +20,301 @@ from dso_server.services.presence_movement import (
 from dso_server.services.pvp_team_identity import battleground_team_for_map
 
 GROUP_XP_PROXIMITY_RADIUS = 20.0
+GROUP_XP_PER_NEARBY_MEMBER = 0.5
 
 class PresenceService:
     """Remote-player presence, equipment, status, and world synchronization."""
+
+    def _refresh_group_talent_proximity(
+        self, source: Session, peers, *, force: bool = False,
+        include_source: bool = True,
+    ) -> None:
+        """Refresh affected players when the in-range Group talent set changes."""
+
+        character = getattr(source, "gameplay_character", None)
+        store = getattr(self, "social_store", None)
+        group = (
+            store.group_for(int(character.character_id))
+            if store is not None and character is not None else None
+        )
+        source_position = remote_player_position(source)
+        nearby = {}
+        if group is not None and source_position is not None:
+            from dso_server.gameplay.group_talents import GROUP_TALENT_RANGE
+
+            for peer in tuple(peers):
+                peer_character = getattr(peer, "gameplay_character", None)
+                if peer is source or peer_character is None:
+                    continue
+                peer_group = store.group_for(
+                    int(peer_character.character_id)
+                )
+                if (
+                    peer_group is None
+                    or int(peer_group.group_id) != int(group.group_id)
+                ):
+                    continue
+                peer_position = remote_player_position(peer)
+                if peer_position is None:
+                    continue
+                distance = math.hypot(
+                    source_position[0] - peer_position[0],
+                    source_position[2] - peer_position[2],
+                )
+                if distance <= GROUP_TALENT_RANGE:
+                    nearby[int(peer_character.character_id)] = peer
+
+        signature = (
+            int(group.group_id) if group is not None else 0,
+            tuple(sorted(nearby)),
+        )
+        previous = getattr(
+            source, "_gameplay_group_talent_proximity_signature", None,
+        )
+        source._gameplay_group_talent_proximity_signature = signature
+        if force or previous != signature:
+            source_name = getattr(character, "name", "?")
+            nearby_names = tuple(
+                sorted(
+                    str(getattr(
+                        getattr(peer, "gameplay_character", None),
+                        "name", "?",
+                    ))
+                    for peer in nearby.values()
+                )
+            )
+            multiplier = (
+                GROUP_XP_PER_NEARBY_MEMBER * len(nearby)
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] [GroupRange] "
+                f"{source_name!r}: group="
+                f"{int(group.group_id) if group is not None else 0}, "
+                f"map={getattr(source, 'gameplay_map', '')!r}, "
+                f"instance={getattr(source, 'gameplay_instance_id', '')!r}, "
+                f"nearby_within_20m={nearby_names!r}, "
+                f"group_xp_bonus=x{multiplier:.1f}"
+            )
+        if not force and (
+            previous == signature
+            or (previous is None and not nearby)
+        ):
+            return
+
+        affected = dict(nearby)
+        previous_members = set(previous[1]) if previous else set()
+        for peer in tuple(peers):
+            peer_character = getattr(peer, "gameplay_character", None)
+            if (
+                peer_character is not None
+                and int(peer_character.character_id) in previous_members
+            ):
+                affected[int(peer_character.character_id)] = peer
+        if include_source:
+            source_key = (
+                int(character.character_id) if character else id(source)
+            )
+            affected[source_key] = source
+        for peer in affected.values():
+            CharacterService._refresh_player_combat_vitals(
+                peer, inventory_changed=False,
+            )
+            CharacterService._sync_group_aura_statuses(peer)
+
+        # The client does not derive this HUD value from nearby actors. Send
+        # its dedicated 0x013a command whenever membership/range changes.
+        sessions = tuple(dict.fromkeys((source, *peers)))
+        for recipient in affected.values():
+            recipient_character = getattr(
+                recipient, "gameplay_character", None,
+            )
+            recipient_group = (
+                store.group_for(int(recipient_character.character_id))
+                if store is not None and recipient_character is not None
+                else None
+            )
+            recipient_position = remote_player_position(recipient)
+            factor_member_rows = []
+            if recipient_group is not None and recipient_position is not None:
+                for candidate in sessions:
+                    if candidate is recipient:
+                        continue
+                    candidate_character = getattr(
+                        candidate, "gameplay_character", None,
+                    )
+                    if candidate_character is None:
+                        continue
+                    candidate_group = store.group_for(
+                        int(candidate_character.character_id)
+                    )
+                    if (
+                        candidate_group is None
+                        or int(candidate_group.group_id)
+                        != int(recipient_group.group_id)
+                    ):
+                        continue
+                    candidate_position = remote_player_position(candidate)
+                    if candidate_position is None:
+                        continue
+                    distance = math.hypot(
+                        float(recipient_position[0])
+                        - float(candidate_position[0]),
+                        float(recipient_position[2])
+                        - float(candidate_position[2]),
+                    )
+                    if distance > GROUP_XP_PROXIMITY_RADIUS:
+                        continue
+                    categories = tuple(getattr(
+                        candidate, "gameplay_talent_categories", (),
+                    ) or ())
+                    selected_group_auras = (
+                        tuple(getattr(categories[2], "selected_skills", ()))
+                        if len(categories) > 2 else ()
+                    )
+                    contributors = tuple(
+                        GroupXPFactorTalentContributor(
+                            str(entry.resource_id),
+                            int(entry.field_00),
+                            True,
+                        )
+                        for entry in selected_group_auras
+                        if str(entry.resource_id).casefold().startswith(
+                            "trait_groupaura_"
+                        )
+                    )
+                    factor_member_rows.append((
+                        GroupXPFactorMember(
+                            int(candidate_character.character_id),
+                            contributors,
+                        ),
+                        str(getattr(candidate_character, "name", "")),
+                    ))
+            factor_member_rows.sort(
+                key=lambda row: row[0].member_id,
+            )
+            factor_members = tuple(row[0] for row in factor_member_rows)
+            recipient_name = str(
+                getattr(recipient_character, "name", "?")
+            )
+            multiplier = GROUP_XP_PER_NEARBY_MEMBER * len(factor_members)
+            map_context = (
+                str(getattr(recipient, "gameplay_map", "")).casefold(),
+                str(getattr(recipient, "gameplay_instance_id", "")),
+                int(getattr(recipient, "gameplay_chase_generation", 0)),
+            )
+            previous_factor_state = getattr(
+                recipient, "_gameplay_group_xp_factor_state", None,
+            )
+            same_context = (
+                isinstance(previous_factor_state, tuple)
+                and len(previous_factor_state) == 3
+                and previous_factor_state[0] == map_context
+            )
+            previous_factor = (
+                float(previous_factor_state[1]) if same_context else 0.0
+            )
+            previous_members = (
+                previous_factor_state[2] if same_context else None
+            )
+            if (
+                same_context
+                and previous_factor == multiplier
+                and previous_members == factor_members
+            ):
+                continue
+            factor_delta = multiplier - previous_factor
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] [GroupXPFactor] "
+                f"{recipient_name!r}: nearby="
+                f"{tuple(row[1] for row in factor_member_rows)!r}, "
+                f"factor=x{multiplier:.1f} "
+                f"delta={factor_delta:+.1f}"
+            )
+            batch, bit_length = encode_server_command_batch((
+                ServerCommand(
+                    GROUP_XP_FACTOR_CHANGED_COMMAND,
+                    GroupXPFactorChanged(
+                        factor_members,
+                        factor_delta,
+                    ),
+                    CharacterService._inventory_actor_id(recipient),
+                ),
+            ))
+            CharacterService._send_world_loot_state_batch(
+                recipient,
+                batch,
+                bit_length,
+                label="group-xp-factor-update",
+            )
+            recipient._gameplay_group_xp_factor_state = (
+                map_context, multiplier, factor_members,
+            )
+
+    @staticmethod
+    def _sync_group_aura_statuses(session: Session) -> None:
+        """Mirror the currently active Group Aura effects to the client."""
+
+        character = getattr(session, "gameplay_character", None)
+        if character is None:
+            return
+        current = tuple(getattr(
+            session, "gameplay_group_aura_modifier_sources", (),
+        ))
+        previous = tuple(getattr(
+            session, "_gameplay_group_aura_wire_entries", (),
+        ))
+        if current == previous:
+            return
+        actor_id = int(
+            getattr(session, "gameplay_remote_actor_id", 0)
+            or CharacterService._remote_actor_id(character.character_id)
+        )
+        callback = getattr(session, "gameplay_presence_callback", None)
+        if previous:
+            server_tick = int(
+                getattr(session, "gameplay_chase_server_tick", 0)
+            ) & 0xFFFFFFFF
+            removals = tuple(
+                replace(
+                    entry,
+                    field_0c=server_tick,
+                    field_08=server_tick,
+                    field_10=0,
+                    field_14=SERVER_TICKS_PER_SECOND,
+                    field_25=False,
+                    field_26=False,
+                    field_39=False,
+                    has_details=False,
+                    values=(),
+                    field_38=False,
+                    field_3c=0xFF,
+                    shape_values=(),
+                )
+                for entry in previous
+            )
+            removed = StatusEffect(False, removals)
+            session.send_reliable_ordered(
+                encode_status_effect_batch(removed, actor_id=actor_id),
+                track=True,
+                label="group-aura-status-remove",
+            )
+            if callback is not None:
+                callback(session, ("status_effects", (removed,)))
+        if current:
+            applied = StatusEffect(False, current)
+            session.send_reliable_ordered(
+                encode_status_effect_batch(applied, actor_id=actor_id),
+                track=True,
+                label="group-aura-status-apply",
+            )
+            if callback is not None:
+                callback(session, ("status_effects", (applied,)))
+        session._gameplay_group_aura_wire_entries = current
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] [GroupAuraSync] actor={actor_id} "
+            f"removed={tuple(int(entry.effect_id) for entry in previous)!r} "
+            f"active={tuple((int(entry.effect_id), tuple(entry.values)) for entry in current)!r}"
+        )
 
     @staticmethod
     def _send_remote_player_actor_to(
@@ -51,6 +351,101 @@ class PresenceService:
             label=f"remote-player-info-{remote.actor_id}",
         )
 
+    @staticmethod
+    def _remote_player_vitals_snapshot(
+            source: Session, actor_id: int) -> tuple[int, int, float] | None:
+        """Read a remote player's authoritative HP/resource pools."""
+
+        with source.flow_lock:
+            inventory = source.gameplay_inventory
+            combat = source.gameplay_combat_state
+            death_pending = bool(source.gameplay_death_pending)
+        if inventory is None:
+            return None
+
+        health = max(0, int(round(inventory.health_points)))
+        maximum = max(1, health)
+        resource = max(0.0, float(inventory.secondary_resource))
+        if combat is not None:
+            with combat.lock:
+                health_pool = combat.player_health.get(int(actor_id))
+                if health_pool is not None:
+                    maximum = max(
+                        1,
+                        int(health_pool[1] if len(health_pool) > 1 else health_pool[0]),
+                    )
+                    health = min(maximum, max(0, int(health_pool[0])))
+                resource_pool = combat.player_resource.get(int(actor_id))
+                if resource_pool is not None:
+                    resource = max(0.0, float(resource_pool[0]))
+        if death_pending:
+            health = 0
+        return health, maximum, resource
+
+    @staticmethod
+    def _send_remote_player_vitals_to(
+            viewer: Session, source: Session, actor_id: int, *,
+            snapshot: tuple[int, int, float] | None = None,
+            include_health_snapshot: bool = True) -> None:
+        """Refresh a registered remote actor's group-panel pools.
+
+        ActorStatsUpdate carries the live HP/resource values. A silent
+        zero-damage Hit also carries the current/maximum HP pair used by the
+        group health bar; ActorStatsUpdate has no maximum-health field.
+        """
+
+        if snapshot is None:
+            snapshot = CharacterService._remote_player_vitals_snapshot(
+                source, actor_id,
+            )
+        if snapshot is None:
+            return
+        health, maximum, resource = snapshot
+        viewer.send_reliable_ordered(
+            encode_actor_stats_update_batch(
+                ActorStatsUpdate(int(health), float(resource)),
+                actor_id=int(actor_id),
+            ),
+            track=True,
+            label=f"remote-player-vitals-{int(actor_id)}",
+        )
+        if not include_health_snapshot:
+            return
+
+        with source.flow_lock:
+            chase_tick = int(source.gameplay_chase_server_tick)
+            previous_tick = int(
+                getattr(source, "_gameplay_group_vitals_server_tick", 0)
+            )
+            server_tick = max(chase_tick, previous_tick + 1) & 0xFFFFFFFF
+            source._gameplay_group_vitals_server_tick = server_tick
+        hit = Hit(
+            server_tick=server_tick,
+            hit_tags=(0,),
+            field_48=False,
+            field_49=False,
+            current_health=int(health),
+            maximum_health=int(maximum),
+            absorbed_damage=0,
+            shield_damage=0,
+            damage=0,
+            damage_type=0,
+            attacker_actor_id=0,
+            source_actor_id=0,
+            skill_id=0,
+            impact_strength=0.0,
+            field_80=False,
+            field_81=False,
+            combat_text_type="",
+        )
+        viewer.send_reliable_ordered(
+            encode_combat_batch(CombatBatch((
+                HitServerCommand(hit, int(actor_id)),
+            ))),
+            track=True,
+            label=f"remote-player-health-{int(actor_id)}",
+        )
+
     def _register_remote_player_for(
         self, viewer: Session, source: Session,
     ) -> RemotePlayer:
@@ -65,6 +460,18 @@ class PresenceService:
             viewer.gameplay_remote_player_actor_ids.add(
                 int(remote.actor_id)
             )
+        vitals_snapshot = CharacterService._remote_player_vitals_snapshot(
+            source, remote.actor_id,
+        )
+        if vitals_snapshot is not None:
+            CharacterService._send_remote_player_vitals_to(
+                viewer, source, remote.actor_id,
+                snapshot=vitals_snapshot,
+            )
+            with source.flow_lock:
+                source._gameplay_last_group_health_snapshot = (
+                    int(vitals_snapshot[0]), int(vitals_snapshot[1]),
+                )
         status = CharacterService._remote_status_snapshot(
             source, remote.actor_id
         )
@@ -474,11 +881,12 @@ class PresenceService:
                     self, session, peers,
                 )
                 if group is not None:
-                    # Group XP is its own progression. Each active group
-                    # member needs at least one other member within 20m; each
-                    # additional nearby member raises that recipient's Group
-                    # XP multiplier by 0.5x.
+                    # Group XP is its own progression. The modifier is a
+                    # bonus multiplier: each other group member within 20m
+                    # contributes 0.5x, so a solo player has x0.0 and a full
+                    # five-player group can reach x2.0.
                     group_members = []
+                    group_member_positions = {}
                     for member in (session, *peers):
                         member_character = getattr(
                             member, "gameplay_character", None,
@@ -494,27 +902,24 @@ class PresenceService:
                             == int(group.group_id)
                         ):
                             group_members.append(member)
+                            group_member_positions[id(member)] = (
+                                remote_player_position(member)
+                            )
 
                     for member in group_members:
-                        member_move = getattr(
-                            member, "gameplay_last_move", None,
+                        member_position = group_member_positions.get(
+                            id(member)
                         )
-                        member_position = getattr(
-                            member_move, "relative_position", (),
-                        )
-                        if len(member_position) < 3:
+                        if member_position is None:
                             continue
                         nearby_count = 0
                         for other in group_members:
                             if other is member:
                                 continue
-                            other_move = getattr(
-                                other, "gameplay_last_move", None,
+                            other_position = group_member_positions.get(
+                                id(other)
                             )
-                            other_position = getattr(
-                                other_move, "relative_position", (),
-                            )
-                            if len(other_position) < 3:
+                            if other_position is None:
                                 continue
                             distance = math.hypot(
                                 float(member_position[0])
@@ -532,11 +937,13 @@ class PresenceService:
                                 database_path=encounter.static_database_path,
                             )
                         )
+                        group_xp_multiplier = (
+                            GROUP_XP_PER_NEARBY_MEMBER * nearby_count
+                        )
                         CharacterService._award_group_progress_xp(
                             self, member,
                             int(math.floor(
-                                group_xp * (1.0 + 0.5 * (nearby_count - 1))
-                                + 0.5
+                                group_xp * group_xp_multiplier + 0.5
                             )),
                         )
                 for peer in group_peers:
@@ -601,6 +1008,74 @@ class PresenceService:
             excluding=session,
             instance_of=session,
         )
+        if event == "disconnect" and peers:
+            for peer in peers:
+                CharacterService._refresh_group_talent_proximity(
+                    self, peer, peers, force=True,
+                )
+        if isinstance(event, tuple) and event[0] == "player_vitals":
+            if len(event) >= 5:
+                _, vitals_actor_id, health, maximum, resource = event[:5]
+            else:
+                _, vitals_actor_id, health, resource = event[:4]
+                snapshot = CharacterService._remote_player_vitals_snapshot(
+                    session, int(vitals_actor_id),
+                )
+                maximum = snapshot[1] if snapshot is not None else max(
+                    1, int(health),
+                )
+            vitals_actor_id = int(vitals_actor_id)
+            if vitals_actor_id != int(actor_id):
+                return
+            store = getattr(self, "social_store", None)
+            group = (
+                store.group_for(int(character.character_id))
+                if store is not None else None
+            )
+            if group is None:
+                return
+            health_snapshot = (int(health), int(maximum))
+            with session.flow_lock:
+                previous_health_snapshot = getattr(
+                    session, "_gameplay_last_group_health_snapshot", None,
+                )
+                publish_health_snapshot = (
+                    previous_health_snapshot != health_snapshot
+                )
+            for peer in peers:
+                peer_character = getattr(peer, "gameplay_character", None)
+                if peer_character is None:
+                    continue
+                peer_group = store.group_for(
+                    int(peer_character.character_id)
+                )
+                if (peer_group is None
+                        or int(peer_group.group_id) != int(group.group_id)):
+                    continue
+                CharacterService._send_remote_player_vitals_to(
+                    peer,
+                    session,
+                    vitals_actor_id,
+                    snapshot=(int(health), int(maximum), float(resource)),
+                    include_health_snapshot=publish_health_snapshot,
+                )
+            if peers:
+                with session.flow_lock:
+                    session._gameplay_last_group_health_snapshot = (
+                        health_snapshot
+                    )
+            return
+        if isinstance(event, tuple) and event[0] in {
+            "group_talents_changed", "group_membership_changed",
+        }:
+            CharacterService._refresh_group_talent_proximity(
+                self,
+                session,
+                peers,
+                force=event[0] == "group_talents_changed",
+                include_source=event[0] == "group_membership_changed",
+            )
+            return None
         if event == 'disconnect' and not peers and getattr(session, 'gameplay_instance_id', ''):
             runtime = getattr(session, 'gameplay_map_event_runtime', None)
             if runtime is not None:
@@ -683,9 +1158,9 @@ class PresenceService:
             targets = []
             for value in (session, *peers):
                 with value.flow_lock:
-                    move = value.gameplay_last_move
+                    position = remote_player_position(value)
                     value_character = value.gameplay_character
-                if move is None or value_character is None:
+                if position is None or value_character is None:
                     continue
                 targets.append(
                     (
@@ -695,56 +1170,50 @@ class PresenceService:
                                 value_character.character_id
                             )
                         ),
-                        move.relative_position,
+                        position,
                         value,
                     )
                 )
             return tuple(targets)
         if isinstance(event, tuple) and event[0] == "player_summon_spawn":
             spawn = event[1]
-            combat = session.gameplay_combat_state
             for viewer in (session, *vicinity_peers):
-                if viewer.gameplay_combat_state is combat:
-                    CharacterService._send_player_summon_spawn_to(
-                        viewer, spawn
-                    )
+                CharacterService._send_player_summon_spawn_to(
+                    viewer, spawn
+                )
             return None
         if isinstance(event, tuple) and event[0] == "player_trap_spawn":
             trap = event[1]
-            combat = session.gameplay_combat_state
             for viewer in (session, *peers):
-                if viewer.gameplay_combat_state is combat:
-                    CharacterService._send_player_trap_spawn_to(viewer, trap)
+                CharacterService._send_player_trap_spawn_to(viewer, trap)
             return None
         if isinstance(event, tuple) and event[0] == "player_trap_tripped":
             for viewer in (session, *peers):
-                if viewer.gameplay_combat_state is session.gameplay_combat_state:
-                    CharacterService._send_player_trap_tripped_to(
-                        viewer, int(event[1])
-                    )
+                CharacterService._send_player_trap_tripped_to(
+                    viewer, int(event[1])
+                )
             return None
         if isinstance(event, tuple) and event[0] == "player_trap_discard":
             for viewer in (session, *peers):
-                if viewer.gameplay_combat_state is session.gameplay_combat_state:
-                    CharacterService._send_player_trap_discard_to(
-                        viewer, int(event[1])
-                    )
+                CharacterService._send_player_trap_discard_to(
+                    viewer, int(event[1])
+                )
             return None
         if (
             isinstance(event, tuple)
             and event[0] == "player_location_visuals"
         ):
             visuals = event[1]
-            combat = session.gameplay_combat_state
             # This command replaces the client's complete map collection.
             # A peer that received an effect while nearby must also receive
             # the later snapshot that omits it, even if the players have
-            # moved apart in the meantime.
+            # moved apart in the meantime. ``peers`` already contains only
+            # connected sessions in this exact map instance; combat-state
+            # objects can differ while a peer is finishing initialization.
             for viewer in (session, *peers):
-                if viewer.gameplay_combat_state is combat:
-                    CharacterService._send_player_location_visuals_to(
-                        viewer, visuals
-                    )
+                CharacterService._send_player_location_visuals_to(
+                    viewer, visuals
+                )
             return None
         if (
             isinstance(event, tuple)
@@ -822,23 +1291,16 @@ class PresenceService:
         ):
             retirements = tuple(event[1])
             for viewer in (session, *peers):
-                if (
-                    viewer.gameplay_combat_state
-                    is session.gameplay_combat_state
-                ):
-                    CharacterService._send_player_summon_set_despawn_to(
-                        viewer, retirements
-                    )
+                CharacterService._send_player_summon_set_despawn_to(
+                    viewer, retirements
+                )
             return None
         if (
             isinstance(event, tuple)
             and event[0] == "player_summon_aura_refresh"
         ):
             commands = tuple(event[1])
-            combat = session.gameplay_combat_state
             for viewer in (session, *peers):
-                if viewer.gameplay_combat_state is not combat:
-                    continue
                 visible = set(viewer.gameplay_summon_actor_ids)
                 viewer_commands = tuple(
                     command
@@ -858,6 +1320,38 @@ class PresenceService:
                 transitions,
                 resolutions,
             ) = event
+            player_sessions = {}
+            for candidate in (session, *peers):
+                candidate_character = getattr(
+                    candidate, "gameplay_character", None,
+                )
+                if (candidate_character is None
+                        or candidate.gameplay_combat_state is not combat):
+                    continue
+                candidate_actor_id = int(
+                    getattr(candidate, "gameplay_remote_actor_id", 0)
+                    or CharacterService._remote_actor_id(
+                        candidate_character.character_id
+                    )
+                )
+                player_sessions[candidate_actor_id] = candidate
+            changed_player_actor_ids = {
+                int(value.target_actor_id)
+                for value in resolutions
+                if int(value.target_actor_id) in player_sessions
+                and (
+                    int(getattr(value, "damage", 0)) > 0
+                    or int(getattr(value, "healed_amount", 0)) > 0
+                )
+            }
+            for player_actor_id in changed_player_actor_ids:
+                target_session = player_sessions[player_actor_id]
+                CharacterService._publish_player_vitals_update(
+                    target_session,
+                    combat,
+                    player_actor_id,
+                    label="player-vitals-after-hit",
+                )
             owner_moves = {}
             for value in (session, *peers):
                 with value.flow_lock:
@@ -951,37 +1445,14 @@ class PresenceService:
             isinstance(event, tuple)
             and event[0] in {"player_bullet", "player_skill"}
         ):
-            deferred = False
-            if event[0] == "player_bullet":
-                pending = event[2] if len(event) > 2 else None
-                impact_at = getattr(pending, "due_at", None)
-                enough_flight_time = (
-                    pending is None
-                    or not isinstance(impact_at, (int, float))
-                    or float(impact_at) - time.perf_counter() > 0.25
-                )
-                batch_lock = getattr(
-                    session, "gameplay_remote_skill_batch_lock", None,
-                )
-                flush_batch = False
-                if enough_flight_time and batch_lock is not None:
-                    with batch_lock:
-                        queue = getattr(
-                            session, "gameplay_remote_skill_batch", None,
-                        )
-                        if queue is not None:
-                            queue.append((event, vicinity_peers, source_move))
-                            deferred = True
-                            flush_batch = len(queue) >= 2
-                if flush_batch:
-                    CharacterService._flush_remote_player_skill_batch(session)
-            if not deferred:
-                # Preserve cast order when an immediate impact or a spatial
-                # skill follows projectiles collected earlier in this slice.
-                CharacterService._flush_remote_player_skill_batch(session)
-                CharacterService._send_remote_player_skill(
-                    session, event, vicinity_peers, source_move
-                )
+            # Publish every accepted cast as soon as it is prepared. Holding
+            # projectile casts until another cast arrives (or the ingress
+            # slice ends) makes rapid skill bursts appear late to map peers.
+            # Keep any older deferred packets ordered ahead of this one.
+            CharacterService._flush_remote_player_skill_batch(session)
+            CharacterService._send_remote_player_skill(
+                session, event, vicinity_peers, source_move
+            )
             return None
         if (
             isinstance(event, tuple)
@@ -1157,6 +1628,32 @@ class PresenceService:
         ):
             resolution = event[1]
             combat = session.gameplay_combat_state
+            target_actor_id = int(resolution.target_actor_id)
+            target_session = next(
+                (
+                    candidate
+                    for candidate in (session, *peers)
+                    if candidate.gameplay_combat_state is combat
+                    and int(
+                        getattr(candidate, "gameplay_remote_actor_id", 0)
+                        or CharacterService._remote_actor_id(
+                            candidate.gameplay_character.character_id
+                        )
+                    ) == target_actor_id
+                ),
+                None,
+            )
+            if (target_session is not None
+                    and (
+                        int(getattr(resolution, "damage", 0)) > 0
+                        or int(getattr(resolution, "healed_amount", 0)) > 0
+                    )):
+                CharacterService._publish_player_vitals_update(
+                    target_session,
+                    combat,
+                    target_actor_id,
+                    label="pvp-player-vitals-after-hit",
+                )
             with combat.lock:
                 summon = getattr(combat, "player_summons", {}).get(resolution.target_actor_id)
                 summon_owner = summon.owner_actor_id if summon is not None else None
@@ -1232,6 +1729,9 @@ class PresenceService:
                 )
             return
         if event == "move":
+            CharacterService._refresh_group_talent_proximity(
+                self, session, peers,
+            )
             if getattr(self, "_presence_movement_publisher_running", False):
                 # The 25 Hz movement thread relays it in each viewer's batch.
                 return
@@ -1459,10 +1959,9 @@ class PresenceService:
                             peer, summon_actor_ids
                         )
                 for peer in peers:
-                    if peer.gameplay_combat_state is combat:
-                        CharacterService._send_player_location_visuals_to(
-                            peer, location_visuals
-                        )
+                    CharacterService._send_player_location_visuals_to(
+                        peer, location_visuals
+                    )
                 combat.unregister_player(actor_id)
                 CharacterService._reconcile_active_monster_union(
                     combat, peers

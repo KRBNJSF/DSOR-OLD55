@@ -197,7 +197,7 @@ class SecretLairAccessContractTest(unittest.TestCase):
             missing = secret_lair_event_flags(selection) - authored[map_id]
             self.assertEqual(missing, frozenset(), access_id)
 
-    def test_route_flags_grow_with_the_route_family(self) -> None:
+    def test_platform_waves_stay_gated_until_their_starters_are_cleared(self) -> None:
         def flags(access_id: str) -> frozenset[str]:
             return secret_lair_event_flags(resolve_map_access(
                 DEFAULT_STATIC_DB_PATH, access_id, player_level=55,
@@ -211,18 +211,15 @@ class SecretLairAccessContractTest(unittest.TestCase):
             return {value for value in values if "_wave_" in value
                     and value.endswith(f"_{variant}")}
 
-        # 6x10 scaling waves, 8x10 event waves, 12x10 PW waves. A scaling
-        # small-lair route also carries the plain normal waves (its entry
-        # EventSets consume both), so only the scaling family is counted
-        # exactly here.
-        self.assertEqual(wave_flags(scaling, "scaling"), {
-            f"ed_platform_{platform:02d}_wave_{wave:02d}_scaling"
-            for platform in range(1, 7) for wave in range(1, 11)
-        })
+        # Entry flags spawn the starter groups. Map-local MonstersEliminated
+        # events enable each platform's wave flags later; opening all of them
+        # here would populate the whole lair on entry.
+        self.assertEqual(wave_flags(scaling, "scaling"), set())
+        self.assertEqual(wave_flags(scaling, "normal_01"), set())
         self.assertIn("ed_scaling", scaling)
         self.assertIn("ed_small_scaling_entry_03", scaling)
-        self.assertEqual(len(wave_flags(event, "event")), 8 * 10)
-        self.assertEqual(len(wave_flags(pw, "pw")), 12 * 10)
+        self.assertEqual(wave_flags(event, "event"), set())
+        self.assertEqual(wave_flags(pw, "pw"), set())
         self.assertIn("ed_big_pw_entry_03", pw)
         # Karabossa (a ``_diff_`` suffix, not a ``_karabossa_`` segment) is
         # not a boss in these scenes; mortis is a PW-only arena boss with no

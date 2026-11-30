@@ -3,7 +3,7 @@
 Target: release225_13 x64, SHA-256
 `ebfbf384da3c22a7a177997cc54ca55bd6e4c4b28a3775448ad04610d8482b1f`.
 
-## Current pass (2026-10-30)
+## Current pass (2026-11-30)
 
 - Default command table is R225. Combat marker defaults and event schedule
   follow the selected build; explicit environment overrides take precedence.
@@ -12,9 +12,16 @@ Target: release225_13 x64, SHA-256
   literal opcode.
 - `tools/audit_rel225_coverage.py` indexes all 317 recovered commands against
   AST `command_id` calls and saved native serializer addresses. At this pass,
-  236 commands have source references and 81 have no such site. These counts
-  do **not** establish implemented dispatch, correct layouts or feature parity.
-  See `rel225_command_coverage.json`; verification flags are deliberately false.
+  237 commands have source references and 80 have no such site. These counts
+  do **not** establish implemented dispatch or feature parity. Wire-layout
+  flags are true only for entries with a reviewed evidence path in the audit
+  script; native-session flags remain false until exercised in game. See
+  `rel225_command_coverage.json`.
+- Quick group resurrection uses R225 opcode `0x0121`. The client encoder and
+  decoder both read/write the target actor ID as one 32-bit field. The server
+  checks group and instance membership, then applies the same-spot respawn
+  path for free and consumes one `HealthRestoreInstant` resurrection item
+  after the revival is published. A live-client test is still pending.
 - Legacy skill talents use `StatusEffectId`, with no `MaxLevel`, `GroupId`,
   `Category`, per-rank price or stack-effect columns. `TalentDatabase` now
   projects that schema into single-rank definitions, preserving the authored

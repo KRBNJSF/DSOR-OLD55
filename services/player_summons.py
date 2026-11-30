@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from dso_server.runtime.context import *
 from dso_server.gameplay.pvp_match_state import MatchPhase
 from dso_server.runtime.transport import Session
@@ -105,20 +107,19 @@ class PlayerSummonService:
                 # caster instead of creating a second stationary VFX. This
                 # applies to AddAE shells targeting enemies too: AuraTargets
                 # selects victims, while the user status owns the center.
-                with combat.lock:
-                    combat.player_location_visuals = {
-                        key: visual for key, visual in combat.player_location_visuals.items()
-                        if not (visual.follows_owner
-                                and visual.owner_actor_id == int(owner_actor_id)
-                                and visual.definition.effect_id == aura.effect_id)
-                    }
-                    combat.start_player_location_visuals(
-                        (aura,), position=tuple(position[:3]), yaw=yaw,
-                        server_tick=server_tick, owner_actor_id=int(owner_actor_id),
-                        cast_id=int(instance_id), receiver_status_effects=receivers,
-                        player_damage_range=(stats.minimum_damage, stats.maximum_damage),
-                        follows_owner=True, managed_aura=True,
-                    )
+                CharacterService._publish_player_location_visuals(
+                    s, combat, (aura,),
+                    position=tuple(position[:3]), yaw=yaw,
+                    server_tick=server_tick,
+                    owner_actor_id=int(owner_actor_id),
+                    cast_id=int(instance_id),
+                    receiver_status_effects=receivers,
+                    player_damage_range=(
+                        stats.minimum_damage, stats.maximum_damage,
+                    ),
+                    follows_owner=True, managed_aura=True,
+                    source_actor_id=int(owner_actor_id),
+                )
                 continue
             CharacterService._schedule_player_location_visuals(
                 s, combat, (aura,), position=tuple(position[:3]), yaw=yaw,
@@ -137,7 +138,9 @@ class PlayerSummonService:
             level: int, server_tick: int,
             player_damage_range: tuple[float, float],
             modifier_sources: tuple[object, ...], *, round_token=None,
-            pvp_damage_range: tuple[float, float] | None = None) -> None:
+            pvp_damage_range: tuple[float, float] | None = None,
+            critical_hit_chance: float = 0.0,
+            critical_damage_multiplier: float = 2.0) -> None:
         """Materialize a delayed friendly construction from a ShiftedSkill."""
 
         now = time.perf_counter()
@@ -181,6 +184,8 @@ class PlayerSummonService:
                 cast_id=int(timer_key[2] if len(timer_key) > 2 else timer_key[-1]),
                 player_damage_range=player_damage_range,
                 pvp_damage_range=pvp_damage_range,
+                critical_hit_chance=critical_hit_chance,
+                critical_damage_multiplier=critical_damage_multiplier,
                 modifier_sources=modifier_sources,
                 now=now,
             )
@@ -243,7 +248,12 @@ class PlayerSummonService:
                     yaw=summon.yaw, server_tick=spawn_server_tick,
                     owner_actor_id=owner_actor_id, cast_id=summon.cast_id,
                     receiver_status_effects=receivers,
-                    player_damage_range=player_damage_range,
+                    player_damage_range=summon.player_damage_range,
+                    player_pvp_damage_range=summon.pvp_damage_range,
+                    critical_hit_chance=summon.critical_hit_chance,
+                    critical_damage_multiplier=(
+                        summon.critical_damage_multiplier
+                    ),
                     managed_aura=True, source_actor_id=summon.actor_id,
                 )
         for timer in expiry_timers:
@@ -497,14 +507,60 @@ class PlayerSummonService:
             critical_hit_chance: float = 0.0,
             critical_damage_multiplier: float = 2.0,
             round_token=None, managed_aura: bool = False,
-            source_actor_id: int | None = None) -> None:
+            source_actor_id: int | None = None,
+            follows_owner: bool = False) -> None:
         """Create and synchronize generated command 0x003e visuals."""
+
+        definitions = tuple(definitions)
+        momentum_resource = CharacterService.GROUP_MOMENTUM_AURA_RESOURCE
+        momentum_present = any(
+            str(getattr(definition, "resource_id", "")).casefold()
+            == momentum_resource
+            for definition in definitions
+        )
+        if momentum_present:
+            map_id = str(getattr(
+                getattr(combat, "encounter", None), "map_id", "",
+            ))
+            momentum_allowed = CharacterService._reserve_group_momentum_effect(
+                s, definitions, map_id=map_id,
+                cast_id=int(cast_id),
+                consume_cast_reservation=True,
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] [GroupMomentum] "
+                f"actor={int(owner_actor_id)} cast={int(cast_id)} "
+                f"map={map_id!r} allowed={momentum_allowed}"
+            )
+            if not momentum_allowed:
+                definitions = tuple(
+                    definition for definition in definitions
+                    if str(getattr(
+                        definition, "resource_id", "",
+                    )).casefold() != momentum_resource
+                )
+        if not definitions:
+            return
 
         with combat.lock:
             if (round_token is not None and round_token != CharacterService._pvp_round_token(s)):
                 return
             if s.gameplay_match is not None and s.gameplay_match.phase != MatchPhase.RUNNING:
                 return
+            if follows_owner:
+                replaced_effect_ids = {
+                    int(definition.effect_id) for definition in definitions
+                }
+                combat.player_location_visuals = {
+                    key: visual
+                    for key, visual in combat.player_location_visuals.items()
+                    if not (
+                        visual.follows_owner
+                        and int(visual.owner_actor_id) == int(owner_actor_id)
+                        and int(visual.definition.effect_id)
+                        in replaced_effect_ids
+                    )
+                }
             visuals = combat.start_player_location_visuals(
                 tuple(definitions),
                 position=position,
@@ -518,7 +574,9 @@ class PlayerSummonService:
                 player_pvp_damage_range=player_pvp_damage_range,
                 critical_hit_chance=critical_hit_chance,
                 critical_damage_multiplier=critical_damage_multiplier,
-                managed_aura=managed_aura, source_actor_id=source_actor_id,
+                managed_aura=managed_aura,
+                source_actor_id=source_actor_id,
+                follows_owner=follows_owner,
             )
         if not visuals:
             return
@@ -633,6 +691,7 @@ class PlayerSummonService:
         discard_timer = None
         client_actor_ids = ()
         location_visuals = None
+        death_resolution = None
         cancelled_timers = []
         with s.flow_lock:
             s.gameplay_projectile_timers.pop(timer_key, None)
@@ -686,6 +745,39 @@ class PlayerSummonService:
             retire_position = tuple(
                 float(value) for value in summon.position
             )
+            if lifetime_retire or combat_death:
+                server_tick = int(s.gameplay_chase_server_tick) & 0xFFFFFFFF
+                if server_tick == 0:
+                    server_tick = int(combat.simulation_ticks) & 0xFFFFFFFF
+                event_cast_id = (
+                    int(summon.cast_id)
+                    ^ (int(actor_id) * 257)
+                    ^ int(server_tick)
+                ) & 0xFFFFFFFF
+                death_effects = combat.player_summon_incident_location_effects(
+                    actor_id,
+                    now=time.perf_counter(),
+                    cast_id=event_cast_id,
+                )
+                if death_effects:
+                    death_resolution = SimpleNamespace(
+                        target_actor_id=int(actor_id),
+                        attacker_actor_id=int(summon.owner_actor_id),
+                        current_health=0,
+                        maximum_health=1,
+                        damage=1,
+                        killed=True,
+                        position=retire_position,
+                        server_tick=server_tick,
+                        hit_tags=(),
+                        skill_index=int(summon.definition.skill_index),
+                        source_actor_id=int(summon.owner_actor_id),
+                        cast_id=event_cast_id,
+                        triggered_location_effects=death_effects,
+                        triggered_location_owner_actor_id=(
+                            int(summon.owner_actor_id)
+                        ),
+                    )
             location_visuals = (
                 combat.expire_player_location_visuals_matching(
                     summon.owner_actor_id,
@@ -738,6 +830,15 @@ class PlayerSummonService:
             if discard_timer is not None:
                 discard_timer.cancel()
             return
+        if death_resolution is not None:
+            CharacterService._activate_triggered_location_effects(
+                s,
+                combat,
+                death_resolution,
+                player_damage_range=tuple(
+                    summon.player_damage_range
+                ),
+            )
         if location_visuals is not None:
             callback = s.gameplay_presence_callback
             if callback is not None:

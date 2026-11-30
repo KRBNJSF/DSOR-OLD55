@@ -78,9 +78,9 @@ NPC_PROFESSIONS = (
     "warrior_skilltrainer",
     "ranger_skilltrainer",
     "dwarf_skilltrainer",
-    # R225 has no niwalk category slot. Keeping this later-client entry here
-    # shifts every category after dwarf_skilltrainer by one: crafting then
-    # decodes as banker, which adds the bank option to Petyax.
+    # R225 has no fifth-class profession slot. Keeping a later-client entry
+    # here shifts every category after dwarf_skilltrainer by one: crafting
+    # then decodes as banker, which adds the bank option to Petyax.
     "arena_merchant",
     "equip",
     "crafting",
