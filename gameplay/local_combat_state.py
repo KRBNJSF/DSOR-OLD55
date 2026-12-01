@@ -59,6 +59,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 from dso_server.gameplay.local_monster_state import (
     LOCAL_MONSTER_ACTOR_BASE,
+    LOCAL_PLAYER_RESERVED_MONSTER_ID,
     map_monster_actor_base,
     LocalMonsterEncounter,
     MonsterAttackDefinition,
@@ -2441,7 +2442,13 @@ class LocalCombatState:
             default=LOCAL_MONSTER_ACTOR_BASE - 1,
         )
         highest = max(highest, self._next_runtime_actor_id - 1)
-        result = tuple(range(highest + 1, highest + 1 + max(0, int(count))))
+        start = highest + 1
+        end = start + max(0, int(count))
+        reserved = LOCAL_PLAYER_RESERVED_MONSTER_ID
+        if start <= reserved < end:
+            result = (*range(start, reserved), *range(reserved + 1, end + 1))
+        else:
+            result = tuple(range(start, end))
         if result:
             self._next_runtime_actor_id = result[-1] + 1
         return result

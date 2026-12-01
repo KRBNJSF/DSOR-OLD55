@@ -26,6 +26,7 @@ from dso_server.protocol.combat_protocol import (
     TARGET_POINT_BULLET_SKILL_COMMAND,
     TARGET_SKILL_COMMAND,
 )
+from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.protocol.gameplay_protocol import (
     ActorPlacement,
     ActorsEnterVicinity,
@@ -157,6 +158,9 @@ _SECRET_MYSTERIES_LIBRARY_ASSISTANT_TEMPLATE = (
 _SECRET_MYSTERIES_LIBRARY_ASSISTANT_COUNT = 12
 
 LOCAL_MONSTER_ACTOR_BASE = 0x00030000
+# R225's Move handler indexes actors by the low 16 bits. Slot 1 must
+# stay free so the local player's movement echo cannot move a monster.
+LOCAL_PLAYER_RESERVED_MONSTER_ID = LOCAL_MONSTER_ACTOR_BASE + LOCAL_PLAYER_ACTOR_ID
 _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
     # Tutorial monsters at 0x30000 and 0x30001 reuse the client slots
     # occupied by the first scene NPC and the local player (low 16 bits).
@@ -396,12 +400,6 @@ ETERNAL_GROVE_COMMANDER_REPLACEMENTS: tuple[
         (-60.0, 10.0, 74.0),
     ),
 )
-# The Eternal Grove client scene already owns the second local-monster actor
-# slot (0x30001). A NewMonster that reuses that slot never produces a model,
-# and the quest indication still points at the actor, so the commander looks
-# present but empty. Leave the client-owned slot alone and hand the authored
-# population the slots after it.
-ETERNAL_GROVE_RESERVED_ACTOR_IDS = frozenset({LOCAL_MONSTER_ACTOR_BASE + 1})
 TRAVEL_STONE_MONSTER_EXCLUSION_RADIUS = max(
     8.0,
     float(os.environ.get("DSO_TRAVEL_STONE_MONSTER_RADIUS", "12")),
@@ -4005,18 +4003,10 @@ def _load_dynamic_monster_encounter(
         tuple[int, int], list[tuple[float, float, float]]
     ] = {}
     secret_lair_leader_positions: list[tuple[float, float, float]] = []
-    used_actor_ids: set[int] = set()
+    used_actor_ids = {LOCAL_PLAYER_RESERVED_MONSTER_ID}
     actor_base = map_monster_actor_base(
         map_id, static_database_path=static_database_path,
     )
-    reserved_actor_ids = (
-        ETERNAL_GROVE_RESERVED_ACTOR_IDS
-        if str(map_id).casefold() == ETERNAL_GROVE_MAP_ID
-        else frozenset()
-    )
-    # Claim the client-owned slots up front so neither the authored rows nor
-    # the density allocator can hand them to a server monster.
-    used_actor_ids.update(reserved_actor_ids)
     next_fixed_actor_id = actor_base
 
     def allocate_fixed_actor_id() -> int:
