@@ -511,6 +511,41 @@ PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
 # other maps use their map-scoped normal monster templates as a deterministic
 # fallback.
 _SPAWN_LIST_TEMPLATE_OVERRIDES = {
+    # Varholm's map DB4 retains these SpawnList IDs and the day/night gates,
+    # but the static actor templates use the ``e_ful_02_varholm_*`` prefix
+    # instead of the map's ``e_fullmoon_varholm_dun`` prefix. Without these
+    # server-owned list reconstructions the ordinary pool falls back to the
+    # fixed daytime Jullov actor, promoting every generated mob to champion.
+    # Keep normal and champion templates separate: champion variants are
+    # bound below and are limited by each authored MaxChampionSpawn quota.
+    "e_fullmoon_varholm_dun": {
+        "day_01": (
+            "e_ful_02_varholm_day_normal_beast_hound_01",
+            "e_ful_02_varholm_day_normal_norsegnome_01",
+        ),
+        "day_mining": (
+            "e_ful_02_varholm_day_normal_norsegnome_01",
+        ),
+        "day_02": (
+            "e_ful_02_varholm_day_normal_beast_hound_01",
+        ),
+        "night_01": (
+            "e_ful_02_varholm_night_normal_werewolf_melee_01",
+            "e_ful_02_varholm_night_normal_werewolf_ranged_01",
+            "e_ful_02_varholm_night_normal_beast_hound_01",
+        ),
+        "night_02": (
+            "e_ful_02_varholm_night_normal_werewolf_melee_01",
+            "e_ful_02_varholm_night_normal_werewolf_ranged_01",
+            "e_ful_02_varholm_night_normal_beast_hound_01",
+            "e_ful_02_varholm_night_normal_beast_hound_02",
+            "e_ful_02_varholm_night_normal_undead_ripper_01",
+        ),
+        "night_mining": (
+            "e_ful_02_varholm_night_normal_werewolf_melee_01",
+            "e_ful_02_varholm_night_normal_werewolf_ranged_01",
+        ),
+    },
     # The R225 Blakborg City map's SpawnList membership is not present in
     # static.db4. Its SpawnAreas select two sets using the global
     # newmoon_event_02 flag: the day lists when the event is off and the night
@@ -3285,6 +3320,14 @@ def _area_template_pool(
 # ``e_new_02_*`` actor, so the champion has to be named per map. City and
 # Queen-realm champion volumes use the stone-golem champion.
 _SPAWN_AREA_CHAMPION_TEMPLATES = {
+    "e_fullmoon_varholm_dun": {
+        "day_01": "e_ful_02_varholm_day_champion_beast_hound_01",
+        "day_mining": "e_ful_02_varholm_day_champion_norsegnome_01",
+        "day_02": "e_ful_02_varholm_day_champion_beast_hound_01",
+        "night_01": "e_ful_02_varholm_night_champion_werewolf_melee_01",
+        "night_02": "e_ful_02_varholm_night_champion_undead_ripper_01",
+        "night_mining": "e_ful_02_varholm_night_champion_werewolf_ranged_01",
+    },
     "e_newmoon_blakborg_city_dun": {
         "meanie_summoner_normal_spawn": "e_new_02_hg_champion_stonegolem_01",
         "gnome_shaman_golem": "e_new_02_hg_champion_stonegolem_01",
