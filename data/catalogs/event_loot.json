@@ -149,11 +149,12 @@
         "scale_stack_amount_with_difficulty": false
       },
       {
-        "comment": "Outside New Moon, every Blackborg City monster guarantees 2 Fairy Wood at every map difficulty.",
+        "comment": "Outside New Moon, only Blackborg's day/night tree-root monsters guarantee 2 Fairy Wood at every map difficulty.",
         "item": "e_new_01_quest_spritewood_01",
-        "ranks": ["monster", "elite", "boss"],
-        "chance": {"monster": 1.0, "elite": 1.0, "boss": 1.0},
-        "amount": {"monster": [2, 2], "elite": [2, 2], "boss": [2, 2]},
+        "monsters": ["e_new_02_day_thing_root_01", "e_new_02_night_thing_root_01"],
+        "ranks": ["normal", "monster"],
+        "chance": {"monster": 1.0},
+        "amount": {"monster": [2, 2]},
         "require_inactive_events": [
           "newmoon_event_02"
         ],
