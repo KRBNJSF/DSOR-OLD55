@@ -67,6 +67,15 @@ def build_event_run_reset_plan(
         for event in runs
         if getattr(event, "template", None) is not None
     }
+    # CMS event tags are also published as active event flags and can be the
+    # identifiers stored on quest definitions. Include them in the transition
+    # plan so tagged quest chains are reset together with their parent run.
+    templates.update(
+        str(value).strip().casefold()
+        for event in runs
+        for value in getattr(event, "tags", ())
+        if str(value).strip()
+    )
     templates.update(
         str(value).strip().casefold()
         for value in event_templates

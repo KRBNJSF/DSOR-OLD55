@@ -4,12 +4,15 @@ from __future__ import annotations
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from dataclasses import replace
+import math
 import sqlite3
+import time
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.stickerbook_state import collector_item_rewards
+from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_ITEM, moon_attire_deadline
 from dso_server.protocol.commerce_protocol import load_purchase_item_definition
 from dso_server.protocol.inventory_economy_protocol import (
     InventoryMutationBuilder,
@@ -1519,6 +1522,13 @@ class CustomizationService:
             if definition.kind == "decoration" else None
         )
         transitions = []
+        attire_deadline = None
+        new_effect = None
+        retired_timer = None
+        attire_catalog = (
+            CharacterService._event_catalog(self)
+            if definition.resource_id in MOON_ATTIRE_BY_ITEM else None
+        )
         with s.flow_lock:
             if decoration_group is not None:
                 current_resource, current_instance_id = (
@@ -1538,6 +1548,16 @@ class CustomizationService:
             # Add the replacement first. Retail does the same for exclusive
             # effects so the actor never briefly falls back to its base skin.
             if current_resource != definition.resource_id:
+                if attire_catalog is not None:
+                    class_name = CLASS_NAMES.get(
+                        getattr(s.gameplay_character, "class_id", None), "",
+                    ).casefold()
+                    attire_deadline = moon_attire_deadline(
+                        s.gameplay_inventory, definition.resource_id,
+                        class_name, attire_catalog,
+                    )
+                    if attire_deadline is None:
+                        raise ValueError("Moon attire is expired, unavailable, or for another class")
                 last_move = s.gameplay_last_move
                 start_tick = (
                     (last_move.start_tick + 1) & 0xFFFFFFFF
@@ -1556,6 +1576,15 @@ class CustomizationService:
                     actor_id=actor_id,
                     active=True,
                 )
+                if attire_deadline is not None:
+                    ticks = max(1, math.ceil(
+                        (attire_deadline - time.time()) * SERVER_TICKS_PER_SECOND
+                    ))
+                    new_effect = replace(
+                        new_effect, field_0c=(start_tick + ticks) & 0xFFFFFFFF,
+                        field_10=ticks,
+                    )
+                    s.gameplay_timed_status_effect_expiries[new_instance_id] = attire_deadline
                 s.gameplay_persistent_status_effects[
                     new_instance_id
                 ] = new_effect
@@ -1583,6 +1612,11 @@ class CustomizationService:
                 s.gameplay_persistent_status_effects.pop(
                     current_effect.field_04, None
                 )
+                if current_resource in MOON_ATTIRE_BY_ITEM:
+                    s.gameplay_timed_status_effect_expiries.pop(current_effect.field_04, None)
+                    retired_timer = s.gameplay_projectile_timers.pop(
+                        ("persistent-effect-expire", current_effect.field_04), None,
+                    )
                 transitions.append(
                     StatusEffect(
                         clear_existing=False,
@@ -1599,6 +1633,13 @@ class CustomizationService:
                     )
                 )
 
+        if retired_timer is not None:
+            retired_timer.cancel()
+        if current_resource in MOON_ATTIRE_BY_ITEM or attire_catalog is not None:
+            CharacterService._sync_summon_moon_attire(
+                s, current_effect if current_resource in MOON_ATTIRE_BY_ITEM else None,
+                new_effect if attire_deadline is not None else None,
+            )
         if current_resource != definition.resource_id:
             CharacterService._achievement_feed(
                 self, s, "use", (definition.resource_id, *definition.source_item_ids),
@@ -1625,6 +1666,10 @@ class CustomizationService:
                 s.gameplay_presence_callback(
                     s, ("status_effects", tuple(transitions))
                 )
+        if attire_deadline is not None:
+            CharacterService._schedule_persistent_timed_status_expiry(
+                s, new_effect, attire_deadline,
+            )
         CharacterService._refresh_admin_speed(s, static_database_path=self.static_database_path)
         CharacterService._persist_gameplay_session(
             self,
@@ -1637,6 +1682,81 @@ class CustomizationService:
             f"{'activated' if current_resource != definition.resource_id else 'removed'} "
             f"{definition.kind} {definition.resource_id!r}"
         )
+
+    @staticmethod
+    def _sync_summon_moon_attire(s: Session, removed, added) -> None:
+        """Update the costume effect cached by already deployed summons."""
+        if removed is None and added is None:
+            return
+        with s.flow_lock:
+            combat = s.gameplay_combat_state
+            owner = int(s.gameplay_remote_actor_id or getattr(combat, "player_actor_id", 0))
+        if combat is None:
+            return
+        with combat.lock:
+            for actor_id, summon in tuple(combat.player_summons.items()):
+                if int(summon.owner_actor_id) != owner:
+                    continue
+                sources = tuple(
+                    source for source in summon.modifier_sources
+                    if removed is None or (
+                        getattr(source, "field_04", None),
+                        getattr(source, "effect_id", None),
+                    ) != (removed.field_04, removed.effect_id)
+                )
+                if added is not None:
+                    sources = (*sources, added)
+                combat.player_summons[actor_id] = replace(summon, modifier_sources=sources)
+
+    @staticmethod
+    def _refresh_moon_attire_deadline(s: Session, catalog) -> None:
+        """Reconcile the worn costume after a live event schedule edit."""
+        now = time.time()
+        with s.flow_lock:
+            resource = getattr(s, "gameplay_active_costume", "")
+            if resource not in MOON_ATTIRE_BY_ITEM:
+                return
+            instance_id = s.gameplay_active_costume_effect_instance_id
+            entry = s.gameplay_persistent_status_effects.get(instance_id)
+            if entry is None:
+                return
+            class_name = CLASS_NAMES.get(s.gameplay_character.class_id, "").casefold()
+            deadline = moon_attire_deadline(
+                s.gameplay_inventory, resource, class_name, catalog,
+            )
+            if deadline is not None and deadline == (
+                s.gameplay_timed_status_effect_expiries.get(instance_id)
+            ):
+                return
+            s.gameplay_timed_status_effect_expiries[instance_id] = deadline or now
+            generation = s.gameplay_chase_generation
+            old_timer = s.gameplay_projectile_timers.pop(
+                ("persistent-effect-expire", instance_id), None,
+            )
+            if deadline is not None:
+                start_tick = int(s.gameplay_chase_server_tick) & 0xFFFFFFFF
+                ticks = max(1, math.ceil((deadline - now) * SERVER_TICKS_PER_SECOND))
+                updated = replace(
+                    entry, field_08=start_tick,
+                    field_0c=(start_tick + ticks) & 0xFFFFFFFF, field_10=ticks,
+                )
+                s.gameplay_persistent_status_effects[instance_id] = updated
+        if old_timer is not None:
+            old_timer.cancel()
+        if deadline is None:
+            CharacterService._expire_persistent_timed_status_effect(
+                s, generation, entry, now,
+            )
+        else:
+            CharacterService._schedule_persistent_timed_status_expiry(s, updated, deadline)
+            CharacterService._sync_summon_moon_attire(s, entry, updated)
+            status = StatusEffect(False, (updated,))
+            s.send_reliable_ordered(
+                encode_status_effect_batch(status, actor_id=updated.field_20),
+                track=True, label="moon-attire-deadline",
+            )
+            if s.gameplay_presence_callback is not None:
+                s.gameplay_presence_callback(s, ("status_effects", (status,)))
 
     def _toggle_mount_definition(
             self, s: Session, definition, *, source: str) -> None:

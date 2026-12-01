@@ -12,7 +12,10 @@ from pathlib import Path
 import re
 import sqlite3
 
-from dso_server.protocol.character_selection import BitReader, BitWriter
+from dso_server.gameplay.moon_attire import (
+    FULL_MOON_ATTIRE, MOON_ATTIRE_BY_PRODUCT, NEW_MOON_ATTIRE,
+)
+from dso_server.protocol.character_selection import BitReader, BitWriter, CLASS_NAMES
 from dso_server.protocol.commerce_protocol import (
     PurchaseItemDefinition,
     load_purchase_item_definition,
@@ -254,7 +257,7 @@ def decode_redeem_voucher_response(
 
 
 def resolve_ocp_booking_reward(
-    offer_id: str, payment_method: str
+    offer_id: str, payment_method: str, *, class_id: int | None = None,
 ) -> OCPBookingReward:
     offer_id = str(offer_id)
     payment_method = str(payment_method)
@@ -265,6 +268,12 @@ def resolve_ocp_booking_reward(
     membership = MEMBERSHIP_PACKAGE_REWARDS.get(offer_id)
     if membership is not None:
         return OCPBookingReward(offer_id, membership[2], membership[3])
+    attire = MOON_ATTIRE_BY_PRODUCT.get(offer_id)
+    if attire is not None:
+        item_id = attire.item_for_class(CLASS_NAMES.get(class_id, "").casefold())
+        if item_id is None:
+            raise ValueError("Moon attire requires a supported active character")
+        return OCPBookingReward(offer_id, item_id, 1)
     match = re.fullmatch(
         r'1_realCurrency_(\d+)(?:\.\d+)?_0_NONE', offer_id
     )
@@ -748,6 +757,8 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(180_294, 1.00, False, "€", "6_deluxe_1.0000_3_MONTHS", "", ""),
     OCPOffer(180_295, 1.00, False, "€", "6_deluxe_1.0000_6_MONTHS", "", ""),
     OCPOffer(180_296, 1.00, False, "€", "6_deluxe_1.0000_12_MONTHS", "", ""),
+    OCPOffer(180_201, 1.00, False, "€", FULL_MOON_ATTIRE.product_key, "", ""),
+    OCPOffer(180_202, 1.00, False, "€", NEW_MOON_ATTIRE.product_key, "", ""),
 )
 
 LOCAL_OCP_METHODS = (

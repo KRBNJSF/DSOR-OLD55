@@ -512,6 +512,7 @@ class InventoryInteractionService:
         with s.flow_lock:
             s.gameplay_client_command_state[PROP_REQUEST_COMMAND] = request
             gameplay_map = s.gameplay_map or DEFAULT_GAMEPLAY_MAP
+        self._quest_sync_props(s)
         props = CharacterService._map_event_prop_info(s)
         if props is None:
             props = load_local_crafting_props(

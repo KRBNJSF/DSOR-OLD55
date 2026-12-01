@@ -7,6 +7,7 @@ from functools import partial
 import sqlite3
 import time
 
+from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.protocol.reward_protocol import (
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
     decode_redeem_voucher_request, encode_redeem_voucher_response,
@@ -548,9 +549,23 @@ class CommerceService:
         self._handle_simple_gameplay_command(
             s, payload, OCP_OFFER_REQUEST_COMMAND
         )
+        with s.flow_lock:
+            character = s.gameplay_character
+        class_name = CLASS_NAMES.get(
+            getattr(character, "class_id", None), "",
+        ).casefold()
+        active_events = CharacterService._event_catalog(self).active_template_ids()
+        offers = tuple(
+            offer for offer in LOCAL_OCP_OFFERS
+            if (attire := MOON_ATTIRE_BY_PRODUCT.get(offer.product_key)) is None
+            or (
+                attire.event_id in active_events
+                and attire.item_for_class(class_name) is not None
+            )
+        )
         packet = encode_ocp_offer_batch(
             OCPOfferBatch(
-                LOCAL_OCP_OFFERS,
+                offers,
                 0,
                 LOCAL_OCP_METHODS,
                 0,
@@ -599,16 +614,21 @@ class CommerceService:
         )
     def _handle_ocp_booking(self, s: Session, payload: bytes) -> None:
         request = decode_ocp_booking_request(payload)
-        reward = resolve_ocp_booking_reward(
-            request.offer_id, request.payment_method
-        )
-        instance_guid = uuid.uuid4().bytes
-        pending_key = ocp_booking_pending_key(
-            instance_guid, reward.offer_id
-        )
+        attire = MOON_ATTIRE_BY_PRODUCT.get(request.offer_id)
+        if attire is not None and attire.event_id not in (
+            CharacterService._event_catalog(self).active_template_ids()
+        ):
+            raise ValueError("Moon attire offer is no longer active")
         with s.flow_lock:
+            character = s.gameplay_character
+            reward = resolve_ocp_booking_reward(
+                request.offer_id, request.payment_method,
+                class_id=getattr(character, "class_id", None),
+            )
+            instance_guid = uuid.uuid4().bytes
+            pending_key = ocp_booking_pending_key(instance_guid, reward.offer_id)
             claims = dict(s.gameplay_timed_offer_purchases)
-            claims[pending_key] = 1
+            claims[pending_key] = int(character.character_id) if attire else 1
             s.gameplay_timed_offer_purchases = claims
         CharacterService._request_account_save(
             s, 'OCP booking created', flush=True
@@ -723,6 +743,11 @@ class CommerceService:
             claims = dict(s.gameplay_timed_offer_purchases)
             if not claims.get(pending_key, 0):
                 return
+            if reward.offer_id in MOON_ATTIRE_BY_PRODUCT and (
+                s.gameplay_character is None
+                or claims[pending_key] != int(s.gameplay_character.character_id)
+            ):
+                raise ValueError("Moon attire booking belongs to another character")
             inventory = copy.deepcopy(s.gameplay_inventory)
             currency = s.gameplay_currency_state
             next_item_id = int(s.gameplay_next_item_id)
@@ -1120,6 +1145,7 @@ class CommerceService:
             )
             with s.flow_lock:
                 claims = dict(s.gameplay_timed_offer_purchases)
+                character = s.gameplay_character
             pending = next(
                 (
                     (key, parsed[1])
@@ -1144,7 +1170,14 @@ class CommerceService:
                     return
                 raise ValueError('unknown OCP booking notification')
             pending_key, offer_id = pending
-            reward = resolve_ocp_booking_reward(offer_id, 'external')
+            if offer_id in MOON_ATTIRE_BY_PRODUCT and (
+                character is None
+                or claims[pending_key] != int(character.character_id)
+            ):
+                raise ValueError("Moon attire booking belongs to another character")
+            reward = resolve_ocp_booking_reward(
+                offer_id, 'external', class_id=getattr(character, "class_id", None),
+            )
             expected_payload = ocp_booking_notification_payload(
                 reward, action.instance_guid
             )

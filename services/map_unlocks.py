@@ -1,6 +1,8 @@
 """Persistent map grants shared by quests, travel, chat and the CMS."""
 
 from dso_server.gameplay.map_unlocks import (
+    FULL_MOON_BLOODMOON_MAP_PREFIX,
+    FULL_MOON_VARGULF_KILL_TASK_ID,
     NEW_MOON_REALM_QUEST_REQUIREMENTS,
     account_unlock_travel_map_ids, map_unlocking_quests, quest_map_unlocks,
     unlocked_travel_map_ids,
@@ -75,6 +77,10 @@ class MapUnlockService:
             character = s.gameplay_character
             closed = {q.casefold() for q, p in getattr(s, "gameplay_quest_log", {}).items()
                       if p.state == QUEST_STATE_CLOSED}
+        if map_key(map_id).startswith(FULL_MOON_BLOODMOON_MAP_PREFIX):
+            _accepted, _solved, tasks_done = self._quest_signal_facts(s)
+            if FULL_MOON_VARGULF_KILL_TASK_ID not in tasks_done:
+                return False
         # Release 225's New Moon MapConfig rows omit UnlockingQuest even
         # though each city portal is gated by its witch's quest. Enforce that
         # authored progression on direct and alternate map-entry requests too.

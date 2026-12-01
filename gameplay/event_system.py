@@ -524,7 +524,7 @@ class EventCatalog:
                 int(event.collectible_amount),
                 int(collectible.base_value),
             )
-            amount = self._modified_drop_amount(
+            amount = self.modified_drop_amount(
                 collectible.item_id, base, active_effects
             )
             result.append((collectible.item_id, amount))
@@ -947,7 +947,7 @@ class EventCatalog:
             ))
         return tuple(result)
 
-    def _modified_drop_amount(
+    def modified_drop_amount(
         self,
         item_id: str,
         base: int,

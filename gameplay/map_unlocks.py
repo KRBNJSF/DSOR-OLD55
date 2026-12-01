@@ -17,6 +17,14 @@ NEW_MOON_PORTAL_QUEST_REQUIREMENTS = {
     "e_new_02_witch_a_06_portal": "e-new-02-witch-06a-n",
     "e_new_02_witch_b_06_portal": "e-new-02-witch-06b-n",
 }
+FULL_MOON_BLOODMOON_MAP_PREFIX = "e_fullmoon_varholm_blood_dun"
+FULL_MOON_BLOODMOON_PORTAL_EVENT_IDS = frozenset({
+    "e_ful_02_bloodmoon_portal",
+    "e_ful_02_bloodmoon_portal_sequence",
+})
+FULL_MOON_VARGULF_KILL_TASK_ID = (
+    "e-ful-02-bloodmoon-03-n:e-ful-02-bloodmoon-03-kill-01"
+)
 
 
 @lru_cache(maxsize=4)

@@ -63,11 +63,15 @@ from dso_server.gameplay.local_monster_state import (
     load_local_player_only_encounter,
 )
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
+from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_ITEM
 from dso_server.gameplay.map_event_state import (
     CLIENT_REPORTED_SIGNAL_TYPES,
     ELEMENTAL_SECRET_LAIR_MAP_IDS,
     EventTransition,
     GatedSpawnRow,
+    FULL_MOON_VARGULF_ALTAR_IDS,
+    FULL_MOON_VARGULF_FIGHT_EVENT_KEY,
+    FULL_MOON_VARGULF_WAVE_EVENT_KEY,
     NEW_MOON_RECALL_ALTAR_IDS,
     SECRET_LAIR_LEADER_DUPLICATE_RADIUS,
     deduplicate_secret_lair_leader_spawn_rows,
@@ -1091,7 +1095,10 @@ class MapEventService:
             s.gameplay_quest_prop_operations = {}
             return None
         key = CharacterService._gameplay_instance_key(s)
-        flags = active_local_map_event_flags(map_id, frozenset(initial_flags))
+        filtered_initial_flags = CharacterService._quest_filter_character_portal_flags(
+            self, s, initial_flags, map_id=map_id,
+        )
+        flags = active_local_map_event_flags(map_id, filtered_initial_flags)
         gate = _PARALLEL_WORLD_EXIT_BOSSES.get(map_key(map_id))
         if gate is not None:
             flags = flags - {gate[1]}
@@ -1221,7 +1228,7 @@ class MapEventService:
             return ()
         with runtime.lock:
             definitions = runtime.running_definitions()
-        visible_flags = CharacterService._quest_filter_newmoon_portal_flags(
+        visible_flags = CharacterService._quest_filter_character_portal_flags(
             self, s, (definition.key for definition in definitions),
             map_id=runtime.map_id,
         )
@@ -2477,6 +2484,7 @@ class MapEventService:
         if entrance_started:
             self._publish_entrance_bosses(runtime, (s,))
         CharacterService._quest_on_map_entered(self, s)
+        self._ensure_bloodmoon_boss_for_active_quest(s, runtime)
         self._ensure_fyeborough_soul_collector(s, runtime)
         self._ensure_artaya_clearing_demons(s, runtime)
         self._ensure_pw209_sultans_enforcer02_mobs(s, runtime)
@@ -2500,6 +2508,85 @@ class MapEventService:
         self._ensure_parallel_world_boss_reward_chest_visible(runtime)
         self._publish_parallel_world_boss_reward_chest_props(s, runtime)
         self._ensure_sargon_lair_wave(s, runtime)
+
+    def _ensure_bloodmoon_boss_for_active_quest(
+            self, s: Session, runtime: MapEventRuntime) -> None:
+        """Restore Bloodmoon's boss event when its kill task survives a run reset.
+
+        The quest's preceding clear-region step kills the three werewolf leader
+        groups. A new map instance resets those kills and the DB4's boss-start
+        signal waits for them again, even though the character can already be
+        on the subsequent mage-boss task. In that case, start the authored
+        event so normal difficulty does not strand the quest after re-entry.
+        """
+
+        if map_key(runtime.map_id) != "e_fullmoon_varholm_blood_dun":
+            return
+        quest_id = "e-ful-02-bloodmoon-03-n"
+        quest = CharacterService._quest_catalog(self).quest(quest_id)
+        progress = next((
+            value
+            for key, value in (
+                getattr(s, "gameplay_quest_log", None) or {}
+            ).items()
+            if str(key).casefold() == quest_id
+        ), None)
+        boss_task_active = bool(
+            quest is not None
+            and progress is not None
+            and progress.state == QUEST_STATE_ACCEPTED
+            and any(
+                task.title.casefold()
+                == "e-ful-02-bloodmoon-03-kill-03"
+                for task in active_tasks(quest, progress)
+            )
+        )
+        if not boss_task_active:
+            return
+
+        event = runtime.catalog.event("e_ful_02_bloodmoon_spawn_bloodmage")
+        if event is None or not event.applies_to(runtime.map_id):
+            _log("Bloodmoon mage encounter event is unavailable for the active quest")
+            return
+        with runtime.lock:
+            already_running = event.key in runtime.running
+            start_pending = event.key in runtime.pending_start_tokens
+        if not already_running and not start_pending:
+            _log(
+                "reconciling Bloodmoon mage encounter for active quest task "
+                "e-ful-02-bloodmoon-03-kill-03"
+            )
+            self._start_map_local_event(runtime, event)
+
+        # Starting an event only spawns its EventSet on the false -> true
+        # edge. A quest can reach this task after the event flag was restored
+        # or while the event is already marked running, leaving the boss row
+        # enabled but never materialized in the combat world. Reconcile the
+        # authored spawn rows unconditionally; _spawn_event_monsters is
+        # idempotent and also re-announces a matching live actor to this
+        # player if it was created before their presence became ready.
+        spawn_event_sets = tuple(sorted({
+            int(event_set.row)
+            for event_set in runtime.content.event_sets_for(event.key)
+            if event.key in event_set.required
+        }))
+        if not spawn_event_sets:
+            _log(
+                "Bloodmoon mage encounter has no authored spawn EventSet "
+                f"on {runtime.map_id}"
+            )
+            return
+        spawn_rows = runtime.gated_spawn_rows(spawn_event_sets)
+        if not spawn_rows:
+            _log(
+                "Bloodmoon mage encounter has no eligible authored leader "
+                f"spawn rows on {runtime.map_id}"
+            )
+            return
+        sessions = self._map_event_sessions(runtime)
+        if s not in sessions:
+            sessions = (*sessions, s)
+        self._spawn_event_monsters(runtime, sessions, spawn_event_sets)
 
     def _ensure_sargon_lair_wave(self, s: Session, runtime) -> None:
         """Start or replay the Sargon wave state for this Sacred Lair run."""
@@ -3465,6 +3552,13 @@ class MapEventService:
                 CLASS_NAMES.get(int(character.class_id), "").casefold()
                 if character is not None else ""
             )
+            attire_effects = ()
+            if getattr(s, "gameplay_active_costume", "") in MOON_ATTIRE_BY_ITEM:
+                instance_id = s.gameplay_active_costume_effect_instance_id
+                entry = s.gameplay_persistent_status_effects.get(instance_id)
+                expiry = s.gameplay_timed_status_effect_expiries.get(instance_id, 0)
+                if entry is not None and expiry > time.time():
+                    attire_effects = (entry,)
         if event_catalog is None:
             event_catalog = CharacterService._event_catalog(self)
         active_event_ids = event_catalog.active_template_ids()
@@ -3476,7 +3570,7 @@ class MapEventService:
             participation=participation,
             progress=progress,
         )
-        return roll_prop_loot(
+        drops = roll_prop_loot(
             entries,
             player_level=player_level,
             rng=random.SystemRandom(),
@@ -3487,6 +3581,12 @@ class MapEventService:
             map_aliases=(event_map_id, access_id),
             active_events=active_event_ids,
         )
+        if attire_effects:
+            return tuple(
+                (item_id, event_catalog.modified_drop_amount(item_id, amount, attire_effects))
+                for item_id, amount in drops
+            )
+        return drops
 
     @staticmethod
     def _prop_keys_missing(s: Session, definition) -> int:
@@ -3864,6 +3964,13 @@ class MapEventService:
         )
         if flipped:
             self._spawn_pw022_gorgon_from_bust(s, runtime, definition)
+        if (
+            flipped
+            and map_key(runtime.map_id) == "e_fullmoon_varholm_dun"
+            and str(definition.instance_id).casefold()
+            in FULL_MOON_VARGULF_ALTAR_IDS
+        ):
+            self._queue_fullmoon_vargulf_encounter(runtime)
         if flipped and new_moon_recall_row is not None:
             self._spawn_new_moon_boss_from_recall_altar(
                 s, runtime, definition, new_moon_recall_row,
@@ -4468,9 +4575,29 @@ class MapEventService:
 
     def _schedule_map_local_event_start(
             self, runtime: MapEventRuntime,
-            definition: MapLocalEventDefinition) -> None:
+            definition: MapLocalEventDefinition, *, force: bool = False) -> None:
+        vargulf_event_keys = {
+            FULL_MOON_VARGULF_WAVE_EVENT_KEY,
+            FULL_MOON_VARGULF_FIGHT_EVENT_KEY,
+        }
+        if (
+            map_key(runtime.map_id) == "e_fullmoon_varholm_dun"
+            and definition.key in vargulf_event_keys
+            and not force
+        ):
+            # Do not launch from the separate interaction signal alone; only
+            # the accepted altar path below confirms that its call item was
+            # consumed before queuing the encounter.
+            return
         wave = definition.wave_label is not None
         delay = max(5.0, definition.start_delay) if wave else definition.start_delay
+        if (
+            map_key(runtime.map_id) == "e_fullmoon_varholm_dun"
+            and definition.key == FULL_MOON_VARGULF_FIGHT_EVENT_KEY
+        ):
+            # Start the boss's authored fight EventSet two seconds after the
+            # successful altar interaction instead of its 35-second delay.
+            delay = 2.0
         if delay <= 0.0:
             self._start_map_local_event(runtime, definition)
             return
@@ -4509,6 +4636,29 @@ class MapEventService:
                     )
                     countdown.absolute_deadline = deadline - seconds
                     countdown.start()
+
+    def _queue_fullmoon_vargulf_encounter(
+            self, runtime: MapEventRuntime) -> None:
+        """Start Vargulf's authored encounter only after its call item is paid."""
+
+        with runtime.lock:
+            if runtime.fullmoon_vargulf_encounter_queued:
+                return
+            runtime.fullmoon_vargulf_encounter_queued = True
+        for event_key in (
+            FULL_MOON_VARGULF_WAVE_EVENT_KEY,
+            FULL_MOON_VARGULF_FIGHT_EVENT_KEY,
+        ):
+            definition = runtime.catalog.event(event_key)
+            if definition is None or not definition.applies_to(runtime.map_id):
+                _log(
+                    f"cannot queue Vargulf encounter event {event_key!r} "
+                    f"on {runtime.map_id}"
+                )
+                continue
+            self._schedule_map_local_event_start(
+                runtime, definition, force=True,
+            )
 
     def _run_wave_countdown(self, runtime, definition, token) -> None:
         if not self._map_event_runtime_is_live(runtime):
@@ -4884,7 +5034,7 @@ class MapEventService:
             # runtime is shared, but a sibling player's accepted quest must
             # not reveal them to this viewer.
             viewer_flags = set(
-                CharacterService._quest_filter_newmoon_portal_flags(
+                CharacterService._quest_filter_character_portal_flags(
                     self, viewer, active_flags, map_id=runtime.map_id,
                 )
             )
@@ -5058,7 +5208,7 @@ class MapEventService:
                 )
             exit_entries = []
             active_viewer_definitions = []
-            viewer_flags = CharacterService._quest_filter_newmoon_portal_flags(
+            viewer_flags = CharacterService._quest_filter_character_portal_flags(
                 self, viewer, flags, map_id=runtime.map_id,
             )
             viewer_base_definitions = definitions

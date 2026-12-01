@@ -129,6 +129,7 @@ def refresh_session_events(
         s.send_reliable_ordered(encode_status_effect_batch(status, actor_id=1), track=True, label="admin-event-effects")
         if s.gameplay_presence_callback is not None:
             s.gameplay_presence_callback(s, ("status_effects", (status,)))
+    CharacterService._refresh_moon_attire_deadline(s, catalog)
     update, progress, participation = EventService._event_initialization_state(server, s)
     current_ids = {entry.event_id for entry in update.events}
     # EventUpdate also carries incremental activations. Explicitly send the

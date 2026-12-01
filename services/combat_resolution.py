@@ -5,6 +5,7 @@ from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 import os
 import sqlite3
 import math
@@ -19,6 +20,10 @@ from dso_server.protocol.gameplay_protocol import (
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.player_skill_timing import apply_skill_cooldown_effect_locked
+from dso_server.gameplay.player_combat_stats import (
+    incoming_damage_multipliers_for_opponent,
+    prime_player_combat_database,
+)
 from dso_server.gameplay.status_modifier_runtime import (
     cooldown_modifier_phase, load_status_modifier_catalog,
     parse_modifier_program, resolve_modifier_value,
@@ -1560,13 +1565,17 @@ class CombatResolutionService:
                 if float(expires_at) <= now:
                     expired_entry, _ = cache.pop(key, None)
                     if schedule_player_expiries and expired_entry is not None:
-                        timer_key = (
-                            "victim-status-expire", int(key[0]),
-                            int(key[1]), int(expired_entry.field_04),
-                        )
-                        timer = expiry_timers.pop(timer_key, None)
-                        if timer is not None:
-                            retired_expiry_timers.append(timer)
+                        for prefix in (
+                            "victim-status-expire",
+                            "victim-status-damage",
+                        ):
+                            timer_key = (
+                                prefix, int(key[0]), int(key[1]),
+                                int(expired_entry.field_04),
+                            )
+                            timer = expiry_timers.pop(timer_key, None)
+                            if timer is not None:
+                                retired_expiry_timers.append(timer)
             # A hit carries exactly the effects its caster resolved: the
             # caster's set rules are already in the skill's victim column
             # (item_set_procs.build_definitions).  Deriving procs here from
@@ -1673,16 +1682,20 @@ class CombatResolutionService:
                     if removed is not None:
                         removals.append(removed)
                         if schedule_player_expiries:
-                            previous_timer_key = (
-                                "victim-status-expire", target_actor_id,
-                                int(definition.effect_id),
-                                int(removed.field_04),
-                            )
-                            previous_timer = expiry_timers.pop(
-                                previous_timer_key, None
-                            )
-                            if previous_timer is not None:
-                                retired_expiry_timers.append(previous_timer)
+                            for prefix in (
+                                "victim-status-expire",
+                                "victim-status-damage",
+                            ):
+                                previous_timer_key = (
+                                    prefix, target_actor_id,
+                                    int(definition.effect_id),
+                                    int(removed.field_04),
+                                )
+                                previous_timer = expiry_timers.pop(
+                                    previous_timer_key, None
+                                )
+                                if previous_timer is not None:
+                                    retired_expiry_timers.append(previous_timer)
                     if (
                         schedule_player_expiries
                         and target_actor_id in own_actor_ids
@@ -1717,13 +1730,17 @@ class CombatResolutionService:
                         if int(key[0]) == target_actor_id:
                             removed_entry, _ = cache.pop(key, None)
                             if schedule_player_expiries and removed_entry is not None:
-                                timer_key = (
-                                    "victim-status-expire", int(key[0]),
-                                    int(key[1]), int(removed_entry.field_04),
-                                )
-                                timer = expiry_timers.pop(timer_key, None)
-                                if timer is not None:
-                                    retired_expiry_timers.append(timer)
+                                for prefix in (
+                                    "victim-status-expire",
+                                    "victim-status-damage",
+                                ):
+                                    timer_key = (
+                                        prefix, int(key[0]), int(key[1]),
+                                        int(removed_entry.field_04),
+                                    )
+                                    timer = expiry_timers.pop(timer_key, None)
+                                    if timer is not None:
+                                        retired_expiry_timers.append(timer)
         for timer in retired_expiry_timers:
             timer.cancel()
         for actor_id, effect_id, entry, expires_at in scheduled_player_expiries:
@@ -1736,7 +1753,7 @@ class CombatResolutionService:
     def _send_combat_resolutions(
             s: Session, resolutions, *, label: str,
             packet_cache: dict | None = None,
-            include_item_set_procs: bool = True) -> None:
+            include_item_set_procs: bool = True) -> tuple:
         """Advance viewer state and send one ordered combat transaction.
 
         The packet cache is deliberately caller-owned and short lived.  A
@@ -1747,10 +1764,28 @@ class CombatResolutionService:
         retains its own reliable backlog entry.
         """
 
+        player_actor_id = _player_world_actor_id(s)
+        local_player_actor_ids = {
+            LOCAL_PLAYER_ACTOR_ID,
+            player_actor_id,
+        }
+        # Location/status AoEs can commit the player's pool at zero while an
+        # upstream effect path leaves DamageResolution.killed unset. Promote
+        # that terminal local-player state before evaluating death passives
+        # and before building the Hit -> Kill transaction.
+        normalized = []
+        for resolution in tuple(resolutions):
+            if (
+                int(resolution.target_actor_id) in local_player_actor_ids
+                and int(resolution.current_health) <= 0
+                and not bool(getattr(resolution, "killed", False))
+            ):
+                resolution = replace(
+                    resolution, current_health=0, killed=True,
+                )
+            normalized.append(resolution)
         resolutions, death_save_events = (
-            CharacterService._rescue_wisdom_death_trigger(
-                s, tuple(resolutions)
-            )
+            CharacterService._rescue_wisdom_death_trigger(s, tuple(normalized))
         )
         combat = getattr(s, "gameplay_combat_state", None)
         player_ids = getattr(combat, "player_health", {})
@@ -1766,7 +1801,7 @@ class CombatResolutionService:
             for resolution in resolutions
         )
         if not resolutions:
-            return
+            return ()
         if os.getenv("DSO_TRACE_COMBAT_RESOLUTIONS", "").strip().lower() in {
             "1", "true", "yes", "on",
         }:
@@ -1794,7 +1829,6 @@ class CombatResolutionService:
                 schedule_player_expiries=True,
             )
         )
-        player_actor_id = _player_world_actor_id(s)
         status_command_groups = tuple(
             tuple(
                 replace(command, actor_id=player_actor_id)
@@ -1805,10 +1839,6 @@ class CombatResolutionService:
             )
             for group in status_command_groups
         )
-        local_player_actor_ids = {
-            LOCAL_PLAYER_ACTOR_ID,
-            _player_world_actor_id(s),
-        }
         # A combat transaction can sit in a worker queue while equipment or
         # a timed effect changes the player's maximum. Refresh its HUD pair at
         # send time, under the same lock used by resource and max-stat updates,
@@ -1823,10 +1853,15 @@ class CombatResolutionService:
                         resolution.current_health,
                         resolution.maximum_health,
                     )
+                    is_lethal = bool(
+                        getattr(resolution, "killed", False)
+                        or int(current) <= 0
+                    )
                     resolution = replace(
                         resolution,
-                        current_health=current,
+                        current_health=(0 if is_lethal else current),
                         maximum_health=maximum,
+                        killed=is_lethal,
                     )
                     # This Hit is what the client's HUD follows, so the record
                     # used to suppress a redundant republish has to follow it
@@ -1879,6 +1914,17 @@ class CombatResolutionService:
             CharacterService._notify_player_death(s)
         CharacterService._apply_caster_hosted_hit_effects(s, resolutions)
         CharacterService._apply_receiver_hosted_hit_auras(s, resolutions)
+        if not bool(getattr(s, "gameplay_pvp_enabled", False)):
+            for resolution in resolutions:
+                if (
+                    int(resolution.target_actor_id) in local_player_actor_ids
+                    and not bool(getattr(resolution, "killed", False))
+                ):
+                    for definition in resolution.victim_status_effects:
+                        CharacterService._schedule_victim_status_damage(
+                            s, resolution, definition,
+                        )
+        return resolutions
 
     @staticmethod
     def _rescue_wisdom_death_trigger(s: Session, resolutions):
@@ -2754,8 +2800,8 @@ class CombatResolutionService:
     @staticmethod
     def _send_combat_resolution(
             s: Session, resolution, *, label: str,
-            include_item_set_procs: bool = True) -> None:
-        CharacterService._send_combat_resolutions(
+            include_item_set_procs: bool = True):
+        return CharacterService._send_combat_resolutions(
             s, (resolution,), label=label,
             include_item_set_procs=include_item_set_procs,
         )
@@ -3522,6 +3568,7 @@ class CombatResolutionService:
         timer_key = ("persistent-effect-expire", instance_id)
         retired_timers = []
         removals = []
+        expired_costume = None
         with s.flow_lock:
             current_entry = s.gameplay_persistent_status_effects.get(instance_id)
             current_expiry = s.gameplay_timed_status_effect_expiries.get(instance_id)
@@ -3555,6 +3602,12 @@ class CombatResolutionService:
                         continue
                     s.gameplay_persistent_status_effects.pop(other_id, None)
                     s.gameplay_timed_status_effect_expiries.pop(other_id, None)
+                    if other_id == getattr(
+                        s, "gameplay_active_costume_effect_instance_id", None,
+                    ):
+                        s.gameplay_active_costume = ""
+                        s.gameplay_active_costume_effect_instance_id = None
+                        expired_costume = other_entry
                     other_timer = s.gameplay_projectile_timers.pop(
                         ("persistent-effect-expire", int(other_id)), None
                     )
@@ -3572,6 +3625,8 @@ class CombatResolutionService:
             return
         if not removals:
             return
+        if expired_costume is not None:
+            CharacterService._sync_summon_moon_attire(s, expired_costume, None)
         value = StatusEffect(False, tuple(removals))
         s.send_reliable_ordered(
             encode_status_effect_batch(value, actor_id=_player_world_actor_id(s)),
@@ -3645,10 +3700,310 @@ class CombatResolutionService:
         timer.start()
 
     @staticmethod
+    def _schedule_victim_status_damage(s, resolution, definition) -> None:
+        """Run a monster's authored health-over-time effect on its player victim."""
+
+        if STATUS_EFFECTS_DISABLED or VICTIM_STATUS_EFFECTS_DISABLED:
+            return
+        source_actor_id = int(
+            resolution.source_actor_id
+            if resolution.source_actor_id is not None
+            else resolution.attacker_actor_id
+        )
+        actor_id = int(resolution.target_actor_id)
+        effect_id = int(definition.effect_id)
+        with s.flow_lock:
+            combat = s.gameplay_combat_state
+            character = s.gameplay_character
+            if (
+                not s.connected
+                or combat is None
+                or character is None
+                or bool(getattr(s, "gameplay_pvp_enabled", False))
+                or actor_id not in {LOCAL_PLAYER_ACTOR_ID, _player_world_actor_id(s)}
+            ):
+                return
+            generation = s.gameplay_chase_generation
+            running = s.gameplay_victim_status_effect_instances.get(
+                (actor_id, effect_id)
+            )
+        if (
+            running is None
+            or int(running[0].field_20) != source_actor_id
+            or int(running[0].field_04) <= 0
+            or running[1] is None
+            or int(definition.duration_ticks) <= 0
+        ):
+            return
+        with combat.lock:
+            if source_actor_id not in combat.monsters:
+                return
+            interval, _ticks, _start = combat._status_effect_runtime_program(
+                effect_id
+            )
+            programs = combat._status_health_programs(
+                definition, ticks=True,
+            )
+        interval = max(1.0 / SERVER_TICKS_PER_SECOND, float(interval))
+        if not programs or interval >= (
+            int(definition.duration_ticks) / SERVER_TICKS_PER_SECOND
+        ):
+            return
+        instance_id = int(running[0].field_04)
+        timer_key = (
+            "victim-status-damage", actor_id, effect_id, instance_id,
+        )
+        state = SimpleNamespace(
+            combat=combat,
+            actor_id=actor_id,
+            source_actor_id=source_actor_id,
+            effect_id=effect_id,
+            instance_id=instance_id,
+            definition=definition,
+            skill_index=int(resolution.skill_index),
+            position=tuple(resolution.position),
+            interval=interval,
+        )
+        delay = interval + max(
+            0.0,
+            float(getattr(definition, "delay_ticks", 0))
+            / SERVER_TICKS_PER_SECOND,
+        )
+        with s.flow_lock:
+            current = s.gameplay_victim_status_effect_instances.get(
+                (actor_id, effect_id)
+            )
+            if (
+                s.gameplay_combat_state is not combat
+                or current is None
+                or int(current[0].field_04) != instance_id
+                or int(current[0].field_20) != source_actor_id
+                or current[1] is None
+                or time.perf_counter() + delay > float(current[1]) + 1e-9
+                or timer_key in s.gameplay_projectile_timers
+            ):
+                return
+            timer = s.gameplay_deadline_timer(
+                delay,
+                CharacterService._tick_victim_status_damage,
+                args=(s, generation, timer_key, state),
+            )
+            timer.daemon = True
+            s.gameplay_projectile_timers[timer_key] = timer
+        timer.start()
+
+    @staticmethod
+    def _queue_victim_status_damage_tick(
+            s, generation, timer_key, state, *, delay: float) -> None:
+        timer = None
+        with s.flow_lock:
+            if (
+                not s.connected
+                or s.gameplay_chase_generation != generation
+                or s.gameplay_combat_state is not state.combat
+                or bool(getattr(s, "gameplay_pvp_enabled", False))
+            ):
+                return
+            current = s.gameplay_victim_status_effect_instances.get(
+                (state.actor_id, state.effect_id)
+            )
+            now = time.perf_counter()
+            if (
+                current is None
+                or int(current[0].field_04) != state.instance_id
+                or int(current[0].field_20) != state.source_actor_id
+                or current[1] is None
+                or now + max(0.0, float(delay)) > float(current[1]) + 1e-9
+                or timer_key in s.gameplay_projectile_timers
+            ):
+                return
+            timer = s.gameplay_deadline_timer(
+                max(0.0, float(delay)),
+                CharacterService._tick_victim_status_damage,
+                args=(s, generation, timer_key, state),
+            )
+            timer.daemon = True
+            s.gameplay_projectile_timers[timer_key] = timer
+        timer.start()
+
+    @staticmethod
+    def _tick_victim_status_damage(
+            s, generation, timer_key, state) -> None:
+        now = time.perf_counter()
+        with s.flow_lock:
+            current_timer = s.gameplay_projectile_timers.get(timer_key)
+            if current_timer is not None and current_timer.args[-1] is not state:
+                return
+            s.gameplay_projectile_timers.pop(timer_key, None)
+            combat = s.gameplay_combat_state
+            character = s.gameplay_character
+            inventory = s.gameplay_inventory
+            running = s.gameplay_victim_status_effect_instances.get(
+                (state.actor_id, state.effect_id)
+            )
+            valid = (
+                s.connected
+                and generation == s.gameplay_chase_generation
+                and combat is state.combat
+                and character is not None
+                and inventory is not None
+                and not bool(getattr(s, "gameplay_pvp_enabled", False))
+                and running is not None
+                and int(running[0].field_04) == state.instance_id
+                and int(running[0].field_20) == state.source_actor_id
+                and running[1] is not None
+                and now <= float(running[1]) + 1e-9
+            )
+            gm_invulnerable = bool(
+                getattr(s, "gameplay_gm_invulnerable", False)
+            )
+        if not valid:
+            return
+
+        # A temporary Damage lock (for example the revive shield) suppresses
+        # this tick but does not consume the remaining effect duration.
+        if gm_invulnerable or CharacterService._player_victim_feature_locked(
+            s, "damage"
+        ):
+            CharacterService._queue_victim_status_damage_tick(
+                s, generation, timer_key, state,
+                delay=state.interval,
+            )
+            return
+
+        modifier_sources = CharacterService._active_skill_modifier_sources(s)
+        target_stats = calculate_player_combat_stats(
+            combat.encounter.static_database_path,
+            cache_owner=s,
+            class_name=CLASS_NAMES.get(
+                int(getattr(character, "class_id", 0)), "mage"
+            ),
+            level=max(1, int(getattr(character, "level", 1))),
+            inventory=inventory,
+            modifier_sources=modifier_sources,
+        )
+        with combat.lock:
+            source = combat.monsters.get(state.source_actor_id)
+        if source is None:
+            return
+        difficulty = max(
+            int(getattr(s, "gameplay_map_difficulty", 0) or 0),
+            int(getattr(s, "gameplay_scaling_difficulty", 0) or 0),
+            int(getattr(combat.encounter, "scaling_difficulty", 0) or 0),
+        )
+        defense = dict(incoming_damage_multipliers_for_opponent(
+            prime_player_combat_database(
+                combat.encounter.static_database_path
+            ),
+            target_stats,
+            opponent_level=max(1, int(getattr(source, "level", 1) or 1)),
+            difficulty=difficulty,
+        ))
+        with s.flow_lock:
+            running = s.gameplay_victim_status_effect_instances.get(
+                (state.actor_id, state.effect_id)
+            )
+            if (
+                running is None
+                or int(running[0].field_04) != state.instance_id
+                or int(running[0].field_20) != state.source_actor_id
+                or running[1] is None
+                or time.perf_counter() > float(running[1]) + 1e-9
+            ):
+                return
+        with combat.lock:
+            health = combat.player_health.get(state.actor_id)
+            if health is None or health[0] <= 0:
+                return
+            previous, maximum = map(int, health)
+            programs = combat._status_health_programs(
+                state.definition, ticks=True,
+            )
+            requested = combat._monster_aura_program_damage(
+                state.source_actor_id,
+                programs,
+                maximum,
+                defense,
+                time.perf_counter(),
+            )
+            stack_count = min(
+                max(1, int(state.definition.max_stack_size)),
+                max(1, int(running[0].field_18) + 1),
+            )
+            requested *= stack_count
+            current_health = max(0, previous - requested)
+            damage = previous - current_health
+            if damage > 0:
+                health[0] = current_health
+                if state.actor_id == combat.player_actor_id:
+                    combat.player_current_health = current_health
+                combat.note_player_attacked(state.actor_id, now=time.perf_counter())
+        if damage > 0:
+            CharacterService._cancel_home_teleport(
+                s, "periodic status damage",
+            )
+            CharacterService._cancel_respawn_protection(s)
+            resolution = DamageResolution(
+                target_actor_id=state.actor_id,
+                attacker_actor_id=state.source_actor_id,
+                current_health=current_health,
+                maximum_health=maximum,
+                damage=damage,
+                killed=current_health <= 0,
+                position=state.position,
+                server_tick=int(s.gameplay_chase_server_tick) & 0xFFFFFFFF,
+                hit_tags=tuple(dict.fromkeys(
+                    damage_type
+                    for _kind, _amount, damage_type in programs
+                    for damage_type in damage_type_ids(damage_type)
+                )),
+                skill_index=state.skill_index,
+                source_actor_id=state.source_actor_id,
+                periodic_damage=True,
+            )
+            published = CharacterService._send_combat_resolution(
+                s, resolution, label="victim-status-damage-tick",
+            )
+            if published:
+                resolution = published[0]
+            with CharacterService._player_vitals_publication_lock(s):
+                current, maximum = CharacterService._latest_player_vitals(
+                    s,
+                    _player_world_actor_id(s),
+                    resolution.current_health,
+                    resolution.maximum_health,
+                )
+                with s.flow_lock:
+                    if s.gameplay_inventory is not None:
+                        s.gameplay_inventory.health_points = float(current)
+                        current_resource = float(
+                            s.gameplay_inventory.secondary_resource
+                        )
+                    else:
+                        current_resource = 0.0
+                _note_published_vitals(
+                    s, current_health=current, maximum_health=maximum,
+                )
+                packet = encode_actor_stats_update_batch(
+                    ActorStatsUpdate(current, current_resource),
+                    actor_id=_player_world_actor_id(s),
+                )
+                s.send_reliable_ordered(
+                    packet,
+                    track=True,
+                    label="victim-status-vitals-reconciled",
+                )
+        CharacterService._queue_victim_status_damage_tick(
+            s, generation, timer_key, state,
+            delay=state.interval,
+        )
+
+    @staticmethod
     def _expire_victim_status_effect(
             s, generation, timer_key, actor_id, effect_id, entry,
             expected_expiry):
         reschedule = None
+        damage_timer = None
         now = time.perf_counter()
         key = (int(actor_id), int(effect_id))
         instance_id = int(entry.field_04)
@@ -3678,6 +4033,13 @@ class CombatResolutionService:
             else:
                 s.gameplay_projectile_timers.pop(timer_key, None)
                 s.gameplay_victim_status_effect_instances.pop(key, None)
+                damage_timer = s.gameplay_projectile_timers.pop(
+                    (
+                        "victim-status-damage", int(actor_id), int(effect_id),
+                        instance_id,
+                    ),
+                    None,
+                )
                 server_tick = int(s.gameplay_chase_server_tick) & 0xFFFFFFFF
                 removal = replace(
                     entry,
@@ -3697,6 +4059,8 @@ class CombatResolutionService:
         if reschedule is not None:
             reschedule.start()
             return
+        if damage_timer is not None:
+            damage_timer.cancel()
 
         value = StatusEffect(False, (removal,))
         wire_actor_id = (

@@ -56,6 +56,9 @@ from dso_server.gameplay.status_runtime_catalog import (
 from dso_server.gameplay.player_skill_timing import restore_player_skill_timing
 from dso_server.services.rune_progression import unlocked_rune_slots
 from dso_server.gameplay.event_system import event_status_entry
+from dso_server.gameplay.moon_attire import (
+    MOON_ATTIRE_BY_ITEM, MOON_ATTIRE_EFFECTS, moon_attire_deadline,
+)
 from dso_server.gameplay.membership_effects import (
     membership_status_effect,
     membership_status_effect_ids,
@@ -217,6 +220,7 @@ class PlayerInitializationState:
     membership_premium_expires_at: str = ""
     membership_status_effect_ids: frozenset = frozenset()
     mount_ride: Any = None
+    active_costume: str = ""
     persistent_status_effects: dict = field(default_factory=dict)
     timed_status_effect_expiries: dict = field(default_factory=dict)
     talent_effect_instance_ids: dict = field(default_factory=dict)
@@ -509,6 +513,9 @@ class PlayerInitializationStateService:
             )
         except Exception:
             pass
+        active_event_flags = CharacterService._quest_filter_character_portal_flags(
+            self, s, active_event_flags, map_id=gameplay_map,
+        )
         map_exit_definitions = tuple(
             definition
             for definition in load_local_map_exits(
@@ -1256,17 +1263,23 @@ class PlayerInitializationStateService:
                 )
         # Saved wire ids are _Template_StatusEffect row numbers; re-resolve
         # them by the recorded name in case the client data was updated.
+        status_catalog = load_status_runtime_catalog(self.static_database_path)
+        moon_effect_ids = {
+            status_catalog.effect_ids[name] for name in MOON_ATTIRE_EFFECTS
+            if name in status_catalog.effect_ids
+        }
         persistent_status_effects = {
             effect.field_04: effect
             for effect in (
                 rebind_saved_status_effects(
                     persisted_state.status_effects,
                     getattr(persisted_state, "status_effect_names", {}),
-                    load_status_runtime_catalog(self.static_database_path),
+                    status_catalog,
                 )
                 if persisted_state is not None
                 else ()
             )
+            if effect.effect_id not in moon_effect_ids
         }
         if mount_ride is not None:
             saved_ride_effect = persistent_status_effects.get(
@@ -1278,8 +1291,7 @@ class PlayerInitializationStateService:
                     effect_id=mount_ride.definition.ride_effect_id,
                 )
         persistent_status_effects = restore_admin_effects(
-            persistent_status_effects,
-            load_status_runtime_catalog(self.static_database_path),
+            persistent_status_effects, status_catalog,
         )
         now_epoch = time.time()
         timed_status_effect_expiries = {}
@@ -1288,6 +1300,8 @@ class PlayerInitializationStateService:
             if persisted_state is not None else ()
         ):
             expires_at = float(stored_expiry)
+            if int(instance_id) not in persistent_status_effects:
+                continue
             if expires_at < 0.0:
                 expires_at = now_epoch + abs(expires_at)
             if expires_at > now_epoch:
@@ -1427,9 +1441,28 @@ class PlayerInitializationStateService:
             if guild_effect is not None:
                 persistent_status_effects[guild_effect.field_04] = guild_effect
                 next_status_effect_instance_id += 1
+        try:
+            event_catalog = CharacterService._event_catalog(self)
+        except Exception as exc:
+            # A broken schedule must not keep a player out of the map.
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] WARNING: cannot resolve event "
+                f"status effects: {type(exc).__name__}: {exc}"
+            )
+            event_catalog = None
+        active_costume = getattr(persisted_state, "active_costume", "")
+        attire_deadline = None
+        if active_costume in MOON_ATTIRE_BY_ITEM:
+            attire_deadline = moon_attire_deadline(
+                state.inventory, active_costume,
+                CLASS_NAMES.get(character.class_id, "").casefold(),
+                event_catalog, now=datetime.fromtimestamp(now_epoch, timezone.utc),
+            )
+            if attire_deadline is None:
+                active_costume = ""
         if persisted_state is not None:
             for resource_id in (
-                persisted_state.active_costume,
+                active_costume,
                 persisted_state.active_pet,
                 *persisted_state.active_decorations,
             ):
@@ -1468,6 +1501,12 @@ class PlayerInitializationStateService:
                     actor_id=state.local_actor_id,
                     active=True,
                 )
+                if resource_id == active_costume and attire_deadline is not None:
+                    ticks = max(1, math.ceil(
+                        (attire_deadline - now_epoch) * SERVER_TICKS_PER_SECOND
+                    ))
+                    effect = replace(effect, field_0c=ticks, field_10=ticks)
+                    timed_status_effect_expiries[effect.field_04] = attire_deadline
                 persistent_status_effects[effect.field_04] = effect
                 next_status_effect_instance_id += 1
         # Active game events grant durable buffs (the XP bonus event's
@@ -1476,15 +1515,6 @@ class PlayerInitializationStateService:
         # was away leaves nothing behind; one that starts or ends while they
         # are online takes effect at their next map entry or relog.
         event_status_effect_instance_ids = set()
-        try:
-            event_catalog = CharacterService._event_catalog(self)
-        except Exception as exc:
-            # A broken schedule must not keep a player out of the map.
-            print(
-                f"[{GAMEPLAY_SERVICE_NAME}] WARNING: cannot resolve event "
-                f"status effects: {type(exc).__name__}: {exc}"
-            )
-            event_catalog = None
         if event_catalog is not None:
             scheduled_effect_ids = frozenset(
                 spec.effect_id
@@ -1624,6 +1654,7 @@ class PlayerInitializationStateService:
         state.membership_premium_expires_at = membership_premium_expires_at
         state.membership_status_effect_ids = membership_effect_ids
         state.mount_ride = mount_ride
+        state.active_costume = active_costume
         state.persistent_status_effects = persistent_status_effects
         state.timed_status_effect_expiries = timed_status_effect_expiries
         state.talent_effect_instance_ids = talent_effect_instance_ids
@@ -1861,11 +1892,7 @@ class PlayerInitializationStateService:
                 getattr(persisted_state, "rune_trinket_unlocked_slots", ())
             )
             s.gameplay_rune_trinket_unlocked_slots = set(unlocked_rune_slots(s))
-            s.gameplay_active_costume = (
-                persisted_state.active_costume
-                if persisted_state is not None
-                else ""
-            )
+            s.gameplay_active_costume = state.active_costume
             s.gameplay_hidden_equipment_skins = (
                 dict(persisted_state.hidden_equipment_skins)
                 if persisted_state is not None
@@ -1947,7 +1974,7 @@ class PlayerInitializationStateService:
                 ),
             ):
                 definition = (
-                    load_sticker_definition(
+                    load_cosmetic_definition(
                         self.static_database_path, resource_id
                     )
                     if resource_id

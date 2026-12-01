@@ -73,6 +73,8 @@ from dso_server.gameplay.boss_balance import (
     normalize_boss_player_count,
 )
 from dso_server.gameplay.map_event_state import (
+    BLOODMOON_LEADER_TEMPLATES,
+    BLOODMOON_MAP_ID,
     ELEMENTAL_SECRET_LAIR_MAP_IDS,
     SECRET_LAIR_LEADER_DUPLICATE_RADIUS,
     is_secret_lair_leader,
@@ -162,6 +164,9 @@ _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
     "a0008_crypt_dun",
     "a0302_wildforest",
     "a0303_wildcave",
+    # Bloodmoon's first leader and the Bloodmage set trader both used slot 0.
+    # Sending the leader's status effects could resolve to the trader.
+    BLOODMOON_MAP_ID,
     # The Immortals event maps register authored SpawnPoints in the ordinary
     # actor range; keep server-published quest mobs clear of those IDs.
     "ce202502",
@@ -511,6 +516,23 @@ PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
 # other maps use their map-scoped normal monster templates as a deterministic
 # fallback.
 _SPAWN_LIST_TEMPLATE_OVERRIDES = {
+    # Bloodmoon over Varholm's map ID is ``e_fullmoon_varholm_blood_dun``,
+    # while its authored actors use the event's ``e_ful_02_varholm_bloodmoon``
+    # prefix. The generic map-prefix lookup therefore misses all normal mobs
+    # and falls back to the fixed leader actors, making the entire density
+    # population look like elites. Rebuild the main list from the authored
+    # normal templates; the matching champion variants are kept in the
+    # separate champion binding below and are limited by MaxChampionSpawn.
+    "e_fullmoon_varholm_blood_dun": {
+        "main": (
+            "e_ful_02_varholm_bloodmoon_normal_beast_hound_01",
+            "e_ful_02_varholm_bloodmoon_normal_beast_hound_02",
+            "e_ful_02_varholm_bloodmoon_normal_soul_01",
+            "e_ful_02_varholm_bloodmoon_normal_thing_blood_01",
+            "e_ful_02_varholm_bloodmoon_normal_werewolf_melee_01",
+            "e_ful_02_varholm_bloodmoon_normal_werewolf_ranged_01",
+        ),
+    },
     # Varholm's map DB4 retains these SpawnList IDs and the day/night gates,
     # but the static actor templates use the ``e_ful_02_varholm_*`` prefix
     # instead of the map's ``e_fullmoon_varholm_dun`` prefix. Without these
@@ -544,6 +566,17 @@ _SPAWN_LIST_TEMPLATE_OVERRIDES = {
         "night_mining": (
             "e_ful_02_varholm_night_normal_werewolf_melee_01",
             "e_ful_02_varholm_night_normal_werewolf_ranged_01",
+        ),
+    },
+    # Moonsilver Mine's SpawnList is also server-owned and is not present in
+    # static.db4. Its four authored ``main`` density areas must use the mine's
+    # ordinary Norsegnome and Soulless Norseman actors; falling back to the
+    # map's fixed leader spawnpoints incorrectly filled the whole mine with
+    # leader templates. Bomber gnomes remain in the authored trigger waves.
+    "e_fullmoon_silvermine_dun": {
+        "main": (
+            "e_ful_02_silvermine_normal_norsegnome_01",
+            "e_ful_02_silvermine_normal_soulless_norseman_01",
         ),
     },
     # The R225 Blakborg City map's SpawnList membership is not present in
@@ -3320,6 +3353,14 @@ def _area_template_pool(
 # ``e_new_02_*`` actor, so the champion has to be named per map. City and
 # Queen-realm champion volumes use the stone-golem champion.
 _SPAWN_AREA_CHAMPION_TEMPLATES = {
+    "e_fullmoon_varholm_blood_dun": {
+        "main": (
+            "e_ful_02_varholm_bloodmoon_champion_beast_hound_01",
+            "e_ful_02_varholm_bloodmoon_champion_thing_blood_01",
+            "e_ful_02_varholm_bloodmoon_champion_werewolf_melee_01",
+            "e_ful_02_varholm_bloodmoon_champion_werewolf_ranged_01",
+        ),
+    },
     "e_fullmoon_varholm_dun": {
         "day_01": "e_ful_02_varholm_day_champion_beast_hound_01",
         "day_mining": "e_ful_02_varholm_day_champion_norsegnome_01",
@@ -3327,6 +3368,14 @@ _SPAWN_AREA_CHAMPION_TEMPLATES = {
         "night_01": "e_ful_02_varholm_night_champion_werewolf_melee_01",
         "night_02": "e_ful_02_varholm_night_champion_undead_ripper_01",
         "night_mining": "e_ful_02_varholm_night_champion_werewolf_ranged_01",
+    },
+    "e_fullmoon_silvermine_dun": {
+        # Use both champion variants authored for the mine, only in the
+        # density areas' explicit MaxChampionSpawn slots.
+        "main": (
+            "e_ful_02_silvermine_champion_norsegnome_01",
+            "e_ful_02_silvermine_champion_soulless_norseman_01",
+        ),
     },
     "e_newmoon_blakborg_city_dun": {
         "meanie_summoner_normal_spawn": "e_new_02_hg_champion_stonegolem_01",
@@ -3348,7 +3397,7 @@ def _spawn_area_champion_template(
     static_database_path: Path,
     map_id: str,
     area: _MonsterSpawnArea,
-) -> str | None:
+) -> tuple[str, ...] | None:
     """The champion actor an authored champion volume must spawn.
 
     Only maps with an explicit binding are promoted: the shipped SpawnList
@@ -3359,14 +3408,21 @@ def _spawn_area_champion_template(
 
     if int(area.max_champion_spawn) <= 0:
         return None
-    template_id = _SPAWN_AREA_CHAMPION_TEMPLATES.get(
+    configured_templates = _SPAWN_AREA_CHAMPION_TEMPLATES.get(
         str(map_id).casefold(), {}
     ).get(str(area.spawn_list_id).casefold())
-    if not template_id:
+    if not configured_templates:
         return None
-    if _load_runtime_definition(static_database_path, template_id, 0) is None:
-        return None
-    return template_id
+    template_ids = (
+        (configured_templates,)
+        if isinstance(configured_templates, str)
+        else tuple(str(value) for value in configured_templates)
+    )
+    available = tuple(
+        template_id for template_id in template_ids
+        if _load_runtime_definition(static_database_path, template_id, 0) is not None
+    )
+    return available or None
 
 
 def _canonical_monster_rank(rank: str) -> str:
@@ -3643,6 +3699,10 @@ def _load_dynamic_monster_encounter(
 ) -> LocalMonsterEncounter | None:
     """Load fixed and density-driven hostile population from a map database."""
 
+    bloodmoon_leaders = (
+        BLOODMOON_LEADER_TEMPLATES
+        if str(map_id).casefold() == BLOODMOON_MAP_ID else frozenset()
+    )
     prefer_navigation_height = (
         str(map_id).casefold() == "g0011_temple_death_01_dun"
     )
@@ -3729,13 +3789,14 @@ def _load_dynamic_monster_encounter(
             row_id, transform, npc_id, event_set, object_id, authored_rank,
             respawn_time, parent_node_index,
         ) in authored_fixed_rows:
+            template_id = str(npc_id or "").strip()
             variation = difficulty_variations.get(int(parent_node_index or 0))
-            if variation is not None and (
-                chosen_variation_tiers.get(int(variation[0]))
-                != int(variation[1])
+            if (
+                template_id.casefold() not in bloodmoon_leaders
+                and variation is not None
+                and chosen_variation_tiers.get(int(variation[0])) != int(variation[1])
             ):
                 continue
-            template_id = str(npc_id or "").strip()
             if not template_id:
                 template_id = _AUTHORED_SPAWNPOINT_TEMPLATE_OVERRIDES.get(
                     (str(map_id).casefold(), str(object_id or "").casefold()),
@@ -4207,6 +4268,7 @@ def _load_dynamic_monster_encounter(
         # variants over the same column positions (which guardian stands
         # where). One statue per column; stacked variants would fire 4x.
         hazard_spawn_positions = set()
+        placed_bloodmoon_leaders = set()
         for rows in row_sets:
             before = len(monsters)
             for (
@@ -4229,6 +4291,9 @@ def _load_dynamic_monster_encounter(
                 template_id, position = _eternal_grove_commander_replacement(
                     map_id, str(raw_template_id), position,
                 )
+                template_key = template_id.casefold()
+                if template_key in placed_bloodmoon_leaders:
+                    continue
                 if is_bloodshed_sludge:
                     # The map tables duplicate each sludge spawn point twice
                     # with identical transforms. Keep one actor per authored
@@ -4276,6 +4341,11 @@ def _load_dynamic_monster_encounter(
                     ),
                     respawn_event_set_row=int(event_set),
                 )
+                if placed and template_key in bloodmoon_leaders:
+                    # The four MVR children for each leader are alternate
+                    # locations. Use the first walkable point in DB4 order
+                    # so one actor per leader is placed on every difficulty.
+                    placed_bloodmoon_leaders.add(template_key)
                 if (
                     is_bloodshed_sludge
                     and not placed
@@ -4664,17 +4734,19 @@ def _load_dynamic_monster_encounter(
         # regular pool, which is why event maps with ``Rank_champion`` density
         # volumes (the new moon city, the parallel-world arenas) shipped with
         # no champion at all.
-        champion_template = _spawn_area_champion_template(
+        champion_templates = _spawn_area_champion_template(
             static_database_path, map_id, area,
         )
         champion_slots = (
             min(int(area.max_champion_spawn), len(candidates))
-            if champion_template else 0
+            if champion_templates else 0
         )
         for ordinal, position in enumerate(candidates):
             actor_id = allocate_actor_id()
             if ordinal < champion_slots and append_monster(
-                champion_template,
+                champion_templates[
+                    (area.row_id + ordinal) % len(champion_templates)
+                ],
                 actor_id,
                 position,
                 resolve_projected_overlap=True,

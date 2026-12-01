@@ -25,6 +25,7 @@ from dso_server.protocol.gameplay_protocol import (
     encode_player_logout_info,
 )
 from dso_server.gameplay.map_event_state import map_key
+from dso_server.gameplay.map_unlocks import FULL_MOON_BLOODMOON_MAP_PREFIX
 from dso_server.gameplay.map_difficulty_state import (
     MapEntryKey,
     is_concrete_map_access,
@@ -769,6 +770,18 @@ class MapTransitionService:
             player_level=player_level,
             scaling_difficulty=scaling_difficulty,
         )
+        if (
+            reason not in {"admin-chat", "admin-cms"}
+            and map_key(map_access.request_map_id).startswith(
+                FULL_MOON_BLOODMOON_MAP_PREFIX
+            )
+            and not CharacterService._map_quest_accessible(
+                self, s, map_access.request_map_id,
+            )
+        ):
+            raise ValueError(
+                f"map {map_access.request_map_id!r} requires its unlocking quest"
+            )
         physical_map_id = map_access.physical_map_id
         destination_path = map_database_path(
             self.static_database_path, physical_map_id

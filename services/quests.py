@@ -49,6 +49,8 @@ from dso_server.gameplay.map_event_state import (
     prop_visible_to_player,
 )
 from dso_server.gameplay.map_unlocks import (
+    FULL_MOON_BLOODMOON_PORTAL_EVENT_IDS,
+    FULL_MOON_VARGULF_KILL_TASK_ID,
     NEW_MOON_PORTAL_QUEST_REQUIREMENTS,
     gate_unlocked_maps,
     map_unlock_catalog,
@@ -179,6 +181,10 @@ _NPC_QUEST_MARKERS_UNSUPPORTED = frozenset({
     # The client reports a missing effect module on this scene assistant.
     # Keep its quest dialog but omit the task-target presentation marker.
     "f4202_quest_assistant",
+})
+_VARHOLM_VARGULF_QUEST_MARKER_IDS = frozenset({
+    "e_ful_02_vargulf_02_log_place_01",
+    "e_ful_02_vargulf_02_log_place_01_night",
 })
 
 def _log(message: str) -> None:
@@ -388,6 +394,35 @@ class QuestService:
                 result.discard(portal_event.casefold())
         return frozenset(result)
 
+    def _quest_filter_fullmoon_bloodmoon_portal_flags(
+        self, s: Session, flags, *, map_id: str | None = None,
+    ) -> frozenset[str]:
+        """Keep Bloodmoon hidden until the quest log records Vargulf's kill."""
+
+        result = {str(value).casefold() for value in flags}
+        target_map = map_key(map_id or getattr(s, "gameplay_map", ""))
+        if target_map != "e_fullmoon_varholm_dun":
+            return frozenset(result)
+        try:
+            _accepted, _solved, tasks_done = self._quest_signal_facts(s)
+        except Exception:
+            tasks_done = frozenset()
+        if FULL_MOON_VARGULF_KILL_TASK_ID not in tasks_done:
+            result.difference_update(FULL_MOON_BLOODMOON_PORTAL_EVENT_IDS)
+        return frozenset(result)
+
+    def _quest_filter_character_portal_flags(
+        self, s: Session, flags, *, map_id: str | None = None,
+    ) -> frozenset[str]:
+        """Apply the per-character progression gates for seasonal portals."""
+
+        filtered = self._quest_filter_newmoon_portal_flags(
+            s, flags, map_id=map_id,
+        )
+        return self._quest_filter_fullmoon_bloodmoon_portal_flags(
+            s, filtered, map_id=map_id,
+        )
+
     def _quest_exit_reveal_flags(
         self, s: Session, map_id: str,
     ) -> frozenset[str]:
@@ -507,22 +542,22 @@ class QuestService:
             # does not unlock this instance's progression portal.
             exit_destinations.pop(run_gate_event, None)
 
-        def gated_by_open_quest_task(event) -> bool:
-            # The exit event has an authored PlayerEnteredMap restore with a
-            # completed-task gate of a quest that is still open in the log.
-            # That condition decides (it is evaluated below): a destination
-            # reached some other way (admin all-maps travel, an earlier
-            # visit) does not prove this run passed the gate. The I Hear
-            # Voices exit (g0017_activate_exit, QuestTaskDone kill-02)
-            # otherwise opened before the final boss died. Exits without such
-            # an entry restore (e.g. pw008_spawn_exit) keep the discovery
-            # proof, or a relog mid-quest would close a route already used.
+        if normalized_map == "e_fullmoon_varholm_dun":
+            # Bloodmoon's portal is a run-local gate opened by Vargulf's live
+            # death signal. The completed Vargulf task and a previously
+            # discovered Bloodmoon destination survive between runs, but must
+            # not replay the portal event on a fresh Varholm instance.
+            exit_destinations.pop("e_ful_02_bloodmoon_portal", None)
+
+        def has_quest_task_gate(event) -> bool:
+            # Discovering the destination is not enough to restore an exit
+            # whose authored signal requires quest task progress. The map
+            # may have been reached through admin travel or while an earlier
+            # bad exit state was active; treating that visit as proof would
+            # make the gated exit permanently available on later entries.
             for signal_id in event.start_signals:
                 rule = signals.rule(signal_id)
-                if rule is None or rule.event_type != "playerenteredmap":
-                    continue
-                if any(task.partition(":")[0] in accepted
-                       for task in rule.quest_task_done):
+                if rule is not None and rule.quest_task_done:
                     return True
             return False
 
@@ -545,7 +580,7 @@ class QuestService:
             # Kingshill, yet the Winter Summit's exit there waits for Big Paws.
             if destinations & discovered_maps and not (
                 event is not None and (
-                    gated_by_open_quest_task(event)
+                    has_quest_task_gate(event)
                     or _started_only_by_combat(event, signals)
                 )
             ):
@@ -555,7 +590,15 @@ class QuestService:
                 continue
             for signal_id in event.start_signals:
                 rule = signals.rule(signal_id)
-                if rule is None or rule.event_type != "playerenteredmap":
+                if rule is None:
+                    continue
+                # Completed quest tasks are durable evidence for a quest
+                # gate even when its original trigger was a monster kill or
+                # prop interaction rather than a map-entry signal.
+                if rule.quest_task_done and rule_accepts(rule):
+                    restored.add(event.key)
+                    break
+                if rule.event_type != "playerenteredmap":
                     continue
                 # PlayerEnteredMap signals use EventParam to name the map;
                 # preserve that check as well as the signal's Map filter.
@@ -573,7 +616,7 @@ class QuestService:
             # normal entrance explicitly active after the first visit or
             # completed boss quest.
             restored.add("g0004_activateExitToMiniboss")
-        return self._quest_filter_newmoon_portal_flags(
+        return self._quest_filter_character_portal_flags(
             s, restored, map_id=map_id,
         )
 
@@ -587,7 +630,7 @@ class QuestService:
                 # initial_flags also contains scheduled events captured on
                 # entry. Only running local events may supplement the schedule.
                 active |= runtime.running_events()
-        return self._quest_filter_newmoon_portal_flags(
+        return self._quest_filter_character_portal_flags(
             s, active, map_id=getattr(s, "gameplay_map", ""),
         )
 
@@ -1002,8 +1045,13 @@ class QuestService:
             scheduled = _scheduled_event_ids(self.static_database_path)
         except (OSError, sqlite3.Error):
             scheduled = frozenset()
-        return frozenset(
-            flag for flag in flags if str(flag).casefold() not in scheduled
+        return self._quest_filter_character_portal_flags(
+            s,
+            (
+                flag for flag in flags
+                if str(flag).casefold() not in scheduled
+            ),
+            map_id=map_id,
         )
 
     @staticmethod
@@ -1044,12 +1092,24 @@ class QuestService:
         """Clear event quests and quest-gated maps for inactive event runs."""
 
         scheduled, active = self._quest_season()
+        catalog = self._event_catalog()
+        inactive_templates = set(scheduled - active)
+        for event in catalog.events:
+            if event.active_at(datetime.now(timezone.utc)):
+                continue
+            inactive_templates.update(
+                value.casefold()
+                for value in (
+                    event.template.resource_id,
+                    *event.tags,
+                )
+                if value.casefold() not in active
+            )
         from dso_server.gameplay.event_run_reset import (
             build_event_run_reset_plan,
             reset_session_event_state,
         )
 
-        inactive_templates = scheduled - active
         plan = build_event_run_reset_plan(
             self.static_database_path,
             event_templates=inactive_templates,
@@ -1189,6 +1249,29 @@ class QuestService:
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         if runtime is None:
             return
+        # The Vargulf introduction normally starts when its clue item is
+        # received. If the character finished Varholm's introduction but
+        # has no saved Vargulf-01 state, bootstrap the first quest step on
+        # map entry so the rest of the chain has a reachable starting point.
+        # Preserve cancelled or previously seen quest states.
+        if map_key(runtime.map_id) == "e_fullmoon_varholm_dun":
+            quest_log = _quest_log(s)
+            intro_done = next((
+                progress for quest_id, progress in quest_log.items()
+                if quest_id.casefold() == "e-ful-02-introduction-05-n"
+            ), None)
+            vargulf_intro = next((
+                progress for quest_id, progress in quest_log.items()
+                if quest_id.casefold() == "e-ful-02-vargulf-01-n"
+            ), None)
+            if (
+                intro_done is not None
+                and intro_done.state == QUEST_STATE_CLOSED
+                and vargulf_intro is None
+            ):
+                self._quest_accept(
+                    s, "e-ful-02-vargulf-01-n", offered=False,
+                )
         # These Brigavik objectives are authored as ExploreTask trigger
         # volumes, but their targets can be missed at the map spawn or lie in
         # a part of the scene that this reconstruction currently blocks off.
@@ -2030,11 +2113,42 @@ class QuestService:
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         if runtime is None:
             return
+        marker_definitions = tuple(
+            definition for definition in runtime.content.props
+            if (
+                map_key(runtime.map_id) == "e_fullmoon_varholm_dun"
+                and str(definition.instance_id).casefold()
+                in _VARHOLM_VARGULF_QUEST_MARKER_IDS
+            )
+        )
+        eligible_marker_ids = {
+            int(definition.prop_id)
+            for definition in marker_definitions
+            if self._quest_prop_operation(s, definition) is not None
+        }
         with runtime.lock:
             states = [
                 state for state in runtime.published_props()
                 if prop_visible_to_player(state.definition, s)
             ]
+            # The Vargulf marker has day/night placement variants. If this
+            # runtime has not materialized either variant, register the
+            # quest-controlled prop only for a character whose matching task
+            # is live, so its marker and click share the same quest gate.
+            for definition in marker_definitions:
+                prop_id = int(definition.prop_id)
+                if prop_id in eligible_marker_ids:
+                    runtime.props.setdefault(
+                        prop_id, PropRuntimeState(definition),
+                    )
+            states_by_id = {
+                int(state.definition.prop_id): state for state in states
+            }
+            for prop_id in eligible_marker_ids:
+                state = runtime.props.get(prop_id)
+                if state is not None:
+                    states_by_id[prop_id] = state
+            states = list(states_by_id.values())
         states = [
             self._quest_prop_state_for_player(s, state)[0]
             for state in states

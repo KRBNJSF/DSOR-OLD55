@@ -69,6 +69,25 @@
         }
       ]
     },
+    "CHEST_fullmoon_silvermine_barrel_main": {
+      "comment": "Moonsilver Mine barrel: the official Full Moon guide identifies these barrels as the Silver Pebble source. One or two pebbles per opened barrel keeps the repeatable quest collectible available on both day and event runs.",
+      "entries": [
+        {
+          "item": "e_ful_02_silverstone_01",
+          "amount": [1, 2]
+        }
+      ]
+    },
+    "STATE_fullmoon_aconitum_01": {
+      "comment": "Varholm Wolfsbane (Aconitum) plant collectible. The map DB4 places 25 of these state-object spawn points; each successful interaction yields one quest item.",
+      "entries": [
+        {
+          "item": "e_ful_02_aconitum_01",
+          "amount": [1, 1],
+          "map": "e_fullmoon_varholm_dun"
+        }
+      ]
+    },
     "CHEST_amphora_normal_MAIN": {
       "comment": "Retail sample 2026-10-28 (Dragan, e_dra_03_dun_01): 10 Draken, gold 276/234/208, progress key x3 and x50, 1 e_dra_03_hardmode_bosskey. Chances of the second progress stack and the boss key are not known from one sample.",
       "entries": [
@@ -309,7 +328,6 @@
     "chest_e_ks_01_boss_lootchest_02",
     "chest_e_ks_dead_body",
     "chest_e_nye_01_rocketpile_01",
-    "chest_fullmoon_silvermine_barrel_main",
     "chest_h0009_room_treasure_chest_golden",
     "chest_h0009_room_treasure_chest_normal",
     "chest_lootlist_amphora_ed",
@@ -543,7 +561,6 @@
     "rare_chest_loot",
     "special_a0003_chest_potion",
     "special_a0004_common_lootlist",
-    "state_fullmoon_aconitum_01",
     "state_fullmoon_easteregg_state_pig_main",
     "state_fullmoon_vargulf_01_log_place_01",
     "varholm_day_small_amphora_main"

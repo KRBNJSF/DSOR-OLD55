@@ -173,6 +173,21 @@ NEW_MOON_RECALL_ALTAR_IDS = frozenset(
     for realm in ("karabossa", "magotina")
     for index in range(1, 4)
 )
+FULL_MOON_VARGULF_ALTAR_IDS = frozenset({"e_ful_02_werewolf_altar"})
+FULL_MOON_VARGULF_TEMPLATE_ID = (
+    "e_ful_02_varholm_night_00_miniboss_werewolf_01"
+)
+FULL_MOON_VARGULF_SPAWNPOINT_ID = (
+    "e_ful_02_varholm_night_00_miniboss_werewolf_01_spawnpoint"
+)
+FULL_MOON_VARGULF_FIGHT_EVENT_KEY = "e_ful_02_vargulf_fight_01"
+FULL_MOON_VARGULF_WAVE_EVENT_KEY = "e_ful_02_vargulf_fight"
+BLOODMOON_MAP_ID = "e_fullmoon_varholm_blood_dun"
+BLOODMOON_LEADER_TEMPLATES = frozenset({
+    "e_ful_02_varholm_bloodmoon_leader_werewolf_melee_01",  # Simurr
+    "e_ful_02_varholm_bloodmoon_leader_werewolf_melee_02",  # Floshamm
+    "e_ful_02_varholm_bloodmoon_leader_werewolf_ranged_01",  # Fezirw
+})
 NEW_MOON_CAULDRON_TEMPLATE_IDS = frozenset({
     "e_new_02_pot_white_01",
     "e_new_02_pot_black_01",
@@ -684,9 +699,10 @@ class MapPropDefinition:
     def spends_keys(self) -> bool:
         """Whether one use costs ``key_amount`` x ``key_id``.
 
-        Charged only for chests filled from data/catalogs/prop_loot.json
-        (amphorae). Other keyed StateObjects -- lockpick chests, Balor's
-        chests, shrines, quest altars -- open as before.
+        Charged for catalog-backed loot chests, New Moon recall altars,
+        New Moon cauldrons, and Full Moon Vargulf call altars. Other keyed
+        StateObjects -- lockpick chests, Balor's chests, shrines, and quest
+        altars -- keep their existing interaction behavior.
         """
 
         return bool(
@@ -694,6 +710,7 @@ class MapPropDefinition:
             and (
                 has_prop_loot(self.loot_list_id or self.chest_id)
                 or self.instance_id.casefold() in NEW_MOON_RECALL_ALTAR_IDS
+                or self.instance_id.casefold() in FULL_MOON_VARGULF_ALTAR_IDS
                 or self.template_id.casefold() in NEW_MOON_CAULDRON_TEMPLATE_IDS
             )
         )
@@ -1371,6 +1388,42 @@ def _load_map_event_content(
                 variation_group=variation_group,
                 variation_difficulty=variation_difficulty,
             ))
+        if map_key(map_id) == "e_fullmoon_varholm_dun":
+            # The authored Vargulf anchor has an empty NpcId and is gated by
+            # the general Full Moon event flag. Keep it out of map-entry
+            # population, but associate it with the fight EventSet so the
+            # altar-driven spawn remains tracked through the encounter.
+            vargulf_fight_set = next((
+                row for row, definition in event_sets.items()
+                if FULL_MOON_VARGULF_FIGHT_EVENT_KEY in definition.required
+            ), None)
+            if vargulf_fight_set is not None:
+                for row_id, transform, parent_node_index in database.execute(
+                    """
+                    SELECT rowid, Transform, COALESCE(ParentNodeIndex, 0)
+                    FROM _Instance_SpawnPoint
+                    WHERE lower(COALESCE(_ID, ''))=?
+                      AND TRIM(COALESCE(NpcId, ''))=''
+                      AND COALESCE(AlliedToPlayer, 0)=0
+                      AND COALESCE(EventSetRow, -1)>=0
+                    ORDER BY rowid
+                    """,
+                    (FULL_MOON_VARGULF_SPAWNPOINT_ID,),
+                ):
+                    try:
+                        _matrix, position, rotation = _read_transform(transform)
+                    except ValueError:
+                        continue
+                    variation_group, variation_difficulty = spawn_variations.get(
+                        int(parent_node_index or 0), (0, 0)
+                    )
+                    spawn_rows.append(GatedSpawnRow(
+                        int(row_id), int(vargulf_fight_set),
+                        FULL_MOON_VARGULF_TEMPLATE_ID,
+                        position, rotation,
+                        variation_group=variation_group,
+                        variation_difficulty=variation_difficulty,
+                    ))
         if map_key(map_id) == "h0004_temple_dun":
             # The Hunt for a Legend sandhill phase stores its Sandsnake
             # leaders as blank-NpcId SpawnPoints. The linked StateObject
@@ -1866,6 +1919,7 @@ class MapEventRuntime:
     boss_reward_chests_unlocked: set[str] = field(default_factory=set)
     event_set_actor_ids: dict[int, set[int]] = field(default_factory=dict)
     fired_once: set[str] = field(default_factory=set)
+    fullmoon_vargulf_encounter_queued: bool = False
     published_exit_events: set[tuple[int, str]] = field(default_factory=set)
     f4203_ram_actor_id: int | None = None
     f4203_ram_goal: tuple[float, float, float] | None = None

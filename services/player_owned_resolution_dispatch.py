@@ -147,6 +147,48 @@ class PlayerOwnedResolutionDispatchService:
                         pending,
                         application.status_effects,
                     )
+                elif (
+                    wearer.gameplay_combat_state is not None
+                    and int(application.source_actor_id)
+                    in wearer.gameplay_combat_state.monsters
+                ):
+                    # A monster's location aura can poison a player and keep
+                    # its receiver status after the player leaves the radius.
+                    # Publish it as a victim effect so the normal timed DoT
+                    # scheduler owns the full authored duration; the aura pass
+                    # itself only applies the immediate StartModifiers.
+                    combat = wearer.gameplay_combat_state
+                    actor_id = int(application.target_actor_id)
+                    with combat.lock:
+                        current, maximum = map(
+                            int, combat.player_health.get(actor_id, (1, 1))
+                        )
+                    resolution = DamageResolution(
+                        target_actor_id=actor_id,
+                        attacker_actor_id=int(application.source_actor_id),
+                        current_health=current,
+                        maximum_health=maximum,
+                        damage=0,
+                        killed=False,
+                        position=tuple(
+                            application.position or (0.0, 0.0, 0.0)
+                        ),
+                        server_tick=int(application.server_tick)
+                        & 0xFFFFFFFF,
+                        hit_tags=(),
+                        skill_index=int(application.source_skill_index),
+                        victim_status_effects=tuple(
+                            application.status_effects
+                        ),
+                        source_actor_id=int(application.source_actor_id),
+                        location_aura_hit=True,
+                    )
+                    CharacterService._send_combat_resolution(
+                        wearer,
+                        resolution,
+                        label="monster-location-aura-status-effects",
+                        include_item_set_procs=False,
+                    )
                 else:
                     CharacterService._send_player_skill_status_effects(
                         wearer,
@@ -232,6 +274,29 @@ class PlayerOwnedResolutionDispatchService:
 
         grouped_by_owner = {}
         for resolution in tuple(resolutions):
+            # Monster-owned ground auras can resolve an immediate hit against
+            # a player. Such a result has no player owner session to dispatch
+            # through; send it to the affected player's session instead.
+            # The accompanying location-aura application installs the
+            # receiver status and its periodic ticks separately.
+            target_actor_id = int(resolution.target_actor_id)
+            source_actor_id = int(
+                resolution.source_actor_id
+                if resolution.source_actor_id is not None
+                else resolution.attacker_actor_id
+            )
+            if (
+                bool(getattr(resolution, "location_aura_hit", False))
+                and target_actor_id in target_sessions
+                and source_actor_id not in target_sessions
+            ):
+                CharacterService._send_combat_resolution(
+                    target_sessions[target_actor_id],
+                    resolution,
+                    label="monster-location-aura-hit",
+                    include_item_set_procs=False,
+                )
+                continue
             owner_actor_id = int(
                 resolution.source_actor_id
                 if resolution.source_actor_id is not None

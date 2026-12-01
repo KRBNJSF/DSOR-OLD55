@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 
@@ -462,16 +464,51 @@ class PlayerProjectileService:
                                 ) or 0) in (1, 2)
                             )
                         from dso_server.gameplay.monster_loot_settings import (
+                            FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX,
+                            FULL_MOON_VARGULF_CLAW_ITEM_ID,
+                            FULL_MOON_VARGULF_TEMPLATE_IDS,
                             configured_boss_drops,
                             read_monster_loot_config,
+                            region_equipment,
+                            roll_fullmoon_vargulf_wolf_slayer_drop,
                         )
                         monster_loot_config = read_monster_loot_config()
                         monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+                        drop_rng = random.Random()
+                        is_vargulf = (
+                            str(monster.template_id).casefold()
+                            in FULL_MOON_VARGULF_TEMPLATE_IDS
+                        )
+                        monster_template_key = str(monster.template_id).casefold()
+                        is_fullmoon_blood_mage = (
+                            monster_template_key.startswith(
+                                FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX
+                            )
+                            and "_leader_mage_" in monster_template_key
+                        )
                         is_boss_mob = bool(
-                            str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
+                            is_vargulf
+                            or str(monster_rank_val or "").removeprefix("Rank_").casefold().startswith(("boss", "worldboss"))
                         )
                         boss_drops = ()
                         if is_boss_mob:
+                            excluded_set_ids = set()
+                            if not is_vargulf:
+                                excluded_set_ids.update(
+                                    str(item["Id"]).casefold()
+                                    for item in region_equipment(
+                                        encounter.static_database_path,
+                                        "fullmoonVargulf",
+                                    )
+                                )
+                            if not is_fullmoon_blood_mage:
+                                excluded_set_ids.update(
+                                    str(item["Id"]).casefold()
+                                    for item in region_equipment(
+                                        encounter.static_database_path,
+                                        "FullmoonBloodmage",
+                                    )
+                                )
                             for candidate_map in (
                                 str(getattr(s, "gameplay_map_access_id", None) or ""),
                                 str(getattr(s, "gameplay_map", None) or ""),
@@ -484,8 +521,27 @@ class PlayerProjectileService:
                                         class_name=class_name,
                                         item_level=max(1, int(monster.level)),
                                     )
+                                    if excluded_set_ids:
+                                        boss_drops = tuple(
+                                            entry for entry in boss_drops
+                                            if entry[0].casefold()
+                                            not in excluded_set_ids
+                                        )
                                     if boss_drops:
                                         break
+                        vargulf_bonus_loot = ()
+                        boss_drop_settings = monster_loot_config.get("boss_drops")
+                        if is_vargulf:
+                            wolf_slayer_item = roll_fullmoon_vargulf_wolf_slayer_drop(
+                                encounter.static_database_path,
+                                class_name=class_name,
+                                item_level=max(1, int(monster.level)),
+                                rng=drop_rng,
+                            )
+                            vargulf_bonus_loot = (
+                                (wolf_slayer_item,)
+                                if wolf_slayer_item is not None else ()
+                            )
                         loot_generation = generate_monster_loot(
                             encounter.static_database_path,
                             monster.template_id,
@@ -497,6 +553,7 @@ class PlayerProjectileService:
                             position=resolution.position,
                             next_item_id=next_item_id,
                             force_drops=FORCE_LOOT_DROPS_FOR_TESTING,
+                            rng=drop_rng,
                             map_difficulty=max(
                                 int(map_difficulty),
                                 int(scaling_difficulty),
@@ -508,7 +565,7 @@ class PlayerProjectileService:
                                     0,
                                 )
                             ),
-                            monster_rank=monster_rank_val,
+                            monster_rank=("boss" if is_vargulf else monster_rank_val),
                             map_access_id=str(
                                 getattr(s, "gameplay_map_access_id", None) or ""
                             ),
@@ -516,8 +573,13 @@ class PlayerProjectileService:
                                 gameplay_map_id
                                 or str(getattr(encounter, "map_id", "") or "")
                             ),
+                            additional_event_loot=(
+                                ((FULL_MOON_VARGULF_CLAW_ITEM_ID, 1),)
+                                if is_vargulf else ()
+                            ),
                             additional_boss_loot=boss_drops,
-                            boss_drop_settings=monster_loot_config.get("boss_drops"),
+                            additional_boss_bonus_loot=vargulf_bonus_loot,
+                            boss_drop_settings=boss_drop_settings,
                             mystic_cube_eligible=mystic_cube_eligible,
                             rank_guaranteed_drops=monster_loot_config.get(
                                 "rank_guaranteed_drops", {}

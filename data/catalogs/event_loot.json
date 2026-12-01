@@ -54,6 +54,55 @@
     "shooting_star_generic_drop"
   ],
   "map_loot": {
+    "e_fullmoon_silvermine_dun": [
+      {
+        "comment": "Outside the Full Moon event, all Silvermine monsters guarantee Silver Essence for event preparation. Use the same normal and elite stack bands as Varholm, without difficulty scaling; this is map loot, not Full Moon progress.",
+        "item": "e_ful_01_silver_essence_01",
+        "monsters": [
+          "e_ful_02_silvermine_normal_norsegnome_01",
+          "e_ful_02_silvermine_normal_soulless_norseman_01",
+          "e_ful_02_silvermine_bomber_norsegnome_01",
+          "e_ful_02_silvermine_champion_norsegnome_01",
+          "e_ful_02_silvermine_champion_soulless_norseman_01",
+          "e_ful_02_silvermine_leader_soulless_norseman_01",
+          "e_ful_02_silvermine_leader_soulless_norseman_02"
+        ],
+        "ranks": ["monster", "elite", "boss"],
+        "chance": {"monster": 1.0, "elite": 1.0, "boss": 1.0},
+        "amount": {
+          "monster": [2, 250],
+          "elite": [40, 300],
+          "boss": [40, 300]
+        },
+        "require_inactive_events": ["fullmoon_event_02"],
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Moonsilver Mine guardian and leader enemies guarantee exactly 20 Silver Pebbles per kill at every difficulty.",
+        "item": "e_ful_02_silverstone_01",
+        "ranks": [
+          "guardian_event",
+          "leader_event",
+          "guardian",
+          "leader"
+        ],
+        "chance": {
+          "guardian_event": 1.0,
+          "leader_event": 1.0,
+          "guardian": 1.0,
+          "leader": 1.0
+        },
+        "amount": {
+          "guardian_event": 20,
+          "leader_event": 20,
+          "guardian": 20,
+          "leader": 20
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
     "e_fullmoon_varholm_dun": [
       {
         "comment": "Outside the Full Moon event, every Varholm monster guarantees Silver Essence regardless of its template or rank. Keep essence stack sizes in the researched normal and stronger-monster ranges; this is map loot, not Full Moon progress.",
@@ -85,6 +134,32 @@
         "require_inactive_events": [
           "fullmoon_event_02"
         ],
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Vargulf's guaranteed quest-delivery drop. Every Vargulf map-template variant drops exactly one Claw of Vargulf, independent of map difficulty.",
+        "item": "e_ful_02_vargulf_claw_01",
+        "monsters": [
+          "e_ful_02_varholm_night_00_miniboss_werewolf_01",
+          "e_ful_02_varholm_night_01_miniboss_werewolf_01",
+          "e_ful_02_varholm_night_02_miniboss_werewolf_01"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "leader_event"
+        ],
+        "chance": {
+          "boss": 1.0,
+          "worldboss": 1.0,
+          "leader_event": 1.0
+        },
+        "amount": {
+          "boss": [1, 1],
+          "worldboss": [1, 1],
+          "leader_event": [1, 1]
+        },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
       }

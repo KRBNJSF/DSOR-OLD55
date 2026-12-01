@@ -826,6 +826,10 @@ class MonsterActivityService:
                     s, transition
                 )
         for resolution in resolutions:
+            local_player_lethal = (
+                int(resolution.target_actor_id) == int(local_server_actor_id)
+                and int(resolution.current_health) <= 0
+            )
             mapped = replace(
                 resolution,
                 # HitCommand resolves these IDs through the world actor
@@ -839,10 +843,30 @@ class MonsterActivityService:
                     if resolution.source_actor_id is not None
                     else None
                 ),
+                current_health=(
+                    0 if local_player_lethal else resolution.current_health
+                ),
+                killed=bool(resolution.killed or local_player_lethal),
             )
-            CharacterService._send_combat_resolution(
+            published = CharacterService._send_combat_resolution(
                 s, mapped, label="monster-hit-player"
             )
+            if published:
+                # Combat publication may refresh vitals from the authoritative
+                # pool, apply Second Chance, or normalize a terminal zero-HP
+                # result. Use that exact result for the following HUD packet;
+                # replaying the stale pre-publication HP can undo Kill.
+                mapped = published[0]
+            local_player_lethal = (
+                int(mapped.target_actor_id) == int(local_server_actor_id)
+                and int(mapped.current_health) <= 0
+                and bool(mapped.killed)
+            )
+            if local_player_lethal:
+                # The combat pool is authoritative, even if a location/status
+                # AoE forgot to set its DamageResolution.killed flag. Keep the
+                # session death gate aligned with the zero-HP packet.
+                CharacterService._notify_player_death(s)
             if (
                 int(resolution.target_actor_id) == int(local_server_actor_id)
                 and int(resolution.damage) > 0
@@ -856,12 +880,12 @@ class MonsterActivityService:
                     if inventory is None:
                         continue
                     inventory.health_points = float(
-                        max(0, int(resolution.current_health))
+                        max(0, int(mapped.current_health))
                     )
                     current_resource = float(inventory.secondary_resource)
                 packet = encode_actor_stats_update_batch(
                     ActorStatsUpdate(
-                        max(0, int(resolution.current_health)),
+                        max(0, int(mapped.current_health)),
                         current_resource,
                     ),
                     # R225 resolves actor-scoped commands against the local

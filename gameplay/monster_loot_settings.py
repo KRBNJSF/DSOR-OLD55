@@ -92,6 +92,19 @@ DEFAULT_BOSS_DROPS_CONFIG = {
     "max_uniques_per_kill": 1,
     "default_chance_percent": 15.0,
 }
+FULL_MOON_VARGULF_TEMPLATE_ID = (
+    "e_ful_02_varholm_night_00_miniboss_werewolf_01"
+)
+FULL_MOON_VARGULF_TEMPLATE_IDS = frozenset({
+    FULL_MOON_VARGULF_TEMPLATE_ID,
+    "e_ful_02_varholm_night_01_miniboss_werewolf_01",
+    "e_ful_02_varholm_night_02_miniboss_werewolf_01",
+})
+FULL_MOON_VARGULF_CLAW_ITEM_ID = "e_ful_02_vargulf_claw_01"
+FULL_MOON_VARGULF_WOLF_SLAYER_CHANCE = 0.10
+FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX = (
+    "e_ful_02_varholm_bloodmoon_"
+)
 
 RANK_GUARANTEE_KINDS = (
     "monster", "guardian", "leader", "champion", "boss", "worldboss",
@@ -534,6 +547,44 @@ def configured_boss_drops(static_database_path: str | Path, map_id: str,
         )
         for entry in eligible
     )
+
+
+def roll_fullmoon_vargulf_wolf_slayer_drop(
+        static_database_path: str | Path, *, class_name: str,
+        item_level: int, rng) -> str | None:
+    """Roll one level-eligible Wolf Slayer item for a Vargulf kill.
+
+    The ``fullmoonVargulf`` equipment region contains the class-specific
+    Full Moon/Wolf Slayer set pieces. Their item level and crafting tier are
+    applied later by the normal world-loot serializer from the boss level and
+    map difficulty.
+    """
+
+    class_aliases = {
+        "dragonknight": {"dragonknight", "warrior"},
+        "warrior": {"dragonknight", "warrior"},
+        "spellweaver": {"spellweaver", "mage"},
+        "mage": {"spellweaver", "mage"},
+        "ranger": {"ranger"},
+        "steammechanicus": {"steammechanicus", "dwarf"},
+        "dwarf": {"steammechanicus", "dwarf"},
+    }.get(str(class_name).casefold(), {str(class_name).casefold()})
+    candidates = tuple(
+        str(item["Id"])
+        for item in region_equipment(
+            static_database_path, "fullmoonVargulf",
+        )
+        if (
+            str(item.get("CharClass") or "").casefold() in class_aliases
+            and int(item.get("MinDropLevel") or 1) <= max(1, int(item_level))
+        )
+    )
+    if (
+        not candidates
+        or rng.random() >= FULL_MOON_VARGULF_WOLF_SLAYER_CHANCE
+    ):
+        return None
+    return str(rng.choice(candidates))
 
 
 REGION_DISPLAY_NAMES = {

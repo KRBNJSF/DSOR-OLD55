@@ -15,9 +15,13 @@ from dso_server.gameplay.mortis_arena import (
     MAP_ID as MORTIS_MAP, UNBOUND as MORTIS_FINAL_FORM, FINAL_GEM_REWARDS,
 )
 from dso_server.gameplay.monster_loot_settings import (
+    FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX,
+    FULL_MOON_VARGULF_TEMPLATE_IDS,
     configured_boss_drops,
     difficulty_loot_settings,
     read_monster_loot_config,
+    region_equipment,
+    roll_fullmoon_vargulf_wolf_slayer_drop,
 )
 
 
@@ -330,8 +334,20 @@ class LootPresenceService:
         elite_min_gems = gem_cfg.get("elite_min_count", 1)
         elite_max_gems = gem_cfg.get("elite_max_count", 4)
         monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+        is_vargulf = (
+            str(monster.template_id).casefold()
+            in FULL_MOON_VARGULF_TEMPLATE_IDS
+        )
+        monster_template_key = str(monster.template_id).casefold()
+        is_fullmoon_blood_mage = (
+            monster_template_key.startswith(
+                FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX
+            )
+            and "_leader_mage_" in monster_template_key
+        )
         is_boss_mob = bool(
-            (
+            is_vargulf
+            or (
                 profile is not None
                 and str(getattr(profile, "rank_kind", "")).casefold().startswith(
                     ("boss", "worldboss")
@@ -341,6 +357,21 @@ class LootPresenceService:
         )
         boss_drops = ()
         if is_boss_mob:
+            excluded_set_ids = set()
+            if not is_vargulf:
+                excluded_set_ids.update(
+                    str(item["Id"]).casefold()
+                    for item in region_equipment(
+                        encounter.static_database_path, "fullmoonVargulf",
+                    )
+                )
+            if not is_fullmoon_blood_mage:
+                excluded_set_ids.update(
+                    str(item["Id"]).casefold()
+                    for item in region_equipment(
+                        encounter.static_database_path, "FullmoonBloodmage",
+                    )
+                )
             for candidate_map in (
                 str(getattr(session, "gameplay_map_access_id", None) or ""),
                 str(getattr(session, "gameplay_map", None) or ""),
@@ -353,8 +384,36 @@ class LootPresenceService:
                         class_name=class_name,
                         item_level=max(1, int(monster.level)),
                     )
+                    if excluded_set_ids:
+                        # The broad ``fullmoon`` reward region aggregates
+                        # encounter-specific sets from separate maps. Keep
+                        # each set restricted to its authored boss; Vargulf's
+                        # Wolf Slayer bonus is rolled separately below.
+                        boss_drops = tuple(
+                            entry for entry in boss_drops
+                            if entry[0].casefold()
+                            not in excluded_set_ids
+                        )
                     if boss_drops:
                         break
+        vargulf_bonus_loot = ()
+        boss_drop_settings = full_loot_config.get("boss_drops")
+        if is_vargulf:
+            wolf_slayer_item = roll_fullmoon_vargulf_wolf_slayer_drop(
+                encounter.static_database_path,
+                class_name=class_name,
+                item_level=max(1, int(monster.level)),
+                rng=generator,
+            )
+            vargulf_bonus_loot = (
+                (wolf_slayer_item,)
+                if wolf_slayer_item is not None else ()
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] Vargulf Wolf Slayer roll: "
+                f"{wolf_slayer_item or 'no set item'} "
+                f"(class={class_name}, chance=10%)"
+            )
         generation = generate_monster_loot(
             encounter.static_database_path,
             monster.template_id,
@@ -371,7 +430,7 @@ class LootPresenceService:
                 getattr(socket_evaluation, "boss_bonus_gems", 0)
             ),
             rarity_weights=rarity_weights,
-            monster_rank=monster_rank_val,
+            monster_rank=("boss" if is_vargulf else monster_rank_val),
             gem_drop_chance=gem_drop_chance,
             max_gem_rank=max_gem_rank,
             elite_min_gems=elite_min_gems,
@@ -386,7 +445,8 @@ class LootPresenceService:
             position_projector=position_projector,
             additional_event_loot=event_loot,
             additional_boss_loot=boss_drops,
-            boss_drop_settings=full_loot_config.get("boss_drops"),
+            additional_boss_bonus_loot=vargulf_bonus_loot,
+            boss_drop_settings=boss_drop_settings,
             mystic_cube_eligible=mystic_cube_eligible,
             rank_guaranteed_drops=full_loot_config.get(
                 "rank_guaranteed_drops", {}
@@ -402,6 +462,18 @@ class LootPresenceService:
             item_find_bonus_percent=float(loot_settings["item_find_bonus_percent"]),
             currency_stack_multiplier=loot_settings["currency_stack_multiplier"],
         )
+        if is_vargulf:
+            claw_count = sum(
+                max(0, int(drop.item.amount))
+                for drop in generation.drops
+                if str(drop.item.template_id).casefold()
+                == "e_ful_02_vargulf_claw_01"
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] Vargulf guaranteed Claw: "
+                f"template={monster.template_id!r}, amount={claw_count}, "
+                f"ground_drop={claw_count == 1}"
+            )
         generation = apply_socket_drop_amounts(
             socket_evaluation,
             generation,

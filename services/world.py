@@ -28,6 +28,10 @@ from dso_server.gameplay.boss_encounter_policy import (
     APPROACH_BOSS_MAPS, boss_entrance_presentation, is_boss_rank,
     load_map_encounter_policy,
 )
+from dso_server.gameplay.map_event_state import (
+    BLOODMOON_LEADER_TEMPLATES,
+    BLOODMOON_MAP_ID,
+)
 from dso_server.services import movement_validation
 from dso_server.gameplay.status_modifier_runtime import (
     evaluate_active_status_modifiers, load_status_modifier_catalog,
@@ -221,6 +225,15 @@ class WorldService:
             if combat is not None
             else None
         )
+        if (
+            encounter is not None
+            and encounter.map_id.casefold() == BLOODMOON_MAP_ID
+            and monster is not None
+            and monster.template_id.casefold() in BLOODMOON_LEADER_TEMPLATES
+        ):
+            # Keep these quest actors registered while the player follows
+            # their minimap markers across the map.
+            return _MAP_WIDE_VISIBILITY_RADIUS
         if (
             monster is not None
             and encounter is not None
@@ -1009,6 +1022,11 @@ class WorldService:
                                 == _REWRITE_HISTORY_MAP
                                 and combat.monsters[actor_id].template_id.casefold()
                                 in _REWRITE_HISTORY_QUEST_MOB_TEMPLATES
+                            )
+                            or (
+                                encounter.map_id.casefold() == BLOODMOON_MAP_ID
+                                and combat.monsters[actor_id].template_id.casefold()
+                                in BLOODMOON_LEADER_TEMPLATES
                             )
                         )
                     )

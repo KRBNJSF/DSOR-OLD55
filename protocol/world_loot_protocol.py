@@ -2325,6 +2325,7 @@ def generate_monster_loot(
     ) = None,
     additional_event_loot: tuple[tuple[str, int], ...] = (),
     additional_boss_loot: tuple[tuple[str, float], ...] = (),
+    additional_boss_bonus_loot: tuple[str, ...] = (),
     item_find_bonus_percent: float = 0.0,
     currency_stack_multiplier: float | None = None,
     rarity_weights: tuple[float, float, float, float, float] | None = None,
@@ -2401,6 +2402,7 @@ def generate_monster_loot(
     if pw_boss_add_only:
         # The configured unique pool belongs only to the arena's main actor.
         additional_boss_loot = ()
+        additional_boss_bonus_loot = ()
     equipment_item_level = profile.monster_level
     try:
         specifications: list[
@@ -3014,6 +3016,14 @@ def generate_monster_loot(
                     chosen_drop = generator.choice(shuffled_loot)
                     selected_boss_templates.append(chosen_drop[0])
 
+            # Encounter-specific bonus items are added after the ordinary
+            # boss unique roll so they do not replace or consume its configured
+            # unique-drop allowance.
+            selected_boss_templates.extend(
+                str(template_id_drop)
+                for template_id_drop in additional_boss_bonus_loot
+                if str(template_id_drop) in database.items_by_id
+            )
             for template_id_drop in selected_boss_templates:
                 row = database.items_by_id.get(str(template_id_drop))
                 if row is None:
@@ -3173,6 +3183,34 @@ def generate_monster_loot(
                 specification for specification in specifications
                 if specification[0].template_id == "healthglobe_singleTarget"
             ]
+
+        # Vargulf's Claw is a quest-delivery drop, not a probabilistic event
+        # reward. Some kill paths use map loot tables while others call this
+        # generator without an EventCatalog, so enforce exactly one copy here
+        # after every table/rank filter has run.
+        from dso_server.gameplay.monster_loot_settings import (
+            FULL_MOON_VARGULF_CLAW_ITEM_ID,
+            FULL_MOON_VARGULF_TEMPLATE_IDS,
+        )
+        if str(template_id).casefold() in FULL_MOON_VARGULF_TEMPLATE_IDS:
+            claw_row = database.items_by_id.get(
+                FULL_MOON_VARGULF_CLAW_ITEM_ID
+            )
+            if claw_row is not None:
+                claw_definition = LootItemDefinition(
+                    FULL_MOON_VARGULF_CLAW_ITEM_ID,
+                    str(claw_row.get("ItemCategory") or "TrashLoot"),
+                    str(claw_row.get("AutoPickUp") or "None"),
+                    "0",
+                    "0",
+                    "",
+                )
+                specifications = [
+                    specification for specification in specifications
+                    if specification[0].template_id.casefold()
+                    != FULL_MOON_VARGULF_CLAW_ITEM_ID.casefold()
+                ]
+                specifications.append((claw_definition, 1, 1, "", 0))
 
         positions = _scatter_positions(
             position,

@@ -27,6 +27,7 @@ from dso_server.gameplay.player_combat_stats import (
     prime_player_combat_database,
 )
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
+from dso_server.gameplay.status_modifier_runtime import snapshot_active_status_entries
 from dso_server.gameplay.boss_encounter_policy import is_boss_rank
 from dso_server.gameplay.pathengine_navigation import NavigationError
 from dso_server.services.monster_chase_loop import (
@@ -2129,12 +2130,12 @@ class MonsterCombatService(
         # Entries are immutable; copy each container before iterating. Pure
         # modifier reads must not hold gameplay locks during evaluation.
         sources = (
-            tuple(s.gameplay_persistent_status_effects.values())
-            + tuple(s.gameplay_item_set_effects.values())
-            + tuple(s.gameplay_socket_effects.values())
-            + tuple(
-                entry for entry, _expires_at
-                in tuple(s.gameplay_runtime_status_effects.values())
+            snapshot_active_status_entries(
+                dict(s.gameplay_persistent_status_effects),
+                dict(getattr(s, "gameplay_timed_status_effect_expiries", {})),
+                dict(s.gameplay_runtime_status_effects),
+                dict(s.gameplay_item_set_effects),
+                dict(s.gameplay_socket_effects),
             )
             + tuple(getattr(s.gameplay_item_set_evaluation, "modifiers", ()))
         )

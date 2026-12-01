@@ -21,6 +21,7 @@ from dso_server.runtime.transport import Session
 from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.services.player_init_state import PlayerInitializationState
 from dso_server.gameplay.local_map_state import load_local_item_spawn_points
+from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.protocol.world_loot_protocol import (
     build_map_item_spawnpoint_drops,
 )
@@ -516,7 +517,7 @@ class PlayerInitializationWorldService:
         # Before anything reads the quest log (reveal flags, spawns, the
         # client's QuestLogInfo): event quests out of season are set aside.
         try:
-            CharacterService._quest_park_out_of_season(self, s)
+            CharacterService._quest_reset_out_of_season(self, s)
         except Exception as exc:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] parking out-of-season quests "
@@ -534,6 +535,9 @@ class PlayerInitializationWorldService:
             )
         except Exception:
             pass
+        active_event_flags = CharacterService._quest_filter_character_portal_flags(
+            self, s, active_event_flags, map_id=gameplay_map,
+        )
         item_spawn_points = load_local_item_spawn_points(
             self.static_database_path,
             gameplay_map,
@@ -845,7 +849,7 @@ class PlayerInitializationWorldService:
                 )
             except Exception:
                 reveal_flags = frozenset()
-            viewer_map_flags = CharacterService._quest_filter_newmoon_portal_flags(
+            viewer_map_flags = CharacterService._quest_filter_character_portal_flags(
                 self,
                 s,
                 active_event_flags | runtime_flags | reveal_flags,
@@ -1019,10 +1023,25 @@ class PlayerInitializationWorldService:
         )
         daily_day = pending_daily_login_day(claims, today=now.date())
         class_name = CLASS_NAMES[int(character.class_id)].lower()
-        # Pending OCP bookings are shown when created through the live store
-        # flow. Replaying them in every login/map bootstrap leaves stale
-        # Important Message indicators on the character's first entry.
-        notifications = ()
+        # Attire orders wait for the native receipt. Restore that receipt
+        # if the buying character disconnects before accepting it.
+        pending_attire_notices = []
+        for key, owner_id in claims.items():
+            if owner_id != character.character_id:
+                continue
+            pending = parse_ocp_booking_pending_key(key)
+            if pending is None:
+                continue
+            guid, offer_id = pending
+            attire = MOON_ATTIRE_BY_PRODUCT.get(offer_id)
+            if attire is not None and attire.item_for_class(class_name) is not None:
+                reward = resolve_ocp_booking_reward(
+                    offer_id, "external", class_id=character.class_id,
+                )
+                pending_attire_notices.append(
+                    CharacterService._ocp_booking_notification(guid, reward)
+                )
+        notifications = tuple(pending_attire_notices)
         if DAILY_LOGIN_REWARDS_ENABLED and daily_day is not None:
             notifications += (
                 make_notification_entry(

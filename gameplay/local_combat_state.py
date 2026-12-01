@@ -1509,7 +1509,7 @@ class _MonsterStatusDamage:
     interval_seconds: float
     coefficient: float
     damage_type: str
-    relative: bool
+    program_kind: str
     next_at: float
     expires_at: float
     stack_count: int = 1
@@ -2213,6 +2213,8 @@ class LocalCombatState:
         self.player_location_player_aura_refresh_at: dict[
             tuple[int, int], float
         ] = {}
+        # Monster-hosted status auras tick against player recipients while
+        # their aura visual still includes that player.
         self.player_location_owner_auras: dict[tuple[int, int], tuple[VictimStatusEffectDefinition, float]] = {}
         self._next_player_location_visual_id = 0x00010000
         self._monster_location_visual_casts: set[
@@ -4920,6 +4922,16 @@ class LocalCombatState:
             target_host_actor_id = getattr(
                 visual.definition, "aura_target_actor_id", None
             )
+            if (
+                target_host_actor_id is None
+                and int(visual.owner_actor_id) in self.monsters
+            ):
+                # Monster skills can spawn a ground location effect directly
+                # instead of attaching a receiver-hosted aura status. In that
+                # case the location's owner is still its host, so Enemies must
+                # be resolved relative to that monster, including nearby
+                # players.
+                target_host_actor_id = int(visual.owner_actor_id)
             targets_relative_to_monster = (
                 target_host_actor_id is not None
                 and int(target_host_actor_id) in self.monsters
@@ -4977,7 +4989,13 @@ class LocalCombatState:
             # check silently dropped every mixed-target Ranger group buff.
             player_targets: set[int] = set()
             if targets_relative_to_monster:
-                if "enemies" in target_tokens and not affected_templates:
+                if (
+                    "enemies" in target_tokens
+                    and not affected_templates
+                    and self.monster_health.get(
+                        int(visual.owner_actor_id), 0
+                    ) > 0
+                ):
                     # This aura was created by an event on a monster victim.
                     # Its Enemies are nearby players, not the caster's PvP
                     # opponents (which would be empty in an ordinary PvE map).
@@ -5009,6 +5027,13 @@ class LocalCombatState:
                     continue
                 distance_to_target = self._distance(visual.position, position)
                 if distance_to_target > radius:
+                    continue
+                if (
+                    targets_relative_to_monster
+                    and self._in_location_aura_safe_circle(
+                        visual, position,
+                    )
+                ):
                     continue
                 if star_beam is not None and not _star_beam_touches(
                     visual.position,
@@ -5086,7 +5111,113 @@ class LocalCombatState:
                     visual.player_pvp_damage_range or visual.player_damage_range
                     if is_hostile else visual.player_damage_range
                 )
-                if definitions and is_hostile and key not in self.player_location_player_aura_members:
+                monster_source_aura = (
+                    targets_relative_to_monster
+                    and int(visual.owner_actor_id) in self.monsters
+                )
+                player_aura_status_sent = False
+                if definitions and is_hostile and monster_source_aura:
+                    health = self.player_health.get(actor_id)
+                    target_stats = (player_stats_by_actor or {}).get(actor_id)
+                    if health is not None and health[0] > 0:
+                        maximum = int(health[1])
+                        first_application = (
+                            key not in self.player_location_player_aura_members
+                        )
+
+                        def player_aura_defense(_source_id, damage_type):
+                            return (
+                                target_stats.incoming_damage_multiplier(
+                                    damage_type
+                                )
+                                if target_stats is not None else 1.0
+                            )
+
+                        def apply_player_aura_programs(
+                            programs, *, periodic: bool,
+                        ) -> None:
+                            if not programs or health[0] <= 0:
+                                return
+                            requested = self._monster_aura_program_damage(
+                                int(visual.owner_actor_id), programs,
+                                maximum, player_aura_defense,
+                                current_time,
+                            )
+                            if requested <= 0:
+                                return
+                            previous = int(health[0])
+                            floor = 0 if actor_id in lethal_ids else 1
+                            current = max(floor, previous - requested)
+                            damage = previous - current
+                            if damage <= 0:
+                                return
+                            health[0] = current
+                            if int(actor_id) == int(self.player_actor_id):
+                                self.player_current_health = current
+                            self.note_player_attacked(
+                                int(actor_id), now=current_time,
+                            )
+                            resolutions.append(DamageResolution(
+                                target_actor_id=int(actor_id),
+                                attacker_actor_id=int(visual.owner_actor_id),
+                                current_health=current,
+                                maximum_health=maximum,
+                                damage=damage,
+                                killed=(
+                                    actor_id in lethal_ids and current <= 0
+                                ),
+                                position=tuple(position),
+                                server_tick=int(server_tick) & 0xFFFFFFFF,
+                                hit_tags=tuple(dict.fromkeys(
+                                    type_id
+                                    for _kind, _amount, damage_type
+                                    in programs
+                                    for type_id in damage_type_ids(
+                                        damage_type
+                                    )
+                                )),
+                                skill_index=int(visual.source_skill_index),
+                                source_actor_id=int(visual.owner_actor_id),
+                                periodic_damage=periodic,
+                                location_aura_hit=True,
+                            ))
+
+                        if first_application:
+                            first_resolution = len(resolutions)
+                            for effect in definitions:
+                                apply_player_aura_programs(
+                                    self._status_health_programs(
+                                        effect, ticks=False,
+                                    ),
+                                    periodic=False,
+                                )
+                            if len(resolutions) > first_resolution:
+                                resolutions[first_resolution] = replace(
+                                    resolutions[first_resolution],
+                                    victim_status_effects=definitions,
+                                )
+                            else:
+                                # A status can carry only a debuff visual or
+                                # modifier and have no immediate HP program.
+                                # Publish it anyway so the client icon and
+                                # authored DoT timer start on the first hit.
+                                resolutions.append(DamageResolution(
+                                    target_actor_id=int(actor_id),
+                                    attacker_actor_id=int(visual.owner_actor_id),
+                                    current_health=int(health[0]),
+                                    maximum_health=maximum,
+                                    damage=0,
+                                    killed=False,
+                                    position=tuple(position),
+                                    server_tick=int(server_tick) & 0xFFFFFFFF,
+                                    hit_tags=(),
+                                    skill_index=int(visual.source_skill_index),
+                                    victim_status_effects=definitions,
+                                    source_actor_id=int(visual.owner_actor_id),
+                                    location_aura_hit=True,
+                                ))
+                            player_aura_status_sent = True
+                elif definitions and is_hostile and key not in self.player_location_player_aura_members:
                     average_damage = max(
                         0.0,
                         sum(pvp_damage_range) * 0.5,
@@ -5149,7 +5280,11 @@ class LocalCombatState:
                                 location_aura_hit=True,
                             ))
                 current_health = self.player_health.get(actor_id, [1])[0]
-                if definitions and current_health > 0:
+                if (
+                    definitions
+                    and current_health > 0
+                    and not player_aura_status_sent
+                ):
                     applications.append(PlayerSupportApplication(
                         source_actor_id=int(visual.owner_actor_id),
                         target_actor_id=actor_id,
@@ -5430,6 +5565,13 @@ class LocalCombatState:
                 key = (actor_id, effect.resource_id)
                 status = self.monster_status_damage.get(key)
                 if status is not None and status.source_actor_id == visual.owner_actor_id:
+                    # A ground aura controls when a debuff is applied, not how
+                    # long its authored effect lasts. Keep a DoT on the server
+                    # after the target leaves the puddle; otherwise the client
+                    # keeps showing (for example) a 20 s Poisoned icon while
+                    # the authoritative tick state is silently discarded.
+                    if float(status.expires_at) > current_time + 1e-9:
+                        continue
                     self.monster_status_damage.pop(key, None)
                     self.monster_status_effects.get(actor_id, {}).pop(effect.resource_id, None)
         self.player_location_aura_refresh_at = {
@@ -6127,6 +6269,11 @@ class LocalCombatState:
                 (v for v in arguments[1:] if v.casefold() in DAMAGE_TYPE_IDS),
                 "Physical",
             )
+            for value in arguments[1:]:
+                if value.casefold().startswith("damagedone"):
+                    suffix = value[len("DamageDone"):]
+                    if suffix.casefold() in DAMAGE_TYPE_IDS:
+                        damage_type = suffix
             if any(v.casefold() == "relative" for v in arguments[1:]):
                 programs.append(
                     ("health", min(1.0, -float(amount)), damage_type)
@@ -6185,6 +6332,11 @@ class LocalCombatState:
             if (
                 monster is None
                 or radius <= 0.0
+                # Receiver-hosted ground auras are already resolved by
+                # apply_player_location_auras, which also installs their
+                # status effects and DoT timer on the player. Running them
+                # here as well caused a second, physical-tagged damage path.
+                or bool(visual.receiver_status_effects)
                 or definition.aura_targets.strip().casefold() != "enemies"
             ):
                 continue
@@ -10553,7 +10705,7 @@ class LocalCombatState:
             if damage_program is None:
                 self.monster_status_damage.pop(key, None)
                 continue
-            interval, coefficient, damage_type, relative = damage_program
+            interval, program_kind, coefficient, damage_type = damage_program
             previous = self.monster_status_damage.get(key)
             self.monster_status_damage[key] = _MonsterStatusDamage(
                 definition=definition,
@@ -10566,7 +10718,7 @@ class LocalCombatState:
                 interval_seconds=interval,
                 coefficient=coefficient,
                 damage_type=damage_type,
-                relative=relative,
+                program_kind=program_kind,
                 next_at=(
                     previous.next_at
                     if previous is not None
@@ -13767,19 +13919,22 @@ class LocalCombatState:
 
     def monster_status_damage_program(
         self, definition: VictimStatusEffectDefinition
-    ) -> tuple[float, float, str, bool] | None:
-        """Return interval/coefficient/type/mode for a monster DoT."""
+    ) -> tuple[float, str, float, str] | None:
+        """Return interval and authored damage program for a monster DoT."""
 
         interval, _ticks, _start = self._status_effect_runtime_program(
             definition.effect_id
         )
-        programs = self._status_damage_programs(definition, ticks=True)
+        programs = self._status_health_programs(definition, ticks=True)
         if not programs:
             return None
-        coefficient, damage_type, relative = programs[0]
-        return max(1.0 / SERVER_TICKS_PER_SECOND, interval), (
-            coefficient
-        ), damage_type, relative
+        program_kind, coefficient, damage_type = programs[0]
+        return (
+            max(1.0 / SERVER_TICKS_PER_SECOND, interval),
+            program_kind,
+            coefficient,
+            damage_type,
+        )
 
     def status_effect_immediate_damage(
         self,
@@ -13793,14 +13948,22 @@ class LocalCombatState:
         """Resolve authored impact/explosion damage carried by effects."""
 
         average_damage = max(0.0, sum(player_damage_range) * 0.5)
+        target = self.monsters.get(int(actor_id))
+        maximum_health = max(
+            0, int(getattr(target, "maximum_health", 0) or 0)
+        )
         total = 0.0
         damage_types = []
         for definition in definitions:
-            for coefficient, damage_type, relative in (
-                self._status_damage_programs(definition, ticks=False)
+            for program_kind, coefficient, damage_type in (
+                self._status_health_programs(definition, ticks=False)
             ):
                 raw_damage = (
-                    average_damage * coefficient if relative else coefficient
+                    average_damage * coefficient
+                    if program_kind == "damage"
+                    else maximum_health * coefficient
+                    if program_kind == "health"
+                    else coefficient
                 )
                 total += raw_damage * self.monster_incoming_damage_multiplier(
                     actor_id,
@@ -13843,9 +14006,14 @@ class LocalCombatState:
                 average_damage = max(
                     0.0, sum(state.player_damage_range) * 0.5
                 )
+                maximum_health = max(
+                    0, int(self.monsters[actor_id].maximum_health)
+                )
                 raw_damage = (
                     average_damage * state.coefficient
-                    if state.relative
+                    if state.program_kind == "damage"
+                    else maximum_health * state.coefficient
+                    if state.program_kind == "health"
                     else state.coefficient
                 ) * max(1, state.stack_count)
                 critical_hit = (
@@ -18091,6 +18259,29 @@ class LocalCombatState:
                     killed=killed,
                 )
             ) if aura_strike is None else ()
+            if target_health is None and not killed and victim_effects:
+                start_programs = tuple(
+                    program
+                    for effect in victim_effects
+                    for program in self._status_health_programs(
+                        effect, ticks=False,
+                    )
+                )
+                if start_programs:
+                    start_damage = self._monster_aura_program_damage(
+                        actor_id,
+                        start_programs,
+                        maximum_health,
+                        incoming_damage_multiplier,
+                        current_time,
+                    )
+                    if start_damage > 0:
+                        current = max(
+                            1 if protected_turret else 0,
+                            current - start_damage,
+                        )
+                        damage = previous - current
+                        killed = current == 0
             if damage <= 0 and not blocked and not victim_effects:
                 if is_multi_target_area:
                     self._mark_monster_area_target_resolved(
