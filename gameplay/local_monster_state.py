@@ -351,6 +351,7 @@ _FIXED_SPAWNPOINT_RESPAWN_EXCEPTIONS = frozenset({
 # WALKABLE_LAYER_SNAP of the walkable layer when one exists.
 SUNKEN_SPAWN_TOLERANCE = 1.5
 WALKABLE_LAYER_SNAP = 1.0
+WALKABLE_LAYER_RECOVERY_DISTANCE = 1.5
 TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
 TUTORIAL_GRIMMAG_TEMPLATE_ID = (
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
@@ -3008,31 +3009,57 @@ def _load_spawn_areas(
 
 
 def _lift_sunken_spawn(
-    navigation: PathEngineNavigationMesh | _DirectNavigationMesh,
-    terrain: MapCollisionTerrain | None,
+    navigation: PathEngineNavigationMesh,
+    terrain: MapCollisionTerrain,
     position: tuple[float, float, float],
+    walkable: tuple[float, float, float],
+    *,
+    recovery_distance: float = 0.0,
 ) -> tuple[float, float, float]:
-    """Move a spawn grounded under the walkable layer up onto that layer."""
+    """Recover a position that sampled collision below its walkable layer."""
 
-    if terrain is None or not isinstance(navigation, PathEngineNavigationMesh):
-        return position
-    try:
-        walkable = navigation.project_position(
-            position, max_horizontal_distance=0.10,
-        )[1]
-    except NavigationError:
-        return position
-    if position[1] >= walkable - SUNKEN_SPAWN_TOLERANCE:
+    if position[1] >= walkable[1] - SUNKEN_SPAWN_TOLERANCE:
         return position
     try:
         return terrain.project_position(
-            position,
-            reference_height=walkable,
-            minimum_height=walkable - WALKABLE_LAYER_SNAP,
-            maximum_height=walkable + WALKABLE_LAYER_SNAP,
+            walkable,
+            minimum_height=walkable[1] - WALKABLE_LAYER_SNAP,
+            maximum_height=walkable[1] + WALKABLE_LAYER_SNAP,
         )
     except CollisionTerrainError:
-        return position
+        pass
+    # The walkable triangle can extend just past the collision floor. Sample
+    # nearby points on the same layer before accepting the lower surface.
+    recovery_distance = min(recovery_distance, WALKABLE_LAYER_RECOVERY_DISTANCE)
+    for ring in range(1, math.ceil(recovery_distance / 0.5) + 1):
+        radius = min(ring * 0.5, recovery_distance)
+        for step in range(8):
+            angle = step * math.tau / 8
+            probe = (
+                walkable[0] + radius * math.cos(angle),
+                walkable[1],
+                walkable[2] + radius * math.sin(angle),
+            )
+            try:
+                candidate = navigation.project_position(
+                    probe, max_horizontal_distance=0.0,
+                )
+                if (
+                    abs(candidate[1] - walkable[1]) > SUNKEN_SPAWN_TOLERANCE
+                    or not navigation.is_reachable(walkable, candidate)
+                ):
+                    continue
+                return terrain.project_position(
+                    candidate,
+                    minimum_height=max(
+                        position[1] + SUNKEN_SPAWN_TOLERANCE,
+                        candidate[1] - WALKABLE_LAYER_SNAP,
+                    ),
+                    maximum_height=candidate[1] + WALKABLE_LAYER_SNAP,
+                )
+            except (NavigationError, CollisionTerrainError):
+                continue
+    return position
 
 
 def _grounded_spawn_position(
@@ -3054,12 +3081,27 @@ def _grounded_spawn_position(
         )
     if terrain is not None:
         try:
-            return _lift_sunken_spawn(navigation, terrain, terrain.project_position(
+            surface = terrain.project_position(
                 projected,
                 reference_height=(
                     projected[1] if prefer_navigation_height else reference[1]
                 ),
-            ))
+            )
+            if isinstance(navigation, PathEngineNavigationMesh):
+                recovery_distance = WALKABLE_LAYER_RECOVERY_DISTANCE
+                if max_horizontal_distance is not None:
+                    recovery_distance = min(
+                        recovery_distance,
+                        max_horizontal_distance - math.hypot(
+                            projected[0] - position[0],
+                            projected[2] - position[2],
+                        ),
+                    )
+                return _lift_sunken_spawn(
+                    navigation, terrain, surface, projected,
+                    recovery_distance=recovery_distance,
+                )
+            return surface
         except CollisionTerrainError:
             pass
     if isinstance(navigation, PathEngineNavigationMesh):
@@ -3156,7 +3198,7 @@ def _grounded_spawn_area_candidates(
             ):
                 continue
             if terrain is not None:
-                projected = terrain.project_position(
+                surface = terrain.project_position(
                     projected,
                     reference_height=(
                         projected[1]
@@ -3166,7 +3208,10 @@ def _grounded_spawn_area_candidates(
                     minimum_height=minimum_height,
                     maximum_height=maximum_height,
                 )
-                projected = _lift_sunken_spawn(navigation, terrain, projected)
+                projected = _lift_sunken_spawn(
+                    navigation, terrain, surface, projected,
+                    recovery_distance=WALKABLE_LAYER_RECOVERY_DISTANCE,
+                )
         except NavigationError:
             continue
         except CollisionTerrainError:
@@ -3206,7 +3251,10 @@ def _grounded_spawn_area_candidates(
                 )
             except CollisionTerrainError:
                 continue
-            position = _lift_sunken_spawn(navigation, terrain, position)
+            position = _lift_sunken_spawn(
+                navigation, terrain, position, centroid,
+                recovery_distance=WALKABLE_LAYER_RECOVERY_DISTANCE,
+            )
         walkable.append(position)
     walkable.sort(key=lambda value: (value[0], value[2], value[1]))
     needed = target_count - len(positions)

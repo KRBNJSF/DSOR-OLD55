@@ -4,8 +4,14 @@ import unittest
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 from dso_server.paths import DEFAULT_STATIC_DB_PATH
+from dso_server.gameplay.local_map_state import MapCoordinateFrame
+from dso_server.gameplay.local_monster_state import _DirectNavigationMesh
+from dso_server.gameplay.map_collision_terrain import (
+    MapCollisionTerrain, _SurfaceTriangle,
+)
 from dso_server.gameplay.map_event_state import (
     load_map_event_content,
     load_map_signal_catalog,
@@ -198,6 +204,35 @@ class HerbOreSpawningTests(unittest.TestCase):
             self.assertEqual(drop.item.template_id, "ore_duria_rarity_02")
             self.assertEqual(drop.item_category, "IngredientItem")
             self.assertEqual(drop.auto_pick_up, "All")
+
+    def test_chest_loot_samples_the_floor_at_each_scatter_position(self):
+        service = object.__new__(MapEventService)
+        service.static_database_path = DEFAULT_STATIC_DB_PATH
+        service.gameplay_world_lock = threading.Lock()
+        session = DummySession()
+        session.gameplay_monster_encounter = SimpleNamespace(
+            coordinate_frame=MapCoordinateFrame((0.0, 0.0, 0.0)),
+            navigation=_DirectNavigationMesh(),
+            terrain=MapCollisionTerrain((
+                _SurfaceTriangle.create(
+                    (0.0, 0.0, 0.0), (4.0, 4.0, 0.0), (0.0, 0.0, 4.0),
+                ),
+            )),
+        )
+        prop = _make_prop(
+            prop_id=42, template_id="ore_duria_01",
+            operation="ingredient_ore_channeling", position=(0.5, 0.5, 2.0),
+        )
+        with (
+            patch.object(service, "_roll_ingredient_loot", return_value=(
+                ("ore_duria_rarity_01", 1), ("ore_duria_rarity_01", 1),
+            )),
+            patch.object(CharacterService, "_pickup_nearby_auto_loot"),
+        ):
+            self.assertEqual(service._spawn_map_chest_loot(session, prop), 2)
+        positions = [drop.item.field_100 for drop in session.gameplay_world_loot.values()]
+        for actual, expected in zip(positions[1], (1.16, 1.16, 1.34), strict=True):
+            self.assertAlmostEqual(actual, expected)
 
     def test_ingredient_item_is_included_in_auto_pickup_and_loot_text(self):
         from dso_server.protocol.world_loot_protocol import inventory_loot_text_type, WorldLootDrop

@@ -54,6 +54,7 @@ from dso_server.gameplay.boss_encounter_policy import (
     select_boss_spawn_rows,
 )
 from dso_server.gameplay.event_spawn_areas import event_area_spawn_rows
+from dso_server.gameplay.local_combat_state import ground_world_loot_position
 from dso_server.gameplay.local_monster_state import (
     MonsterRespawnProfile,
     _grounded_spawn_position,
@@ -3269,20 +3270,37 @@ class MapEventService:
         with s.flow_lock:
             encounter = s.gameplay_monster_encounter
             last_move = s.gameplay_last_move
+            map_id = str(s.gameplay_map or "")
             character = getattr(s, "gameplay_character", None)
             map_difficulty = selected_map_difficulty(s)
             class_name = CLASS_NAMES.get(
                 int(getattr(character, "class_id", 0)), ""
             ).casefold()
         player_level = max(1, int(getattr(character, "level", 1)))
-        origin = tuple(float(value) for value in definition.position)
-        if encounter is not None and last_move is not None:
-            origin = encounter.coordinate_frame.wire_to_world(
+        chest_position = tuple(float(value) for value in definition.position)
+        origin = chest_position
+        geometry = encounter
+        if geometry is None and map_id:
+            try:
+                geometry = load_local_player_only_encounter(
+                    self.static_database_path, map_id,
+                )
+            except (OSError, ValueError):
+                pass
+        if geometry is not None and last_move is not None:
+            origin = geometry.coordinate_frame.wire_to_world(
                 last_move.relative_position
             )
         positions = chest_drop_positions(
             origin, len(specifications) + len(equipment_rolls),
         )
+        if geometry is not None:
+            positions = tuple(
+                ground_world_loot_position(
+                    geometry, origin, position, fallback_position=chest_position,
+                )
+                for position in positions
+            )
         try:
             item_rows = prime_world_loot_cache(self.static_database_path).items_by_id
             drops = []
@@ -3411,7 +3429,6 @@ class MapEventService:
             )
             return 0
         instance_key = CharacterService._gameplay_instance_key(s)
-        map_id = str(s.gameplay_map or "")
         with self.gameplay_world_lock:
             counters = getattr(self, "gameplay_world_next_item_ids", None)
             if counters is None:

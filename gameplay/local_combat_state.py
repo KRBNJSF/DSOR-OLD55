@@ -65,6 +65,7 @@ from dso_server.gameplay.local_monster_state import (
     MonsterAttackDefinition,
     MonsterRuntimeDefinition,
     MonsterSpawnGroup,
+    SUNKEN_SPAWN_TOLERANCE,
     _lift_sunken_spawn,
     load_player_summon_spawn,
 )
@@ -88,7 +89,10 @@ from dso_server.gameplay.map_static_collision import (
 from dso_server.gameplay.map_hazards import (
     fires_fixed_direction, is_map_hazard, spawned_as_hazard,
 )
-from dso_server.gameplay.pathengine_navigation import NavigationError
+from dso_server.gameplay.pathengine_navigation import (
+    NavigationError,
+    PathEngineNavigationMesh,
+)
 from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
 
 
@@ -1859,6 +1863,90 @@ class _PublishedMonsterPositions(dict):
                 break
             result.append((stamp, position))
         return tuple(result)
+
+
+def ground_world_loot_position(
+    encounter: LocalMonsterEncounter,
+    origin: tuple[float, float, float],
+    position: tuple[float, float, float],
+    *,
+    fallback_position: tuple[float, float, float] | None = None,
+    max_horizontal_snap: float = 1.5,
+    vertical_offset: float = 0.0,
+) -> tuple[float, float, float]:
+    """Place a drop on the source's walkable layer, using actual collision Y."""
+
+    navigation = encounter.navigation
+    terrain = encounter.terrain
+    snap_distance = max(0.0, float(max_horizontal_snap))
+    if terrain is None:
+        try:
+            if not navigation.is_reachable(
+                origin, position, max_horizontal_snap=snap_distance,
+            ):
+                return origin
+            projected = navigation.project_position(
+                position, max_horizontal_distance=snap_distance,
+            )
+        except NavigationError:
+            return origin
+        return (projected[0], projected[1] + vertical_offset, projected[2])
+
+    for reference in (origin, fallback_position):
+        if reference is None:
+            continue
+        try:
+            walkable = navigation.project_position(
+                reference, max_horizontal_distance=snap_distance,
+            )
+        except NavigationError:
+            try:
+                return terrain.project_position(reference)
+            except CollisionTerrainError:
+                continue
+        try:
+            anchor = terrain.project_position(
+                walkable, reference_height=reference[1],
+            )
+        except CollisionTerrainError:
+            continue
+        if isinstance(navigation, PathEngineNavigationMesh):
+            anchor = _lift_sunken_spawn(
+                navigation, terrain, anchor, walkable,
+                recovery_distance=snap_distance,
+            )
+            if (anchor[0], anchor[2]) != (walkable[0], walkable[2]):
+                walkable = navigation.project_position(
+                    (anchor[0], walkable[1], anchor[2]),
+                )
+        break
+    else:
+        return origin
+
+    # A missing collision surface at the source can send us to a separate
+    # fallback point. Keep the loot there rather than scattering it around
+    # the original hole.
+    if reference != origin:
+        return anchor
+
+    try:
+        projected = navigation.project_position(
+            (position[0], walkable[1], position[2]),
+            max_horizontal_distance=snap_distance,
+        )
+        if not navigation.is_reachable(walkable, projected):
+            return anchor
+        # Carry the local difference between collision and navigation Y down
+        # the slope. Reusing the death/interaction Y can pick a lower floor.
+        expected_height = anchor[1] + (projected[1] - walkable[1])
+        return terrain.project_position(
+            projected,
+            reference_height=expected_height,
+            minimum_height=expected_height - SUNKEN_SPAWN_TOLERANCE,
+            maximum_height=expected_height + SUNKEN_SPAWN_TOLERANCE,
+        )
+    except (CollisionTerrainError, NavigationError):
+        return anchor
 
 
 class LocalCombatState:
@@ -12167,7 +12255,7 @@ class LocalCombatState:
             raise
         if self.encounter.terrain is not None:
             try:
-                return self.encounter.terrain.project_position(
+                surface = self.encounter.terrain.project_position(
                     projected,
                     reference_height=float(
                         reference_position[1]
@@ -12175,6 +12263,12 @@ class LocalCombatState:
                         else position[1]
                     ),
                 )
+                if isinstance(self.encounter.navigation, PathEngineNavigationMesh):
+                    return _lift_sunken_spawn(
+                        self.encounter.navigation, self.encounter.terrain,
+                        surface, projected,
+                    )
+                return surface
             except CollisionTerrainError:
                 if reference_position is not None:
                     return reference_position
@@ -12191,51 +12285,17 @@ class LocalCombatState:
         *,
         max_horizontal_snap: float = 1.5,
     ) -> tuple[float, float, float]:
-        """Place a drop on the killed monster's reachable walkable component.
-
-        The bounded snap keeps a grid cell from moving through a wall, across
-        a mesh gap, or onto a decorative island. If projection fails, keep the
-        drop at the monster's valid position.
-        """
+        """Place a drop on the killed monster's reachable walkable layer."""
 
         actor_id = int(actor_id)
-        fallback = self.monster_positions[actor_id]
-        navigation = self.encounter.navigation
-        terrain = self.encounter.terrain
-        snap_distance = max(0.0, float(max_horizontal_snap))
-
-        def ground(point, *, max_horizontal_distance=None):
-            projected = navigation.project_position(
-                point,
-                max_horizontal_distance=max_horizontal_distance,
-            )
-            if terrain is None:
-                vertical_offset = self.monster_navigation_offsets.get(
-                    actor_id, 0.0
-                )
-                return (
-                    projected[0],
-                    projected[1] + vertical_offset,
-                    projected[2],
-                )
-            surface = terrain.project_position(
-                projected,
-                reference_height=float(fallback[1]),
-            )
-            return _lift_sunken_spawn(navigation, terrain, surface)
-
-        try:
-            if not navigation.is_reachable(
-                fallback,
-                position,
-                max_horizontal_snap=snap_distance,
-            ):
-                return ground(fallback) if terrain is not None else fallback
-            return ground(position, max_horizontal_distance=snap_distance)
-        except NavigationError:
-            return fallback
-        except CollisionTerrainError:
-            return fallback
+        return ground_world_loot_position(
+            self.encounter,
+            self.monster_positions[actor_id],
+            position,
+            fallback_position=self.monsters[actor_id].position,
+            max_horizontal_snap=max_horizontal_snap,
+            vertical_offset=self.monster_navigation_offsets.get(actor_id, 0.0),
+        )
 
     def assign_template_teams(self, teams) -> None:
         """Give every monster of these templates (now or later) a team."""
