@@ -50,6 +50,13 @@ WORLD_LOOT_LOCK_WAIT_SECONDS: Final = max(
     0.01, float(os.environ.get("DSO_WORLD_LOOT_LOCK_WAIT_SECONDS", "0.2"))
 )
 _WORLD_LOOT_LOCK_SKIP_LOG_INTERVAL_SECONDS: Final = 2.0
+# Silver Essence and Shining Silver Essence are event ammunition in static.db4
+# and are authored with AutoPickUp=None. Let active Premium/Deluxe accounts
+# collect these event-only resources when they enter the regular pickup radius.
+_PREMIUM_EVENT_ESSENCE_ITEM_TEMPLATES = frozenset({
+    "e_ful_01_silver_essence_01",
+    "e_ful_02_shining_silver_essence_01",
+})
 
 
 class _WorldLootLockOwner:
@@ -2270,6 +2277,14 @@ class WorldService:
                         # Premium and Deluxe members automatically collect
                         # quest drops when they enter the normal pickup radius.
                         or (auto_pickup_quest_items and bool(drop.quest_id))
+                        # Full Moon's Silver Essence ammunition is authored
+                        # with AutoPickUp=None. Treat its two event essence
+                        # types as privileged pickups for active memberships.
+                        or (
+                            auto_pickup_quest_items
+                            and str(drop.item.template_id).casefold()
+                            in _PREMIUM_EVENT_ESSENCE_ITEM_TEMPLATES
+                        )
                     )
                     # Keys reach world loot only as event Loot-list drops
                     # (christmas sugar beets) and amphorae, authored to
