@@ -355,6 +355,7 @@ class ServerApplication:
         self.characters.social_chat_callback = (
             self.chat.refresh_social_memberships
         )
+        self.characters.character_identity_callback = self.chat.refresh_identity
         self.services: tuple[RakNetServer, ...] = (
             self.gateway,
             self.login,

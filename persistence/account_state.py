@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import threading
 
+from dso_server.persistence.account_registry import AccountRecord
 from dso_server.persistence.player_database import AsyncPlayerDatabase
 from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 
@@ -1563,6 +1564,33 @@ class AccountStateStore:
             self._database.queue_profile(saved.character_id, saved)
         if flush:
             self.flush()
+
+    def character_alteration_bookings(self, account: AccountRecord) -> int:
+        # The registry can reuse numeric IDs after deleting an account.
+        return self._database.character_alteration_bookings(
+            (account.account_id, account.created_at)
+        )
+
+    def grant_character_alteration_booking(
+        self, account: AccountRecord, booking_guid: bytes
+    ) -> None:
+        self._database.grant_character_alteration_booking(
+            (account.account_id, account.created_at), booking_guid
+        )
+
+    def apply_character_alteration(
+        self, account: AccountRecord, character_id: int, class_id: int, changes: dict
+    ) -> bool:
+        with self.lock:
+            # Drain earlier profile writes before updating the durable row.
+            self.flush()
+            document = self._database.apply_character_alteration(
+                (account.account_id, account.created_at), character_id, class_id, changes
+            )
+            if document is None:
+                return False
+            self.character_profiles[character_id] = _profile_from_document(document)
+            return True
 
     def put(
         self, state: AccountState, *, flush: bool = False,

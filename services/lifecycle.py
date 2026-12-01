@@ -1,6 +1,9 @@
 """Connection lifecycle, route arming, and map bootstrap."""
 
 from __future__ import annotations
+
+from dso_server.persistence.account_registry import UnknownAccountError
+from dso_server.persistence.character_roster import load_character_roster
 from dso_server.protocol.map_packets import client_area_ruleset
 
 from dso_server.runtime.context import *
@@ -11,7 +14,6 @@ from dso_server.runtime.gameplay_scheduler import (
     DEFAULT_GAMEPLAY_INITIALIZATION_WORKERS,
 )
 from dso_server.runtime.transport import Session
-from dso_server.persistence.character_roster import load_character_roster
 
 
 class LifecycleService:
@@ -657,6 +659,16 @@ class LifecycleService:
             )
         )
         selection.active_character_id = active
+        if s.account_id is not None and self.account_store is not None:
+            try:
+                account = self.account_registry.account_by_id(s.account_id)
+            except UnknownAccountError:
+                pass
+            else:
+                if not account.disabled:
+                    selection.character_alteration_bookings = (
+                        self.account_store.character_alteration_bookings(account)
+                    )
         # The payload carries one equipment list: the active character's.
         # Build it from the account store on every selection request. Gameplay
         # customization changes the inventory without changing the character

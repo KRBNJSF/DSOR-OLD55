@@ -926,6 +926,8 @@ class DispatchService:
             if self._send_character_operation_response(s, 5, character_id):
                 with s.flow_lock:
                     s.selected_character_id = character_id
+                    s.character_generation_active = False
+                    s.character_generation_editing_id = 0
                 # Operation 5 clears the client's stored destination while it
                 # enters the black transition state. The captured command
                 # 0x0070 supplies the next host and causes
@@ -979,6 +981,7 @@ class DispatchService:
                 already_sent = s.post_selection_tail_sent
                 leaving_editor = s.character_generation_active
                 s.character_generation_active = False
+                s.character_generation_editing_id = 0
             print(
                 "[DrasaCharacterService] accepted character cmd "
                 f"0x{command_id:04x} operation 2"

@@ -13,6 +13,7 @@ import struct
 from dso_server.protocol.character_selection import (
     BitReader,
     BitWriter,
+    CharacterRecord,
     CharacterSelectionError,
     IDENTITY_CAPTURE_TRANSFORM,
 )
@@ -28,6 +29,9 @@ COMMAND_ID = command_id("CharacterGenerationCommand", 0x0086)
 CLIENT_HEADER = b"\x8b" + struct.pack("<H", COMMAND_ID)
 SERVER_HEADER = b"\x84" + struct.pack("<H", COMMAND_ID)
 DEFAULT_GENERATION_REVISION = 1362
+CHARACTER_ALTERATION_FIELDS = (
+    "name", "gender", "hair_style", "beard_style", "body_style", "body_stature",
+)
 
 
 @dataclass(frozen=True)
@@ -89,12 +93,11 @@ def decode_character_generation(
 ) -> CharacterGeneration:
     if len(payload) < 4 or payload[:3] not in (CLIENT_HEADER, SERVER_HEADER):
         raise CharacterSelectionError("not a CharacterGenerationCommand")
-    # Client operations 1 and 3 both finish at bit offset 2 within their last
-    # byte. Runtime dispatch supplies the byte-rounded payload, so recover the
-    # six discarded padding bits when the RakNet bit length is unavailable.
+    # The editor's client operations finish at bit offset 2 within their last
+    # byte. Recover the padding when the RakNet bit length is unavailable.
     if bit_length is None:
         bit_length = len(payload) * 8
-        if payload[0] == 0x8B and payload[3] in (1, 3):
+        if payload[0] == 0x8B and payload[3] in (1, 3, 8, 10):
             bit_length -= 6
     reader = BitReader(payload[3:], bit_length - 24)
     operation = reader.read_uint8()
@@ -155,9 +158,10 @@ def encode_character_generation(
 
 
 def character_generation_editor_response(
-    *, locale: str, preview_id: int, andermant: int | None = None
+    *, locale: str, preview_id: int, andermant: int | None = None,
+    character: CharacterRecord | None = None,
 ) -> CharacterGeneration:
-    """Build retail operation 2, which opens and initializes the editor.
+    """Open the creation editor (2) or preload an existing character (9).
 
     ``fields_84[3]`` is the Andermant the editor shows. It must be the
     account's actual balance: the retail serializer only wrote a constant
@@ -171,12 +175,16 @@ def character_generation_editor_response(
         else max(0, int(andermant))
     )
     return CharacterGeneration(
-        operation=2,
-        class_id=0,
-        gender=0,
+        operation=9 if character is not None else 2,
+        class_id=character.class_id if character is not None else 0,
+        gender=character.gender if character is not None else 0,
+        character_id=character.character_id if character is not None else 0,
         field_7c=max(1, int(preview_id)),
-        hair_style=18,
-        beard_style=8,
+        hair_style=character.hair_style if character is not None else 18,
+        beard_style=character.beard_style if character is not None else 8,
+        body_style=character.body_style if character is not None else 0,
+        body_stature=character.body_stature if character is not None else 0,
+        name=character.name if character is not None else "",
         fields_84=(0, 0, 0, balance),
         transform=IDENTITY_CAPTURE_TRANSFORM,
         locale=str(locale),
@@ -191,10 +199,10 @@ def character_generation_result(
     character_id: int = 0,
     deny_reason: int = 0,
 ) -> CharacterGeneration:
-    """Return an operation 4 denial or operation 5 success from a request."""
+    """Return a denial (4), creation (5), or alteration (11) result."""
 
-    if operation not in (4, 5):
-        raise ValueError("character generation result must be operation 4 or 5")
+    if operation not in (4, 5, 11):
+        raise ValueError("character generation result must be operation 4, 5 or 11")
     return replace(
         request,
         operation=operation,

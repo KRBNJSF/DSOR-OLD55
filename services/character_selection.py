@@ -1,12 +1,17 @@
 """Character-selection flow and character creation."""
 
 from __future__ import annotations
-from dso_server.protocol.item_customization_protocol import item_tint
+
+import sqlite3
+
+from dso_server.persistence.account_registry import AccountRecord, UnknownAccountError
+from dso_server.protocol.character_generation import CHARACTER_ALTERATION_FIELDS
+from dso_server.protocol.character_selection import encode_player_deleted
 from dso_server.protocol.currency_protocol import STARTER_GOLD_UNITS
+from dso_server.protocol.item_customization_protocol import item_tint
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
-from dso_server.protocol.character_selection import encode_player_deleted
 
 
 class CharacterSelectionService:
@@ -395,6 +400,9 @@ class CharacterSelectionService:
         with s.flow_lock:
             if s.selected_character_id == character_id:
                 s.selected_character_id = None
+            if s.character_generation_editing_id == character_id:
+                s.character_generation_active = False
+                s.character_generation_editing_id = 0
         print(
             f"[DrasaCharacterService] deleted character {character_id} "
             f"({character.name!r}) for account {s.account_id} "
@@ -527,8 +535,9 @@ class CharacterSelectionService:
         return default_andermant
 
     def _open_character_generation_editor(
-            self, s: Session, *, reason: str, force: bool = False) -> bool:
-        """Send operation 2, which opens and initializes the client editor.
+            self, s: Session, *, reason: str, force: bool = False,
+            character: CharacterRecord | None = None) -> bool:
+        """Open the client editor for creation or an existing character.
 
         The client asks for this when the player clicks "create character".
         An account with no characters never gets that far -- there is no
@@ -547,26 +556,141 @@ class CharacterSelectionService:
                 return False
             s.character_generation_active = True
             s.character_generation_ocp_sent = False
-        with self.character_roster_lock:
-            preview_id = self._next_character_id()
+            s.character_generation_editing_id = (
+                character.character_id if character is not None else 0
+            )
+        if character is None:
+            with self.character_roster_lock:
+                preview_id = self._next_character_id()
+        else:
+            preview_id = character.character_id
         response = character_generation_editor_response(
             locale=self.character_selection.locale,
             preview_id=preview_id,
             andermant=self._resolve_editor_andermant(s),
+            character=character,
         )
         self._send_character_generation_packet(
             s, response, label="character-generation-editor"
         )
+        if character is not None:
+            self._send_character_generation_ocp(s)
         print(
             "[DrasaCharacterService] opened typed character-generation "
             f"editor (preview id {preview_id}; {reason})"
         )
         return True
 
+    def _character_alteration_account(
+        self, s: Session, character_id: int,
+    ) -> AccountRecord | None:
+        registry = getattr(self, "account_registry", None)
+        if registry is None or self.account_store is None or s.account_id is None:
+            return None
+        try:
+            account = registry.account_by_id(s.account_id)
+        except UnknownAccountError:
+            return None
+        if account.disabled or character_id not in account.character_ids:
+            return None
+        return account
+
+    def _open_character_alteration(self, s: Session, request: CharacterGeneration) -> None:
+        account = self._character_alteration_account(s, request.character_id)
+        if account is None or not self.account_store.character_alteration_bookings(account):
+            self._character_generation_denial(
+                s, request, "character alteration is unavailable for this character",
+                deny_reason=self.DENY_ALREADY_GENERATED,
+            )
+            return
+        with self.character_roster_lock:
+            character = next(
+                (entry for entry in self.character_selection.characters
+                 if entry.character_id == request.character_id),
+                None,
+            )
+            character = copy.deepcopy(character)
+        if character is None:
+            self._character_generation_denial(s, request, "character no longer exists")
+            return
+        self._open_character_generation_editor(
+            s, reason="character alteration", force=True, character=character,
+        )
+
+    def _save_character_alteration(
+        self, s: Session, request: CharacterGeneration, character_id: int,
+    ) -> None:
+        account = self._character_alteration_account(s, character_id)
+        if account is None:
+            self._character_generation_denial(s, request, "character is not owned by the account")
+            return
+        changes = {field: getattr(request, field) for field in CHARACTER_ALTERATION_FIELDS}
+        denial_reason = None
+        denial_code = self.DENY_UNKNOWN
+        try:
+            router = self.gameplay_router
+            manager = getattr(router, "instance_manager", None)
+            if any(
+                peer.connected and peer.gameplay_mode and not peer.gameplay_presence_departed
+                and getattr(peer.gameplay_character, "character_id", None) == character_id
+                for server in (self, router) if server is not None
+                for peer in server.session_snapshot()
+            ) or (manager is not None and character_id in manager.live_character_snapshot()):
+                raise ValueError("character is still in the game")
+
+            with self.character_roster_lock:
+                characters = self.character_selection.characters
+                character = next(
+                    (entry for entry in characters if entry.character_id == character_id),
+                    None,
+                )
+                if character is None or character.class_id != request.class_id:
+                    raise ValueError("character no longer matches the opened editor")
+                if any(
+                    entry.character_id != character_id
+                    and entry.name.casefold() == request.name.casefold()
+                    for entry in characters
+                ):
+                    denial_reason = "character name already exists"
+                    denial_code = self.DENY_NAME_EXISTS
+                elif not self.account_store.apply_character_alteration(
+                    account, character_id, request.class_id, changes,
+                ):
+                    denial_reason = "account has no character alteration bookings"
+                    denial_code = self.DENY_ALREADY_GENERATED
+                else:
+                    for key, value in changes.items():
+                        setattr(character, key, value)
+                    self.character_roster_revision += 1
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                denial_reason = "character name already exists"
+                denial_code = self.DENY_NAME_EXISTS
+            else:
+                denial_reason = str(exc)
+        except (ValueError, sqlite3.Error, TimeoutError) as exc:
+            denial_reason = str(exc)
+        if denial_reason is not None:
+            self._character_generation_denial(s, request, denial_reason, deny_reason=denial_code)
+            return
+
+        with s.flow_lock:
+            s.character_generation_active = False
+            s.character_generation_editing_id = 0
+        self._reencode_character_selection()
+        refresh_identity = getattr(self, "character_identity_callback", None)
+        if refresh_identity is not None:
+            refresh_identity(character_id)
+        self._send_character_generation_packet(
+            s, character_generation_result(request, operation=11, character_id=character_id),
+            label="character-alteration-saved",
+        )
+        self._send_character_selection(s, force=True)
+
     def _handle_character_generation(
             self, s: Session, payload: bytes) -> None:
         try:
-            request = decode_character_generation(payload)
+            request = decode_character_generation(payload, s.current_message_bit_length)
         except (ValueError, CharacterSelectionError) as exc:
             print(
                 "[DrasaCharacterService] rejected malformed "
@@ -574,17 +698,28 @@ class CharacterSelectionService:
             )
             return
 
+        if request.operation == 8 or (request.operation == 1 and request.character_id):
+            self._open_character_alteration(s, request)
+            return
         if request.operation == 1:
             self._open_character_generation_editor(
                 s, reason="client request", force=True
             )
             return
 
-        if request.operation != 3:
+        if request.operation not in (3, 10):
             print(
                 "[DrasaCharacterService] ignored unsupported "
                 f"CharacterGeneration operation {request.operation}"
             )
+            return
+
+        with s.flow_lock:
+            editing_id = s.character_generation_editing_id
+        if (editing_id or request.operation == 10) and (
+            not editing_id or request.character_id not in (0, editing_id)
+        ):
+            self._character_generation_denial(s, request, "character alteration target changed")
             return
 
         encoded_name = request.name.encode("utf-8", errors="strict")
@@ -604,7 +739,7 @@ class CharacterSelectionService:
                 deny_reason=self.DENY_NAME_INVALID,
             )
             return
-        if request.class_id not in CLASS_NAMES:
+        if not editing_id and request.class_id not in CLASS_NAMES:
             self._character_generation_denial(
                 s, request, f"unknown class id {request.class_id}"
             )
@@ -613,6 +748,9 @@ class CharacterSelectionService:
             self._character_generation_denial(
                 s, request, f"unknown gender id {request.gender}"
             )
+            return
+        if editing_id:
+            self._save_character_alteration(s, request, editing_id)
             return
         if not map_database_path(
             self.static_database_path, NEW_CHARACTER_GAMEPLAY_MAP

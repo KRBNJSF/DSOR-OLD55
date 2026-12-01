@@ -1,17 +1,29 @@
 """Real R225 CMS data -> durable booking -> native wire -> acknowledgement."""
+from contextlib import closing
 import json
 from dataclasses import replace
+import sqlite3
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
 from dso_server.protocol.command_ids import is_release225
-from dso_server.protocol.character_selection import BitWriter
+from dso_server.persistence.account_state import AccountStateStore
+from dso_server.persistence.character_roster import load_character_roster
+from dso_server.protocol.character_generation import (
+    CharacterGeneration, decode_character_generation, encode_character_generation,
+)
+from dso_server.protocol.character_selection import BitWriter, decode_character_selection
+from dso_server.protocol.gameplay_protocol import OCP_OFFER_REQUEST_COMMAND, decode_ocp_offer_batch
 from dso_server.protocol.inventory_codec import ItemInfo, INVENTORY_INFO_COMMAND
 from dso_server.protocol.player_init_protocol import MESSAGE_COMMAND
 from dso_server.protocol.reward_protocol import (
+    CHARACTER_ALTERATION_PRODUCT_KEY,
     NOTIFICATION_COMMAND, OCP_BOOKING_COMMAND, LOCAL_OCP_OFFERS, LOCAL_OCP_METHODS,
 )
-from dso_server.tests.test_admin_cms import cms, login, request
+from dso_server.runtime.transport import Session
+from dso_server.tests.test_admin_cms import cms, login, profile, request
 from dso_server.tests.test_admin_live import online, commands
 
 pytestmark = pytest.mark.skipif(not is_release225(), reason='requires R225 profile and installed data')
@@ -184,6 +196,94 @@ def test_ocp_booking_and_native_confirmation_do_not_crash_or_credit_twice(cms, o
     server._handle_notification_action(s, acknowledgement(notice))
     assert s.gameplay_currency_state.andermant == after
     assert cms.store.get(42).currency.andermant == after
+
+
+def test_character_change_purchase_and_editor_persist_across_characters(cms, online):
+    server, game = online
+    server.account_registry = cms.registry
+    game.account_id = cms.player.account_id
+    game.gameplay_persist_callback = lambda session, reason, flush: (
+        server._persist_gameplay_session(session, reason=reason, flush=flush)
+    )
+    # A second character on the account can use the order bought on the first.
+    second = replace(profile(44), name='SecondHero')
+    cms.store.put_profile(second, flush=True)
+    cms.registry.claim_character(cms.player.username, second.character_id)
+    server.character_selection.characters.append(load_character_roster(cms.store).characters[-1])
+
+    offer_request = b'\x8b' + OCP_OFFER_REQUEST_COMMAND.to_bytes(2, 'little') + b'\x00'
+    server._handle_ocp_offer_request(game, offer_request)
+    args, kwargs = game.send_reliable_ordered_split.call_args
+    offers = decode_ocp_offer_batch(args[0], kwargs['total_bit_length']).offers
+    offer = next(offer for offer in offers if offer.product_key == CHARACTER_ALTERATION_PRODUCT_KEY)
+    assert (offer.offer_id, offer.price, offer.currency_symbol) == (7, pytest.approx(1.00), '€')
+
+    writer = BitWriter()
+    writer.write_uint8(0x8b)
+    writer.write_bytes(OCP_BOOKING_COMMAND.to_bytes(2, 'little'))
+    writer.write_string(offer.product_key)
+    writer.write_string(LOCAL_OCP_METHODS[0].name)
+    booking = writer.finish()[0]
+    balance = game.gameplay_currency_state.andermant
+    game.account_id = None
+    with pytest.raises(ValueError, match='authenticated character'):
+        server._handle_ocp_booking(game, booking)
+    game.account_id = cms.player.account_id
+    server._handle_ocp_booking(game, booking)
+    notice = commands(game)[0].value.entries[0]
+    assert json.loads(notice.payload)['templates'] == 'characterStyleEdit'
+    assert json.loads(notice.payload)['rarities'] == 'None'
+    pending = dict(game.gameplay_timed_offer_purchases)
+    server._handle_notification_action(game, acknowledgement(notice))
+    assert game.gameplay_currency_state.andermant == balance
+    assert not game.gameplay_inventory.items
+
+    client = Session(('127.0.0.1', 49002), Mock())
+    client.account_id = cms.player.account_id
+    client.send_reliable_ordered = Mock()
+    client.send_multi_reliable_ordered = Mock()
+    selection = decode_character_selection(*server._account_selection_payload(client))
+    assert selection.character_alteration_bookings == 1
+    assert {entry.character_id for entry in selection.characters} == {42, 44}
+    with closing(AccountStateStore(cms.store.path)) as reopened:
+        assert reopened.character_alteration_bookings(cms.player) == 1
+
+    def edit(request):
+        payload, bits = encode_character_generation(request, server_to_client=False)
+        client.current_message_bit_length = bits
+        server._on_char_op(client, payload)
+        return decode_character_generation(*client.send_reliable_ordered.call_args.args[0])
+
+    save = CharacterGeneration(10, class_id=second.class_id, name='RenamedHero', hair_style=2)
+    assert edit(save).operation == 4
+    assert edit(CharacterGeneration(8, character_id=43)).operation == 4
+    opened = edit(CharacterGeneration(8, character_id=44))
+    assert (opened.operation, opened.character_id, opened.name) == (9, 44, second.name)
+    assert edit(replace(save, character_id=42)).operation == 4
+    assert edit(replace(save, name='adminhero')).deny_reason == server.DENY_NAME_EXISTS
+    assert cms.store.character_alteration_bookings(cms.player) == 1
+    assert edit(save).operation == 11
+    selection = decode_character_selection(*client.send_multi_reliable_ordered.call_args.args[0])
+    assert selection.character_alteration_bookings == 0
+    assert next(entry for entry in selection.characters if entry.character_id == 44).name == save.name
+    assert edit(save).operation == 4
+
+    # A retry after the grant committed but before its pending state was cleared
+    # must not restore a right that has already been used.
+    game.gameplay_timed_offer_purchases = pending
+    server._handle_notification_action(game, acknowledgement(notice))
+    with closing(AccountStateStore(cms.store.path)) as reopened:
+        assert reopened.character_alteration_bookings(cms.player) == 0
+        assert reopened.get_profile(44) == replace(second, name=save.name, hair_style=2)
+
+
+def test_character_change_rolls_back_booking_when_profile_write_fails(cms):
+    guid = uuid4().bytes
+    cms.store.grant_character_alteration_booking(cms.player, guid)
+    with pytest.raises(sqlite3.IntegrityError):
+        cms.store.apply_character_alteration(cms.player, 42, 1, {'name': 'AdminHero'})
+    assert cms.store.character_alteration_bookings(cms.player) == 1
+    assert cms.store.get_profile(42).name == 'PlayerHero'
 
 
 def test_reward_payload_publishes_only_final_stack_and_uint64_gold(online):

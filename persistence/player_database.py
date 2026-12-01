@@ -89,6 +89,15 @@ class AsyncPlayerDatabase:
                 account_id INTEGER PRIMARY KEY,
                 progress_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS character_alteration_bookings (
+                booking_guid BLOB PRIMARY KEY NOT NULL CHECK(length(booking_guid)=16),
+                account_id INTEGER NOT NULL,
+                account_created_at REAL NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0, 1))
+            );
+            CREATE INDEX IF NOT EXISTS character_alteration_bookings_available
+                ON character_alteration_bookings(account_id, account_created_at)
+                WHERE consumed=0;
             CREATE TABLE IF NOT EXISTS character_profiles (
                 character_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL COLLATE NOCASE,
@@ -125,6 +134,53 @@ class AsyncPlayerDatabase:
                 "unsupported player database schema version "
                 f"{version}; expected {PLAYER_DATABASE_SCHEMA_VERSION}"
             )
+
+    def character_alteration_bookings(self, account_key: tuple[int, float]) -> int:
+        with closing(self._connect()) as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM character_alteration_bookings "
+                "WHERE account_id=? AND account_created_at=? AND consumed=0",
+                account_key,
+            ).fetchone()[0]
+
+    def grant_character_alteration_booking(
+        self, account_key: tuple[int, float], booking_guid: bytes
+    ) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                "INSERT INTO character_alteration_bookings "
+                "(booking_guid, account_id, account_created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(booking_guid) DO NOTHING",
+                (booking_guid, *account_key),
+            )
+
+    def apply_character_alteration(
+        self, account_key: tuple[int, float], character_id: int, class_id: int,
+        changes: dict,
+    ) -> dict | None:
+        """Commit the editor fields and consume one booking together."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            consumed = connection.execute(
+                "UPDATE character_alteration_bookings SET consumed=1 WHERE rowid=("
+                "SELECT rowid FROM character_alteration_bookings "
+                "WHERE account_id=? AND account_created_at=? AND consumed=0 "
+                "ORDER BY rowid LIMIT 1)",
+                account_key,
+            ).rowcount
+            if not consumed:
+                return None
+            row = connection.execute(
+                "UPDATE character_profiles SET name=?, "
+                "profile_json=json_patch(profile_json, ?), updated_at=? "
+                "WHERE character_id=? AND class_id=? RETURNING profile_json",
+                (changes["name"], json.dumps(changes),
+                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 character_id, class_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("character no longer matches the opened editor")
+            return json.loads(row[0])
 
     def load_documents(self) -> tuple[dict[int, dict], dict[int, dict]]:
         """Load state and profile documents before gameplay starts."""

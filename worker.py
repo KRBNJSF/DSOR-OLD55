@@ -192,6 +192,7 @@ def main() -> int:
     )
 
     from dso_server.persistence.account_registry import AccountRegistry
+    from dso_server.protocol.character_generation import CHARACTER_ALTERATION_FIELDS
     from dso_server.services.character_server import CharacterServer
     from dso_server.app import PeriodicAccountSaver
     from dso_server.runtime.context import ACCOUNT_STATE_SAVE_INTERVAL_SECONDS
@@ -269,10 +270,20 @@ def main() -> int:
                 if operation == "ready":
                     response = {"ok": True}
                 elif operation == "arm":
+                    character = request.get("character")
+                    if character is not None:
+                        # A resident worker may have loaded the roster before
+                        # the character was edited in the parent process.
+                        with server.character_roster_lock:
+                            for entry in server.character_selection.characters:
+                                if entry.character_id == character.character_id:
+                                    for field in CHARACTER_ALTERATION_FIELDS:
+                                        setattr(entry, field, getattr(character, field))
+                                    break
                     server.arm_gameplay(
                         str(request["client_ip"]),
                         str(request["map_name"]),
-                        request.get("character"),
+                        character,
                         request.get("template_row_index"),
                         request.get("mount_ride"),
                         request.get("spawn_position"),

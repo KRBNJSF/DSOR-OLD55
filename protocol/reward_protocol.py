@@ -89,6 +89,9 @@ class OCPBookingReward:
     rarity: str = 'Common'
 
 
+CHARACTER_ALTERATION_PRODUCT_KEY = '7_characterStyleEdit_1.0000_0_NONE'
+
+
 # The client already has native payment packages for each plan duration.
 # Values are (membership tier, duration in days, notification item, quantity).
 MEMBERSHIP_PACKAGE_REWARDS = {
@@ -265,6 +268,8 @@ def resolve_ocp_booking_reward(
         raise ValueError(f'unsupported OCP payment method {payment_method!r}')
     if offer_id not in {offer.product_key for offer in LOCAL_OCP_OFFERS}:
         raise ValueError(f'unknown OCP offer {offer_id!r}')
+    if offer_id == CHARACTER_ALTERATION_PRODUCT_KEY:
+        return OCPBookingReward(offer_id, 'characterStyleEdit', 1, 'None')
     membership = MEMBERSHIP_PACKAGE_REWARDS.get(offer_id)
     if membership is not None:
         return OCPBookingReward(offer_id, membership[2], membership[3])
@@ -747,6 +752,7 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(87_052, 24.99, False, "€", "1_realCurrency_24000.0000_0_NONE", "", ""),
     OCPOffer(123_835, 49.99, False, "€", "1_realCurrency_48000.0000_0_NONE", "", ""),
     OCPOffer(123_880, 99.99, False, "€", "1_realCurrency_114000.0000_0_NONE", "", ""),
+    OCPOffer(7, 1.00, False, "€", CHARACTER_ALTERATION_PRODUCT_KEY, "", ""),
     # Native Premium and Deluxe subscriptions for 1, 3, 6, and 12 months.
     # All eight use the requested local development price of one euro.
     OCPOffer(180_289, 1.00, False, "€", "6_premiumgold_1.0000_1_MONTHS", "", ""),

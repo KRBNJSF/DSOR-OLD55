@@ -9,6 +9,7 @@ import time
 
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.protocol.reward_protocol import (
+    CHARACTER_ALTERATION_PRODUCT_KEY,
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
     decode_redeem_voucher_request, encode_redeem_voucher_response,
     membership_package_days,
@@ -551,16 +552,22 @@ class CommerceService:
         )
         with s.flow_lock:
             character = s.gameplay_character
+        alteration_available = CharacterService._character_alteration_account(
+            self, s, getattr(character, 'character_id', 0),
+        ) is not None
         class_name = CLASS_NAMES.get(
             getattr(character, "class_id", None), "",
         ).casefold()
         active_events = CharacterService._event_catalog(self).active_template_ids()
         offers = tuple(
             offer for offer in LOCAL_OCP_OFFERS
-            if (attire := MOON_ATTIRE_BY_PRODUCT.get(offer.product_key)) is None
-            or (
-                attire.event_id in active_events
-                and attire.item_for_class(class_name) is not None
+            if (offer.product_key != CHARACTER_ALTERATION_PRODUCT_KEY or alteration_available)
+            and (
+                (attire := MOON_ATTIRE_BY_PRODUCT.get(offer.product_key)) is None
+                or (
+                    attire.event_id in active_events
+                    and attire.item_for_class(class_name) is not None
+                )
             )
         )
         packet = encode_ocp_offer_batch(
@@ -589,7 +596,7 @@ class CommerceService:
 
     def _send_ocp_booking_notification(
             self, s: Session, instance_guid: bytes, reward) -> None:
-        entry = self._ocp_booking_notification(instance_guid, reward)
+        entry = CommerceService._ocp_booking_notification(instance_guid, reward)
         packet, packet_bits = encode_server_command_batch(
             (
                 ServerCommand(
@@ -612,6 +619,7 @@ class CommerceService:
                 'ocp-booking-notification'
             ),
         )
+
     def _handle_ocp_booking(self, s: Session, payload: bytes) -> None:
         request = decode_ocp_booking_request(payload)
         attire = MOON_ATTIRE_BY_PRODUCT.get(request.offer_id)
@@ -621,6 +629,12 @@ class CommerceService:
             raise ValueError("Moon attire offer is no longer active")
         with s.flow_lock:
             character = s.gameplay_character
+            if request.offer_id == CHARACTER_ALTERATION_PRODUCT_KEY and (
+                CharacterService._character_alteration_account(
+                    self, s, getattr(character, 'character_id', 0),
+                ) is None
+            ):
+                raise ValueError('character alteration requires an authenticated character')
             reward = resolve_ocp_booking_reward(
                 request.offer_id, request.payment_method,
                 class_id=getattr(character, "class_id", None),
@@ -633,7 +647,7 @@ class CommerceService:
         CharacterService._request_account_save(
             s, 'OCP booking created', flush=True
         )
-        self._send_ocp_booking_notification(s, instance_guid, reward)
+        CommerceService._send_ocp_booking_notification(self, s, instance_guid, reward)
         CharacterService._accept_gameplay_state_command(
             s, OCP_BOOKING_COMMAND
         )
@@ -743,6 +757,9 @@ class CommerceService:
             claims = dict(s.gameplay_timed_offer_purchases)
             if not claims.get(pending_key, 0):
                 return
+            parsed = parse_ocp_booking_pending_key(pending_key)
+            if parsed is None:
+                raise ValueError('invalid pending OCP booking key')
             if reward.offer_id in MOON_ATTIRE_BY_PRODUCT and (
                 s.gameplay_character is None
                 or claims[pending_key] != int(s.gameplay_character.character_id)
@@ -801,6 +818,13 @@ class CommerceService:
                     CURRENCY_CHANGED_COMMAND, currency,
                     target_actor_id,
                 ))
+            elif reward.offer_id == CHARACTER_ALTERATION_PRODUCT_KEY:
+                account = CharacterService._character_alteration_account(
+                    self, s, character.character_id,
+                )
+                if account is None:
+                    raise ValueError('character alteration requires an authenticated character')
+                self.account_store.grant_character_alteration_booking(account, parsed[0])
             else:
                 if inventory is None:
                     raise ValueError('player inventory is not initialized')
@@ -829,13 +853,11 @@ class CommerceService:
                         target_actor_id,
                     ),
                 ))
-            parsed = parse_ocp_booking_pending_key(pending_key)
-            if parsed is None:
-                raise ValueError('invalid pending OCP booking key')
             claims.pop(pending_key, None)
             claims[ocp_booking_completed_key(parsed[0])] = 1
-            packet, packet_bits = encode_server_command_batch(
-                tuple(commands), include_terminator=True
+            packet, packet_bits = (
+                encode_server_command_batch(tuple(commands), include_terminator=True)
+                if commands else (b'', 0)
             )
             s.gameplay_currency_state = currency
             s.gameplay_inventory = inventory
@@ -844,15 +866,16 @@ class CommerceService:
         CharacterService._request_account_save(
             s, 'OCP booking settled', flush=True
         )
-        s.send_reliable_ordered_split(
-            packet,
-            total_bit_length=packet_bits,
-            track=True,
-            label_prefix=(
-                'ocp-booking-settlement-'
-                'ocp-booking-settlement'
-            ),
-        )
+        if packet:
+            s.send_reliable_ordered_split(
+                packet,
+                total_bit_length=packet_bits,
+                track=True,
+                label_prefix=(
+                    'ocp-booking-settlement-'
+                    'ocp-booking-settlement'
+                ),
+            )
         if membership_status is not None and s.gameplay_presence_callback is not None:
             s.gameplay_presence_callback(s, ("status_effects", (membership_status,)))
         if membership_plan is not None:
@@ -1202,7 +1225,7 @@ class CommerceService:
                 )
                 return
             if action.subtype == 1:
-                self._settle_ocp_booking(s, pending_key, reward)
+                CommerceService._settle_ocp_booking(self, s, pending_key, reward)
             else:
                 with s.flow_lock:
                     claims = dict(s.gameplay_timed_offer_purchases)
