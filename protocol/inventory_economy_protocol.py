@@ -1029,7 +1029,8 @@ def _item_economy_row(path: str, template_id: str) -> dict[str, object]:
     try:
         row = database.execute(
             "SELECT Id, ItemCategory, BaseValue, VCSellFactor, "
-            "PriceVC, PriceRC, PriceGC, SlotType "
+            "PriceVC, PriceRC, PriceGC, SlotType, RequiredLevel, "
+            "BaseEnchantments "
             "FROM _Template_Item WHERE Id=?",
             (template_id,),
         ).fetchone()
@@ -1040,17 +1041,247 @@ def _item_economy_row(path: str, template_id: str) -> dict[str, object]:
         database.close()
 
 
+@lru_cache(maxsize=64)
+def _item_sell_economy_tables(path: str) -> dict[str, object]:
+    """Load client-authored sale curves and rarity multipliers."""
+
+    database = _open_database(path)
+    try:
+        dynamic_levels = {
+            int(row["Level"]): {
+                "vc": float(row["VirtualCurrencyCostMultiplier"] or 0.0),
+                "value": float(row["ItemLevelValueProgression"] or 0.0),
+            }
+            for row in database.execute(
+                "SELECT Level, VirtualCurrencyCostMultiplier, "
+                "ItemLevelValueProgression FROM _Template_DynamicLevelCosts"
+            )
+        }
+        globals_row = database.execute(
+            "SELECT RaritySellFactorUncommon, RaritySellFactorMagic, "
+            "RaritySellFactorRare, RaritySellFactorEpic, "
+            "RaritySellFactorUnique FROM _Globals LIMIT 1"
+        ).fetchone()
+        if globals_row is None:
+            raise ValueError("static database has no _Globals row")
+        rarity_sell_factors = (0.0, *(
+            max(0.0, float(globals_row[index] or 0.0))
+            for index in range(5)
+        ))
+        enchantment_tiers = {
+            int(row["Tier"]): dict(row)
+            for row in database.execute(
+                "SELECT * FROM _Template_EnchantmentTiers"
+            )
+        }
+        return {
+            "dynamic_levels": dynamic_levels,
+            "rarity_sell_factors": rarity_sell_factors,
+            "enchantment_tiers": enchantment_tiers,
+        }
+    finally:
+        database.close()
+
+
+def _client_round_nonnegative(value: float) -> int:
+    """Match the client's nonnegative ``value + 0.5`` integer conversion."""
+
+    return max(0, int(float(value) + 0.5))
+
+
+def _level_economy_value(
+    dynamic_levels: dict[int, dict[str, float]], level: int, field: str,
+) -> float:
+    if not dynamic_levels:
+        return 0.0
+    clamped_level = min(max(dynamic_levels), max(min(dynamic_levels), int(level)))
+    return float(dynamic_levels[clamped_level].get(field, 0.0))
+
+
+def _rarity_sell_factor(profile: dict[str, object], rarity: int) -> float:
+    factors = profile["rarity_sell_factors"]
+    index = max(0, int(rarity))
+    return float(factors[index]) if index < len(factors) else 0.0
+
+
+def _enchantment_vc_value(
+    profile: dict[str, object],
+    row: dict[str, object],
+    *,
+    rarity: int,
+    tier: int,
+    roll: float,
+) -> int:
+    minimum = max(0.0, float(row.get("MinVCValue") or 0.0))
+    maximum = max(minimum, float(row.get("MaxVCValue") or minimum))
+    if bool(row.get("UseRarityFactor")):
+        tier_row = profile["enchantment_tiers"].get(int(tier))
+        rarity_names = (
+            "Common", "Uncommon", "Magic", "Rare", "Epic", "Unique",
+        )
+        if tier_row is not None and 0 <= int(rarity) < len(rarity_names):
+            rarity_name = rarity_names[int(rarity)]
+            minimum_factor = max(
+                0.0, float(tier_row.get(f"MinPowerFactor{rarity_name}") or 0.0)
+            )
+            maximum_factor = max(
+                minimum_factor,
+                float(tier_row.get(f"MaxPowerFactor{rarity_name}") or 0.0),
+            )
+            # The client rounds each rarity-scaled endpoint before it
+            # interpolates the modifier's current value between them.
+            minimum = _client_round_nonnegative(minimum * minimum_factor)
+            maximum = _client_round_nonnegative(maximum * maximum_factor)
+    fraction = min(1.0, max(0.0, float(roll)))
+    return _client_round_nonnegative(minimum + (maximum - minimum) * fraction)
+
+
 def item_sell_value(
     static_database_path: str | Path, item: ItemInfo, amount: int,
 ) -> int:
-    row = _item_economy_row(
-        str(Path(static_database_path)), item.template_id
+    path = str(Path(static_database_path))
+    row = _item_economy_row(path, item.template_id)
+    unit_vc_price = max(0, int(row.get("PriceVC") or 0))
+    sell_factor = max(0.0, float(row.get("VCSellFactor") or 0.0))
+    try:
+        profile = _item_sell_economy_tables(path)
+    except (sqlite3.OperationalError, ValueError):
+        # Older server databases lack these client progression tables.
+        if not unit_vc_price:
+            unit_vc_price = max(0, int(row.get("BaseValue") or 0))
+        return _client_round_nonnegative(unit_vc_price * sell_factor) * int(amount)
+
+    dynamic_levels = profile["dynamic_levels"]
+    rarity = max(0, int(item.field_08))
+    rarity_factor = _rarity_sell_factor(profile, rarity)
+    item_level = max(1, int(item.item_level))
+    upgrade_level_delta = max(
+        0,
+        item_level - int(item.upgrade_base_level)
+        if int(getattr(item, "upgrade_base_level", 0)) > 0
+        else int(item.field_04),
     )
-    unit_value = max(0, int(row.get("PriceVC") or 0))
-    if not unit_value:
-        unit_value = max(0, int(row.get("BaseValue") or 0))
-    factor = max(0.0, float(row.get("VCSellFactor") or 0.0))
-    return max(0, round(unit_value * factor)) * int(amount)
+    max_level = max(dynamic_levels) if dynamic_levels else item_level
+    item_level = min(item_level, max_level)
+    socketed_gem_value = 0
+    for gem_template_id in getattr(item, "socketed_templates", ()):
+        try:
+            gem_row = _item_economy_row(path, str(gem_template_id))
+        except ValueError:
+            continue
+        socketed_gem_value += max(0, int(gem_row.get("PriceVC") or 0))
+
+    # The retail client scales equipment value by level and rarity, then adds
+    # the live VC value of its modifiers before applying VCSellFactor.
+    if unit_vc_price > 0 and str(row.get("SlotType") or "") not in {
+        "", "AmmoSlot", "ConsumableSlot",
+    } and dynamic_levels:
+        required_level = max(1, int(row.get("RequiredLevel") or 1))
+        base_level_ratio = (
+            _level_economy_value(dynamic_levels, item_level, "vc")
+            / max(0.000001, _level_economy_value(
+                dynamic_levels, required_level, "vc"
+            ))
+        )
+        modifier_value = 0.0
+        from dso_server.gameplay.item_random import (
+            deterministic_base_enchantment_rolls,
+        )
+
+        base_rolls = deterministic_base_enchantment_rolls(
+            int(getattr(item, "field_18", 0))
+        )
+        modifiers: list[tuple[str, int, float, bool, int]] = []
+        for base_id in (
+            token.strip()
+            for token in str(row.get("BaseEnchantments") or "").split(";")
+            if token.strip()
+        ):
+            base_row = _enchantment_economy_row(path, base_id)
+            if not base_row:
+                continue
+            has_range = "|" in str(base_row.get("Modifiers") or "")
+            uses_tier_factor = bool(base_row.get("UseRarityFactor"))
+            # Identified base modifiers have a concrete seeded tier roll
+            # even when their authored stat is fixed. Unidentified items
+            # retain the visible template value for those fixed modifiers.
+            needs_base_roll = has_range or (
+                uses_tier_factor and not item.field_3c
+            )
+            base_roll = next(base_rolls) if needs_base_roll else 0.0
+            modifiers.append((
+                base_id, max(0, int(item.field_38)), base_roll, True,
+                item_level,
+            ))
+        # Identification hides random modifier details in the tooltip, but
+        # the client still values those stored modifiers when selling.
+        modifiers.extend(
+            (
+                str(enchantment.template_id),
+                max(0, int(enchantment.field_08)),
+                float(enchantment.value),
+                False,
+                max(1, int(enchantment.field_0c)),
+            )
+            for enchantment in item.enchantments
+        )
+        for template_id, tier, roll, is_base, origin_level in modifiers:
+            enchantment_row = _enchantment_economy_row(path, template_id)
+            if not enchantment_row:
+                continue
+            if (
+                is_base
+                and item.field_3c
+                and "|" not in str(enchantment_row.get("Modifiers") or "")
+            ):
+                # A fixed base modifier has no rolled value range in the
+                # client, so Modifier::CalculateModifierVCValue returns its
+                # authored minimum VC value directly.
+                modifier_vc = max(
+                    0, int(enchantment_row.get("MinVCValue") or 0)
+                )
+            else:
+                modifier_vc = _enchantment_vc_value(
+                    profile, enchantment_row, rarity=rarity, tier=tier,
+                    roll=roll,
+                )
+                if item.field_3c and not is_base:
+                    # The retail tooltip values a hidden random roll at half
+                    # of its identified modifier value until the item is
+                    # identified.
+                    modifier_vc *= 0.5
+            reference_level = max(
+                1, int(enchantment_row.get("ScaleReferenceLevel") or 1)
+            )
+            max_origin_level = max(
+                1, int(enchantment_row.get("MaxOriginItemLevel") or item_level)
+            )
+            modifier_level = min(
+                max_level, upgrade_level_delta + min(origin_level, max_origin_level)
+            )
+            modifier_level_ratio = (
+                _level_economy_value(dynamic_levels, modifier_level, "vc")
+                / max(0.000001, _level_economy_value(
+                    dynamic_levels, reference_level, "vc"
+                ))
+            )
+            modifier_value += modifier_vc * modifier_level_ratio
+
+        total = (
+            unit_vc_price * base_level_ratio * rarity_factor
+            + (rarity_factor + 1.0) * modifier_value
+            + socketed_gem_value
+        ) * sell_factor
+    else:
+        # Non-equipment follows the client's item-level value progression path.
+        total = (
+            unit_vc_price
+            + _level_economy_value(dynamic_levels, item_level, "value")
+            * rarity_factor
+            + socketed_gem_value
+        ) * sell_factor
+
+    return _client_round_nonnegative(total) * max(0, int(amount))
 
 
 def item_salvage_value(
@@ -1077,7 +1308,8 @@ def _enchantment_economy_row(path: str, template_id: str) -> dict[str, object]:
     database = _open_database(path)
     try:
         row = database.execute(
-            "SELECT Id, MinVCValue, MaxVCValue "
+            "SELECT Id, MinVCValue, MaxVCValue, UseRarityFactor, "
+            "ScaleReferenceLevel, MaxOriginItemLevel, Modifiers "
             "FROM _Template_Enchantment WHERE Id=?",
             (template_id,),
         ).fetchone()
