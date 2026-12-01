@@ -436,7 +436,7 @@ class EventCatalog:
     ) -> bool:
         if player_level < definition.required_level:
             return False
-        if not definition.event_ids:
+        if not definition.only_during_event or not definition.event_ids:
             return True
         active = self.active_template_ids(now)
         return bool(definition.event_ids & active)
@@ -1776,7 +1776,10 @@ def _load_catalog(
         travel_items[item_id] = definition
         if event_ids:
             target_key = _map_key(target)
-            map_requirements.setdefault(target_key, set()).update(event_ids)
+            # EventId records seasonal ownership. Only the explicit
+            # OnlyActiveDuringEvent flag makes travel or map access seasonal.
+            if definition.only_during_event:
+                map_requirements.setdefault(target_key, set()).update(event_ids)
             for event_id in event_ids:
                 event_collectible_maps.setdefault(event_id, set()).add(
                     target_key
