@@ -57,6 +57,7 @@ from dso_server.protocol.gameplay_protocol import (
     USE_STICKER_BOOK_ITEM_COMMAND,
     GUILD_MOTD_REQUEST_COMMAND,
     CHAT_CLIENT_LOGGED_IN_COMMAND,
+    CHAT_ERROR_REPORT_COMMAND,
     CLIENT_AVERAGE_FRAME_INFO_COMMAND,
     CLIENT_LOG_EVENT_COMMAND,
     CLIENT_CURRENT_POSITION_FRAME_INFO_COMMAND,
@@ -816,6 +817,15 @@ class DispatchService:
                 CLIENT_LOG_EVENT_COMMAND, CLIENT_CURRENT_POSITION_FRAME_INFO_COMMAND,
             }:
                 self._handle_simple_gameplay_command(s, payload, command_id)
+            elif command_id == CHAT_ERROR_REPORT_COMMAND:
+                # The client reports its own chat failures (channel not joined,
+                # recipient offline). There is nothing to apply server-side and
+                # it is not a server fault, so keep it off the ERROR path that
+                # is reserved for commands this build genuinely cannot serve.
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] noted client chat error "
+                    f"report; payload={payload.hex()}"
+                )
             else:
                 registered_names = command_names(command_id)
                 command_label = (

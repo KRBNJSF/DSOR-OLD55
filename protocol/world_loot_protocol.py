@@ -469,6 +469,7 @@ class StaticLootCache:
     appearance_rows: tuple[dict[str, object], ...]
     currency_factors: dict[int, float]
     difficulty_stack_factors: dict[int, tuple[float, float]]
+    difficulty_drop_factors: dict[int, tuple[float, float]]
     enchantments_by_id: dict[str, LootEnchantmentDefinition]
     random_enchantments: tuple[LootEnchantmentDefinition, ...]
     rarity_weights_by_difficulty: dict[
@@ -778,6 +779,35 @@ def _load_static_loot_cache(
                 """
             ).fetchall()
         }
+        difficulty_drop_factors = {}
+        if compat.has_columns(
+            database,
+            "_Template_DifficultyFactors",
+            "ChanceMultiplier",
+            "PrivilegedLootDrop",
+        ):
+            difficulty_drop_factors = {
+                int(row["Id"]): (
+                    max(
+                        0.0,
+                        float(
+                            row["ChanceMultiplier"]
+                            if row["ChanceMultiplier"] is not None else 1.0
+                        ),
+                    ),
+                    max(
+                        0.0,
+                        float(
+                            row["PrivilegedLootDrop"]
+                            if row["PrivilegedLootDrop"] is not None else 1.0
+                        ),
+                    ),
+                )
+                for row in database.execute(
+                    "SELECT Id, ChanceMultiplier, PrivilegedLootDrop "
+                    "FROM _Template_DifficultyFactors"
+                ).fetchall()
+            }
         enchantments = {}
         # The legacy build has no enchantment-affinity columns; the helpers
         # below already read an absent value as "no affinity".
@@ -967,6 +997,7 @@ def _load_static_loot_cache(
         appearance_rows=appearance_rows,
         currency_factors=currency_factors,
         difficulty_stack_factors=difficulty_stack_factors,
+        difficulty_drop_factors=difficulty_drop_factors,
         enchantments_by_id=enchantments,
         random_enchantments=random_enchantments,
         rarity_weights_by_difficulty=rarity_weights_by_difficulty,
@@ -2826,19 +2857,30 @@ def generate_monster_loot(
             row = database.items_by_id.get(str(template_id))
             if row is None:
                 raise ValueError(f"event loot {template_id!r} is not an item")
+            item_category = str(row.get("ItemCategory") or "General")
             rarity_name = str(row.get("DefaultRarity") or "Common")
+            # Event ingredients can have a visual Rare/Epic rarity without
+            # being equipment. Only equipment categories may enter the
+            # random-enchantment path.
+            equipment_rarity = (
+                EQUIPMENT_RARITIES.index(rarity_name)
+                if (
+                    item_category in EQUIPMENT_ITEM_CATEGORIES
+                    and rarity_name in EQUIPMENT_RARITIES
+                )
+                else 0
+            )
             specifications.append((
                 LootItemDefinition(
                     str(template_id),
-                    str(row.get("ItemCategory") or "General"),
+                    item_category,
                     str(row.get("AutoPickUp") or "None"),
                     "0", "0", "",
                 ),
                 max(1, int(amount)),
                 1,
                 "",
-                EQUIPMENT_RARITIES.index(rarity_name)
-                if rarity_name in EQUIPMENT_RARITIES else 0,
+                equipment_rarity,
             ))
 
         # PW fragments and the event/PW/world-boss crafting cores are

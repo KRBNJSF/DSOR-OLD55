@@ -87,7 +87,7 @@ export function activationWizard(items, revision) {
           title="${esc(entry.item.name || entry.item.template_id)} · ${label[entry.state]}">${position + 1}</button></li>`).join("")}</ol>
       ${facts([
         ["Template", `<code>${esc(item.template_id)}</code>`],
-        ["Run", item.event_id ? `Reactivates instance ${esc(item.event_id)} (keeps player progress)` : "New run (fresh player progress)"],
+        ["Run", item.event_id ? `Starts a fresh run on instance ${esc(item.event_id)}` : "New run (fresh player progress)"],
         ["Levels", `${esc(item.min_level)}–${esc(item.max_level)}`],
         ["Status effects", esc(listText(item.status_effects))], ["Progress bars", esc(listText(item.progress_bars))]
       ])}
@@ -182,7 +182,7 @@ export async function eventsPage(route) {
   const selectable = event => event.manageable && event.state === "expired" && !running.has(event.template_id);
   const anySelectable = data.rows.some(selectable);
   return {
-    title: "Events", description: "Manage active game events and retained event runs.", breadcrumbs: [["Administration", "status"], ["Events"]],
+    title: "Events", description: "Manage active and inactive game event runs.", breadcrumbs: [["Administration", "status"], ["Events"]],
     actions: link("Add event", "events/new", {}, "button"),
     html: stats([["Active", data.counts.active], ["Upcoming", data.counts.upcoming], ["Inactive", data.counts.expired]]) +
       collectionWorkspace(toolbar(route, "Search event name, template or ID", filter),
@@ -197,7 +197,7 @@ export async function eventsPage(route) {
         `${event.min_level}–${event.max_level}`,
         event.manageable && event.state !== "expired" ? `<button type="button" class="secondary" data-deactivate="${event.event_id}">Deactivate</button>` : ""
       ]), "No events match this search.") + refreshHelp, pager(data, route), data.total,
-        "Active and retained event runs. Selected inactive events can be restarted.")),
+        "Active and inactive event runs. Restarting clears event progress, event quests and their map unlocks; claimed rewards and achievements remain.")),
     mount() {
       bindSearch(route);
       $("#event-state").addEventListener("change", event => navigate(route.path, {...route.params, state: event.target.value, offset: 0}));
@@ -221,7 +221,7 @@ export async function eventsPage(route) {
       });
       for (const button of document.querySelectorAll("[data-deactivate]")) button.addEventListener("click", async () => {
         const event = data.rows.find(row => String(row.event_id) === button.dataset.deactivate);
-        const reason = await confirmAction("Deactivate event?", `${event.name} / Instance ${event.event_id}. Removes this run from active events; player progress and claimed rewards are kept.`, "Deactivate");
+        const reason = await confirmAction("Deactivate event?", `${event.name} / Instance ${event.event_id}. Resets event progress, event quests and their map unlocks; claimed rewards and achievements are kept.`, "Deactivate");
         if (reason === null) return;
         button.disabled = true;
         try {
@@ -258,7 +258,7 @@ export async function eventPage(route) {
   if (event.manageable) {
     const hasEnding = enable || event.state === "active";
     result.html += `<form id="event-action" class="form-page"><h2>${enable ? "Activate event" : "Manage event"}</h2>
-      <p class="muted">${enable ? "Reactivating keeps this instance's player progress, participation and claimed rewards. Use Add event to start a fresh run." : "Changing the end date or deactivating keeps this instance's player progress, participation and claimed rewards."}</p>
+      <p class="muted">${enable ? "Starting this run resets event progress, event quests and their map unlocks. Claimed rewards and achievements remain." : "Deactivating resets event progress, event quests and their map unlocks. Claimed rewards and achievements remain."}</p>
       ${hasEnding ? endingControls(enable ? null : event) : ""}
       ${refreshHelp}<p id="form-error" class="error-text" role="alert"></p>
       <div class="form-actions">${event.state === "active" ? '<button type="submit" value="schedule">Save end date</button>' : ""}
@@ -273,7 +273,7 @@ export async function eventPage(route) {
         try {
           const ending = operation === "deactivate" ? {} : readEnding(form);
           const label = operation === "schedule" ? "Save end date" : verb;
-          const reason = await confirmAction(`${label}?`, `${event.name} / Instance ${event.event_id}. ${operation === "deactivate" ? "Removes this run from active events." : endingDescription(ending)}`, label);
+          const reason = await confirmAction(`${label}?`, `${event.name} / Instance ${event.event_id}. ${operation === "deactivate" ? "Resets event progress, event quests and their map unlocks; claimed rewards and achievements remain." : operation === "activate" ? "Starts a fresh run and resets event progress, event quests and their map unlocks; claimed rewards and achievements remain." : endingDescription(ending)}`, label);
           if (reason === null) return;
           const response = await api(`/api/events/${event.event_id}/${operation}`, {
             revision: event.revision, reason, ...ending

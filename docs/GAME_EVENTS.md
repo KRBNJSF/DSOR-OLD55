@@ -24,6 +24,24 @@ Optional controls are:
 - `collectible_drop_chance` and `collectible_amount`: base drop controls.
 - `collectible_maps` and `collectible_ranks`: additional server restrictions.
 
+`collectible_drop_chance` governs **every** path that can drop the event's
+progress collectible, not just the event roll:
+
+- `EventCatalog.collectible_drops` rolls it for kills.
+- The map's authored loot table (`data/catalogs/event_loot.json` → `map_loot`)
+  also drops progress items — the New Moon dungeons author them at 100% — and
+  the kill pipeline applies the configured chance to those entries as well
+  (`EventCatalog.collectible_drop_chances` in `services/loot_presence.py`).
+  Only the chance is replaced; the table keeps its difficulty-scaled stack.
+- A kill takes an item from exactly one of those two paths:
+  `EventCatalog.map_loot_item_ids` reports the items the map table *declares*
+  for that kill (not the ones it happened to roll), and the event roll skips
+  them. Without that, a failed map-table roll let the event roll drop the same
+  item again and the configured chance silently doubled.
+
+Map chests (amphorae) still drop the collectible outright: that is authored
+chest loot, not a kill roll.
+
 Set `DSO_EVENT_SCHEDULE` to load a different schedule file.
 
 ## Runtime behavior
@@ -33,11 +51,60 @@ Character selection and map initialization send typed `EventUpdate`,
 `ActiveEvents` refreshes receive the same current snapshots, while
 `SetEventParticipation` changes and persists the character's preference.
 
+### Live progress push
+
+A collectible pickup advances progress and then sends, in this order, a
+one-entry `EventUpdateCommand` (`0x00dc`), `EventProgressChangedCommand`
+(`0x00e0`, four u32 words: event id, amount, item tier, currency tier), a full
+`EventProgressInfoCommand` (`0x00df`) snapshot and a full
+`EventParticipationInfoCommand` (`0x00de`) snapshot on the transaction
+reliable channel.
+
+Every one of those commands carries an actor id that the client resolves
+through its own actor manager. The client rejects an id it has not spawned
+with `Received <Command> with unknown actor id (<id>)!` and drops the whole
+command, so these pushes must name the local player's map actor — the same
+value map initialization passes — and not `LOCAL_PLAYER_ACTOR_ID` (`1`), which
+inventory-style commands tolerate. Sending `1` here was the reason the Events
+window kept the amount it received at map bootstrap until the next map change;
+`CharacterService._inventory_actor_id(s)` is the helper that yields the map
+actor id. The `ActiveEvents` handler and the CMS event refresh use the same
+value, and the `ActiveEvents` request is logged so a window reopen can be told
+apart from a live push.
+
 The number before `/` in `EventCollectibles` is the progress represented by a
 single drop. Monster drops also apply every active authored
 `DropAmount:<value>,relative|absolute,<item>` status modifier, including `$N`
 parameters supplied by the concrete status-effect instance. Event collectibles
 remain character-bound because they use the existing per-session loot allocator.
+Release 225 stores a single event's collectibles and rewards directly on its
+`_Template_Events` row; when `_Template_EventProgressBar` is absent, that row is
+loaded as the event's progress bar.
+The New Moon white and black realm portals are scoped to their respective
+`e-new-02-witch-06a-n` and `e-new-02-witch-06b-n` quest states. Their shared
+map-event runtime does not reveal a portal to a character who has not reached
+that quest, and direct map travel checks the same requirement. Each realm's
+R225 `MapConfig.KeyId` also requires one `e_new_01_scroll_fairy_fire_buff_01`;
+`e_new_01_teleport_01` only travels from Kingshill to the New Moon city.
+
+New Moon progress items drop from ordinary and elite mobs in the Blackborg
+city and both queen realms. Painful through Infernal III use the supplied
+normal/elite ranges; Normal, Infernal IV and Bloodshed extend that progression
+as authored in `data/catalogs/event_loot.json`. Karabossa and Magotina each
+drop `225 * (difficulty + 1)` progress: 225 on Normal and 1,800 on Infernal IV.
+
+### Quest rewards that are event progress
+
+Retail authors some quest rewards as the running event's collectible: the New
+Moon proof quests (`e-new-02-witch-proof-01-n-re`, `-02-n-re`) reward five
+`e_new_02_progress_item` per class. That reward is progress, not loot, so
+`_quest_grant_rewards` routes any authored reward the catalog lists as an
+event collectible through `gameplay_event_progress_callback` — the same call
+world-loot pickups use — and only delivers what the callback refused. The
+callback refuses when no event that owns the collectible is active, so the
+item still reaches the bag out of season. Across the shipped `quests.xml`
+`e_new_02_progress_item` is the only loot reward that is an event collectible,
+which keeps the split inert for every other quest.
 
 Crossing a reward threshold is atomic in character state. Item rewards use the
 normal inventory delivery and item-received notifications; class-conditioned
@@ -266,3 +333,62 @@ Density pools exclude bosses and boss staging actors, including when a wave
 selector contains them. Fixed spawn points retain their event gates. See
 [BOSS_SPAWNS.md](BOSS_SPAWNS.md) for the duplication investigation, authored boss
 coordinates, and population regressions.
+
+### Authored elite ranks
+
+Two independent rules used to erase every Guardian, Champion and Leader from an
+event map.
+
+`_Instance_SpawnArea.MaxChampionSpawn` names how many of a volume's actors are
+the champion variant of its list; only the `f4201_pve` special case honoured it.
+Every other champion volume — including the New Moon city's eight night volumes
+and eight day volumes — spawned its ordinary pool only.
+`_SPAWN_AREA_CHAMPION_TEMPLATES` binds a map's champion volumes to the actor
+they should place (`e_new_02_hg_champion_stonegolem_01` for the city), and the
+materializer promotes up to `MaxChampionSpawn` positions per volume. The
+binding stays explicit: 102 shipped maps carry champion volumes, most of them
+for scaling variants whose retail SpawnList membership is not exported, so a
+guessed champion would add elite ranks across a hundred dungeons at once.
+
+Separately, the encounter builder demotes authored elite ranks to ordinary
+monsters at `scaling_difficulty == 0`, because normal difficulty has no
+scaling Guardian/Champion/Leader variants. `*_event` ranks are the exception:
+event maps author their population as elite by design, so
+`_authored_event_elite` keeps `champion_event`, `guardian_event` and
+`leader_event` intact at every difficulty. Without it the promoted champions
+were still serialized as `monster` with an empty `rank_id` and `field_e4`, which
+is the flag the client reads to draw the rank ring.
+
+The New Moon city's Guardians and Leaders are not part of the permanent
+population: they are the proof-wave encounters. `_Instance_SpawnPoint` rows 21-30,
+34-39 sit behind `e_new_02_w_a_start_clear_area_01..03`,
+`e_new_02_w_a_start_kill_leader`, `e_new_02_w_b_start_leader_roots_01..03` and
+`e_new_02_w_b_start_guardian_roots`, and those map-local events start from
+`PlayerEnteredMap` / `MonstersEliminated` / `PlayerInteractedProp` rules gated on
+`e-new-02-witch-proof-01-n-re` and `-02-n-re`. Those two quests require both
+`e-new-02-witch-06a-n` and `e-new-02-witch-06b-n` to be finished, and their giver
+`e_new_02_witch_a_01` stands in Kingshill behind `newmoon_event_02`. A character
+earlier in the chain therefore sees no Guardian or Leader on the map, and that
+is the authored gate rather than a spawn defect.
+
+The White Queen (`e_newmoon_blakborg_white_dun`) and Black Queen
+(`e_newmoon_blakborg_black_dun`) realms each author three active density areas
+with `champion_event` ranks. The White list is `spawnlist`; the Black list is
+`Blakborg_Monster`. The server rebuilds each ordinary list from the authored
+New Moon Heroic Grounds Norsegnome, shaman and stone-golem templates. The
+separate `MaxChampionSpawn` quotas replace only those slots with
+`e_new_02_hg_champion_stonegolem_01`; the remaining density mobs use the
+ordinary templates. The empty-list area remains an exclusion volume and does
+not invent mobs absent from the DB4.
+
+Each realm DB4 also contains one quest `TriggerVolume` (`new02expl09` for White,
+`new02expl12` for Black), three recall-altar StateObjects, and eleven
+difficulty variants of its equipment-trader NPC behind the final trader
+EventSet. Each has its realm's persistent fairy-fire pot
+(`e_new_02_pot_white_01` / `e_new_02_pot_black_01`) as a
+`StateObjectSpawnPoint`. Map-local `PlayerKilledMonster` signals reveal the next
+altar after each mini-boss. Clicking an altar resolves its `MonsterId` and
+`SpawnPoint` and spawns the authored Queen encounter. Enabling the final event
+reveals only the NPC variant for that map difficulty. The DB4 has no separate
+StageTrigger table for these realms; its quest trigger and map-local signal
+rules are the authored path.

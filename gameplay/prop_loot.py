@@ -39,6 +39,9 @@ class PropLootEntry:
     times a uniform factor (gold); otherwise ``amount`` is a [min, max]
     range. ``stacks`` is the number of separate ground objects.
     ``map_difficulty_multiplier`` scales the rolled amount by difficulty + 1.
+    ``active_event_id`` gates an entry on an event schedule, independently
+    of the player's event-progress page. ``map_difficulty_tier`` applies the
+    normal equipment tier roll when the entry drops gear.
     """
 
     item_id: str
@@ -49,6 +52,10 @@ class PropLootEntry:
     per_level: tuple[float, float] | None
     stacks: int
     map_difficulty_multiplier: bool = False
+    map_id: str = ""
+    item_options_by_class: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    active_event_id: str = ""
+    map_difficulty_tier: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,17 @@ def _range(value: object, name: str, *, minimum: float) -> tuple[float, float]:
 def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
     event_progress = bool(entry.get("event_progress"))
     item_id = str(entry.get("item") or "").strip()
+    raw_class_options = dict(entry.get("item_options_by_class") or {})
+    class_options = {}
+    for class_name, values in raw_class_options.items():
+        options = tuple(str(value) for value in values if str(value))
+        if not options:
+            raise ValueError(
+                f"prop loot class options for {class_name!r} cannot be empty"
+            )
+        class_options[str(class_name).casefold()] = options
+    if not item_id and class_options:
+        item_id = next(iter(class_options.values()))[0]
     if event_progress == bool(item_id):
         raise ValueError(
             f"prop loot list {list_id!r}: an entry names exactly one of "
@@ -97,6 +115,10 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
         map_difficulty_multiplier=bool(
             entry.get("map_difficulty_multiplier", False)
         ),
+        map_id=str(entry.get("map") or "").strip().casefold(),
+        item_options_by_class=MappingProxyType(class_options),
+        active_event_id=str(entry.get("active_event") or "").strip().casefold(),
+        map_difficulty_tier=bool(entry.get("map_difficulty_tier", False)),
     )
 
 
@@ -145,6 +167,10 @@ def roll_prop_loot(
     rng: random.Random,
     event_collectibles: Mapping[str, tuple[str, ...]],
     map_difficulty: int = 0,
+    class_name: str = "",
+    map_id: str = "",
+    map_aliases: Iterable[str] = (),
+    active_events: Iterable[str] = (),
 ) -> tuple[tuple[str, int], ...]:
     """Roll one chest for one player.
 
@@ -155,8 +181,22 @@ def roll_prop_loot(
 
     level = max(1, int(player_level))
     difficulty_multiplier = max(1, int(map_difficulty) + 1)
+    current_maps = frozenset(
+        str(value).strip().casefold()
+        for value in (map_id, *map_aliases)
+        if str(value).strip()
+    )
+    active_event_ids = frozenset(
+        str(value).strip().casefold()
+        for value in active_events
+        if str(value).strip()
+    )
     result = []
     for entry in entries:
+        if entry.map_id and entry.map_id not in current_maps:
+            continue
+        if entry.active_event_id and entry.active_event_id not in active_event_ids:
+            continue
         if entry.event_id and entry.event_id not in event_collectibles:
             continue
         if entry.chance < 1.0 and rng.random() >= entry.chance:
@@ -168,7 +208,14 @@ def roll_prop_loot(
                 for item_id in collectibles
             )
         else:
-            items = (entry.item_id,)
+            class_options = entry.item_options_by_class
+            if class_options:
+                options = class_options.get(str(class_name).casefold(), ())
+                if not options:
+                    continue
+                items = (rng.choice(options),)
+            else:
+                items = (entry.item_id,)
         for item_id in items:
             for _stack in range(entry.stacks):
                 if entry.per_level is not None:

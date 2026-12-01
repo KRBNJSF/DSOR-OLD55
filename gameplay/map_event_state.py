@@ -168,6 +168,15 @@ _LOCKPICK_CHEST_KEY_ID = "lockpick"
 # without lighting up every location at once.
 DUNGEON_RESOURCE_MIN_FRACTION = 0.20
 DUNGEON_RESOURCE_MAX_FRACTION = 0.40
+NEW_MOON_RECALL_ALTAR_IDS = frozenset(
+    f"e_new_02_{realm}_recall_altar_{index:02d}"
+    for realm in ("karabossa", "magotina")
+    for index in range(1, 4)
+)
+NEW_MOON_CAULDRON_TEMPLATE_IDS = frozenset({
+    "e_new_02_pot_white_01",
+    "e_new_02_pot_black_01",
+})
 
 # Authored per-difficulty reward chests in the parallel-world boss arenas.
 PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS = frozenset({
@@ -682,7 +691,11 @@ class MapPropDefinition:
 
         return bool(
             self.key_id and self.key_amount > 0
-            and has_prop_loot(self.loot_list_id or self.chest_id)
+            and (
+                has_prop_loot(self.loot_list_id or self.chest_id)
+                or self.instance_id.casefold() in NEW_MOON_RECALL_ALTAR_IDS
+                or self.template_id.casefold() in NEW_MOON_CAULDRON_TEMPLATE_IDS
+            )
         )
 
     @property
@@ -697,6 +710,12 @@ class MapPropDefinition:
         if self.workbench or self.signal_referenced or self.quest_switch_id:
             return True
         if _dungeon_resource_category(self):
+            return True
+        if self.instance_id.casefold() in NEW_MOON_RECALL_ALTAR_IDS:
+            return True
+        if self.kind == "spawn" and (
+            self.template_id.casefold() in NEW_MOON_CAULDRON_TEMPLATE_IDS
+        ):
             return True
         if self.always_present:
             # Retail published a scene amphora (PropInfo on approach) and

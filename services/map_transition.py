@@ -66,6 +66,13 @@ _LEGACY_EXIT_URL_REDIRECTS = {
     ("f4102_dun", "f4102_exit_to_f4100"): ("f4100_hub", "f4102_dun"),
 }
 
+NEW_MOON_CITY_MAP_ID = "e_newmoon_blakborg_city_dun"
+NEW_MOON_REALM_MAP_IDS = frozenset({
+    "e_newmoon_blakborg_white_dun",
+    "e_newmoon_blakborg_black_dun",
+})
+NEW_MOON_PORTAL_SCROLL_TEMPLATE_ID = "e_new_01_scroll_fairy_fire_buff_01"
+
 
 _KEYED_MAP_EXIT_ROUTES = {
     ("c2302_dun", "c2303_dun"): (
@@ -919,6 +926,8 @@ class MapTransitionService:
             destination_access_id: str | None = None,
             unlock_key_id: str | None = None) -> bool:
         consumed_entry_keys = False
+        entry_mutation = None
+        requires_new_moon_scroll = False
         original_inventory = None
         original_next_item_id = 0
         try:
@@ -944,6 +953,11 @@ class MapTransitionService:
             )
             destination_physical_map_id = (
                 destination_access.physical_map_id
+            )
+            requires_new_moon_scroll = (
+                map_key(s.gameplay_map) == NEW_MOON_CITY_MAP_ID
+                and map_key(destination_physical_map_id)
+                in NEW_MOON_REALM_MAP_IDS
             )
             if not CharacterService._map_quest_accessible(
                 self, s, destination_access.request_map_id
@@ -973,6 +987,17 @@ class MapTransitionService:
             entry_requirements = CharacterService._entry_key_requirements(
                 self, s, destination_access
             )
+            # R225's realm MapConfig rows already charge this scroll through
+            # KeyId. Add a fallback only if a compatible database omits it.
+            if requires_new_moon_scroll and not any(
+                str(requirement.template_id).casefold()
+                == NEW_MOON_PORTAL_SCROLL_TEMPLATE_ID
+                for requirement in entry_requirements
+            ):
+                entry_requirements = (
+                    *entry_requirements,
+                    MapEntryKey(NEW_MOON_PORTAL_SCROLL_TEMPLATE_ID, 1),
+                )
             if unlock_key_id:
                 entry_requirements = (
                     *entry_requirements,
@@ -982,7 +1007,9 @@ class MapTransitionService:
                 with s.flow_lock:
                     original_inventory = copy.deepcopy(s.gameplay_inventory)
                     original_next_item_id = int(s.gameplay_next_item_id)
-                CharacterService._consume_entry_keys(s, entry_requirements)
+                entry_mutation = CharacterService._consume_entry_keys(
+                    s, entry_requirements
+                )
                 consumed_entry_keys = True
                 print(
                     f"[{GAMEPLAY_SERVICE_NAME}] map exit "
@@ -1016,6 +1043,30 @@ class MapTransitionService:
                     s.gameplay_inventory = original_inventory
                     s.gameplay_next_item_id = original_next_item_id
             return False
+        if requires_new_moon_scroll and entry_mutation is not None:
+            packet, packet_bits = encode_server_command_batch((
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    entry_mutation.delta,
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    entry_mutation.final,
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+            ), include_terminator=True)
+            CharacterService._send_world_loot_state_batch(
+                s, packet, packet_bits, label="new-moon-portal-scroll",
+            )
+            CharacterService._request_account_save(
+                s, "New Moon portal scroll spent",
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] spent 1 "
+                f"{NEW_MOON_PORTAL_SCROLL_TEMPLATE_ID} to enter "
+                f"{destination_physical_map_id}"
+            )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] activated map exit via {trigger}: "
             f"{definition.name!r}: {s.gameplay_map} -> "

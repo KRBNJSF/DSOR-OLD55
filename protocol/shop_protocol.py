@@ -86,6 +86,14 @@ def offer_category_id(name: str) -> int:
 
 OFFER_CATEGORY_IDS = offer_category_ids()
 
+# Thabo sells the New Moon and Full Moon travel items year round. The item
+# templates carry EventId metadata, but that metadata should not hide these
+# two offers when their seasonal event is inactive.
+THABO_YEAR_ROUND_EVENT_PORTAL_ITEMS = frozenset({
+    "e_ful_01_teleport_01",
+    "e_new_01_teleport_01",
+})
+
 # MembershipType::StringToMembershipType values recovered from dro_client64.exe (0x1408d9fec).
 # Used on the wire by R225 ShopOffer::Decode field +0x1a8 (privilege_discounts).
 MEMBERSHIP_TYPE_IDS = {
@@ -935,8 +943,14 @@ def load_shop_offers(
                 )
                 item_event_only = bool(item_row["OnlyActiveDuringEvent"])
             required_events = offer_events | item_events
-            if required_events and not required_events.intersection(
-                active_events
+            thabo_event_portal = (
+                str(shop_id) == "monger_thabo"
+                and item_id in THABO_YEAR_ROUND_EVENT_PORTAL_ITEMS
+            )
+            if (
+                required_events
+                and not required_events.intersection(active_events)
+                and not thabo_event_portal
             ):
                 continue
             if item_event_only and not active_events:

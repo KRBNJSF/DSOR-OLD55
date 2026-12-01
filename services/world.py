@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
+import sys
 import threading
 import time
+import traceback
+from typing import Final
 
 from dso_server.protocol.consumable_protocol import load_instant_consumable_definition
 from dso_server.protocol.world_loot_protocol import (
@@ -34,6 +38,38 @@ _PERSISTENT_SCRIPTED_ACTORS = frozenset({
     "a0001_champion_undead_mage_01",
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03",
 })
+# World-item registration (NewItem) and pickup (DiscardItem) share the client's
+# ItemManager table, so both publish under one session lock. That lock also
+# covers the pickup's persistence request, presence callback and socket sends,
+# which can take far longer than a movement tick. The movement path therefore
+# waits only briefly and retries on the next move: the visibility reconcile is
+# idempotent, and waiting here used to park the session's ingress worker for as
+# long as the holder needed -- every later move, pickup and skill command
+# queued behind it and the client stopped updating entirely.
+WORLD_LOOT_LOCK_WAIT_SECONDS: Final = max(
+    0.01, float(os.environ.get("DSO_WORLD_LOOT_LOCK_WAIT_SECONDS", "0.2"))
+)
+_WORLD_LOOT_LOCK_SKIP_LOG_INTERVAL_SECONDS: Final = 2.0
+
+
+class _WorldLootLockOwner:
+    """Owner bookkeeping for the session's world-item serialization lock.
+
+    ``threading.RLock`` cannot report its owner, so a contended wait used to be
+    invisible: the ingress worker parked in ``with pickup_lock`` with nothing in
+    the log naming who held it or what it was doing. Recording the owner here
+    lets the bounded wait name the holder and dump its stack instead.
+    """
+
+    __slots__ = ("depth", "ident", "label", "name", "since")
+
+    def __init__(self) -> None:
+        self.ident: int | None = None
+        self.name = ""
+        self.label = ""
+        self.since = 0.0
+        self.depth = 0
+
 # Boss entrances may be farther from the map entry than ordinary vicinity.
 _MAP_WIDE_VISIBILITY_RADIUS = 100000.0
 _FORTRESS_GRIMMAG_MAP = "a0005_start_fortress_dun"
@@ -1446,6 +1482,109 @@ class WorldService:
             )
 
     @staticmethod
+    def _world_loot_pickup_lock(s: Session) -> threading.RLock:
+        """Return this session's ItemManager serialization lock."""
+
+        lock = getattr(s, "gameplay_world_loot_pickup_lock", None)
+        if lock is not None:
+            return lock
+        # Keep lightweight Session stand-ins usable in offline tooling;
+        # production sessions initialize this lock in transport.py.
+        with s.flow_lock:
+            lock = getattr(s, "gameplay_world_loot_pickup_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                s.gameplay_world_loot_pickup_lock = lock
+        return lock
+
+    @staticmethod
+    @contextmanager
+    def _world_loot_lock_section(
+            s: Session, *, label: str, wait_seconds: float):
+        """Hold the world-item lock for one bounded section.
+
+        Yields ``True`` when this section owns the lock, ``False`` when a
+        concurrent holder did not release it in time. A plain ``RLock`` cannot
+        be waited on with a bound, so the previous unconditional
+        ``with pickup_lock:`` could park a movement handler indefinitely behind
+        a holder that was running persistence, a presence callback or a slow
+        send. Item registration/pickup publishing is idempotent and repeats on
+        the next movement tick, so a skipped section is always safe: only the
+        ordered ItemManager writes have to stay serialized.
+        """
+
+        lock = CharacterService._world_loot_pickup_lock(s)
+        state = getattr(s, "gameplay_world_loot_lock_owner", None)
+        if state is None:
+            state = _WorldLootLockOwner()
+            s.gameplay_world_loot_lock_owner = state
+        ident = threading.get_ident()
+        if state.ident == ident:
+            # A callback this section already runs re-entered the same path.
+            state.depth += 1
+            try:
+                yield True
+            finally:
+                state.depth -= 1
+            return
+        if not lock.acquire(timeout=wait_seconds):
+            now = time.perf_counter()
+            s.gameplay_world_loot_lock_skips = int(
+                getattr(s, "gameplay_world_loot_lock_skips", 0)
+            ) + 1
+            if (
+                now - float(
+                    getattr(s, "gameplay_world_loot_lock_skip_log_at", 0.0)
+                )
+                >= _WORLD_LOOT_LOCK_SKIP_LOG_INTERVAL_SECONDS
+            ):
+                s.gameplay_world_loot_lock_skip_log_at = now
+                held_for = (
+                    max(0.0, now - state.since)
+                    if state.ident is not None else 0.0
+                )
+                if state.ident is None:
+                    holder = "unknown (acquired outside the tracked section)"
+                else:
+                    holder = (
+                        f"{state.name!r} (ident={state.ident}), "
+                        f"label={state.label!r}, held_for={held_for:.3f}s, "
+                        f"depth={state.depth}"
+                    )
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] WARNING: world-item lock busy "
+                    f"for {getattr(s, 'addr', '<unknown>')}; skipped "
+                    f"{label!r} after {wait_seconds * 1000.0:.0f}ms "
+                    f"(skips={s.gameplay_world_loot_lock_skips}, "
+                    f"holder={holder})"
+                )
+                frame = (
+                    sys._current_frames().get(state.ident)
+                    if state.ident is not None else None
+                )
+                if frame is not None:
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] world-item lock holder "
+                        f"stack:\n" + "".join(traceback.format_stack(frame))
+                    )
+            yield False
+            return
+        state.ident = ident
+        state.name = threading.current_thread().name
+        state.label = label
+        state.since = time.perf_counter()
+        state.depth = 1
+        try:
+            yield True
+        finally:
+            state.ident = None
+            state.name = ""
+            state.label = ""
+            state.since = 0.0
+            state.depth = 0
+            lock.release()
+
+    @staticmethod
     def _reconcile_world_loot_visibility(
             s: Session,
             wire_position: tuple[float, float, float] | None = None,
@@ -1455,18 +1594,11 @@ class WorldService:
         # Item registration and pickup both mutate the client's ItemManager.
         # Serialize their complete reliable writes so a pickup response cannot
         # overtake the NewItem that makes its DiscardItem valid on the client.
-        pickup_lock = getattr(s, "gameplay_world_loot_pickup_lock", None)
-        if pickup_lock is None:
-            # Keep lightweight Session stand-ins usable in offline tooling;
-            # production sessions initialize this lock in transport.py.
-            with s.flow_lock:
-                pickup_lock = getattr(
-                    s, "gameplay_world_loot_pickup_lock", None
-                )
-                if pickup_lock is None:
-                    pickup_lock = threading.RLock()
-                    s.gameplay_world_loot_pickup_lock = pickup_lock
-        with pickup_lock:
+        with CharacterService._world_loot_lock_section(
+            s, label=label, wait_seconds=WORLD_LOOT_LOCK_WAIT_SECONDS,
+        ) as locked:
+            if not locked:
+                return (), ()
             return CharacterService._reconcile_world_loot_visibility_serialized(
                 s, wire_position, label=label,
             )
@@ -1552,24 +1684,35 @@ class WorldService:
         '''Serialize one session's world-item claim through final removal.'''
 
         with s.flow_lock:
-            pickup_lock = getattr(
-                s, 'gameplay_world_loot_pickup_lock', None
-            )
-            if pickup_lock is None:
-                pickup_lock = threading.RLock()
-                s.gameplay_world_loot_pickup_lock = pickup_lock
-        with s.flow_lock:
             drop = s.gameplay_world_loot.get(int(item_id))
             template_id = str(getattr(getattr(drop, "item", None), "template_id", ""))
-        with pickup_lock:
-            picked = CharacterService._pickup_world_item_serialized(
-                s, item_id, automatic=automatic
+        with CharacterService._world_loot_lock_section(
+            s, label=f"world-loot-pickup:{int(item_id)}",
+            wait_seconds=WORLD_LOOT_LOCK_WAIT_SECONDS,
+        ) as locked:
+            if not locked:
+                # The drop stays authoritative and on the ground; auto pickup
+                # retries on the next move, and a clicked pickup is re-sent by
+                # the client. Freezing the ingress worker here is worse.
+                return False
+            picked, save_pickup = (
+                CharacterService._pickup_world_item_serialized(
+                    s, item_id, automatic=automatic
+                )
             )
-        if picked and template_id:
-            # Static code has no server handle; quests listen through the
-            # presence callback like kills do (services/presence.py).
-            callback = getattr(s, "gameplay_presence_callback", None)
-            if callback is not None:
+        if not picked:
+            return False
+        # Persistence and presence publication are not ItemManager writes.
+        # They run after the lock so a slow database commit cannot hold the
+        # serialization point the movement path needs.
+        if save_pickup:
+            CharacterService._request_account_save(s, 'world loot pickup')
+        callback = getattr(s, "gameplay_presence_callback", None)
+        if callback is not None:
+            callback(s, ("world_loot_picked", int(item_id)))
+            if template_id:
+                # Static code has no server handle; quests listen through the
+                # presence callback like kills do (services/presence.py).
                 event = ("item_collected", template_id, max(1, int(drop.item.amount)))
                 if drop.quest_id:
                     event += (drop.quest_id, drop.quest_collect_id or template_id)
@@ -1581,7 +1724,7 @@ class WorldService:
                     guard=progression_queue.same_character(s),
                 ):
                     CharacterService._raise_item_collected(s, event)
-        return picked
+        return True
 
     @staticmethod
     def _raise_item_collected(s: Session, event) -> None:
@@ -1598,8 +1741,13 @@ class WorldService:
 
     @staticmethod
     def _pickup_world_item_serialized(
-            s: Session, item_id: int, *, automatic: bool) -> bool:
-        """Consume one registered world item and publish its destination."""
+            s: Session, item_id: int, *, automatic: bool) -> tuple[bool, bool]:
+        """Consume one registered world item and publish its destination.
+
+        Returns ``(picked, save_pickup)``. Persistence and presence publication
+        deliberately stay with the caller so they run outside the world-item
+        lock.
+        """
 
         heal_transition = None
         healed = None
@@ -1631,7 +1779,7 @@ class WorldService:
             or LOCAL_PLAYER_ACTOR_ID
         )
         if candidate_drop is None:
-            return False
+            return False, False
         event_collectible = bool(
             event_catalog is not None
             and event_catalog.is_event_collectible(
@@ -1692,7 +1840,7 @@ class WorldService:
                 # health it stays on the ground; auto pickup runs again on
                 # every move in range, so it is collected once health drops.
                 if int(previous) <= 0 or int(previous) >= int(maximum):
-                    return False
+                    return False, False
                 # Healthglobe: CurrHealthPoints:$0 / CurrSkillResource:$1,
                 # both relative to the maximum. Plain spheres author
                 # StatusEffectValue0 0.2, the _full variant 1.0.
@@ -1769,7 +1917,7 @@ class WorldService:
                 or s.gameplay_combat_state is not candidate_combat
                 or s.gameplay_chase_generation != candidate_generation
             ):
-                return False
+                return False, False
             inventory = s.gameplay_inventory
             currency = s.gameplay_currency_state
             combat = s.gameplay_combat_state
@@ -1920,7 +2068,7 @@ class WorldService:
                     f"[{GAMEPLAY_SERVICE_NAME}] rejected world-loot pickup "
                     f"{item_id}: {exc}"
                 )
-                return False
+                return False, False
 
         # These events belong to the consumed world drop, not the attempted
         # pickup. Raise them only after the authoritative removal commits.
@@ -2075,14 +2223,14 @@ class WorldService:
              or direct_game_currency_pickup)
             and not event_progressed
         ):
-            CharacterService._request_account_save(
-                s, 'world loot pickup'
-            )
-        if s.gameplay_presence_callback is not None:
-            s.gameplay_presence_callback(
-                s, ("world_loot_picked", int(item_id))
-            )
-        return True
+            save_pickup = True
+        else:
+            save_pickup = False
+        # Persistence and presence publication are not ItemManager writes and
+        # can take seconds on a busy database. The caller runs them after the
+        # world-item lock is released so a pickup never holds the serialization
+        # point that the movement path needs (see _world_loot_lock_section).
+        return True, save_pickup
 
     @staticmethod
     def _pickup_nearby_auto_loot(

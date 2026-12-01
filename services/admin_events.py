@@ -147,7 +147,39 @@ class EventAdministration:
                 self._wake.wait(delay)
 
     def start(self):
-        if self._thread is not None or self.service.application is None:
+        if self._thread is not None:
+            return
+        try:
+            catalog = self._read()[2]
+            now = datetime.now(timezone.utc)
+            active_templates = {
+                event.template.resource_id.casefold()
+                for event in catalog.events if event.active_at(now)
+            }
+            inactive_runs = tuple(
+                event for event in catalog.events
+                if not event.active_at(now)
+                and event.template.resource_id.casefold() not in active_templates
+            )
+            inactive_ids = {event.event_id for event in inactive_runs}
+            if inactive_ids:
+                previous = replace(catalog, events=tuple(
+                    replace(event, forced_state="active")
+                    if event.event_id in inactive_ids else event
+                    for event in catalog.events
+                ))
+                refresh = self._publish(previous, catalog)
+                reset_characters = int(refresh.get("reset_characters", 0))
+            else:
+                reset_characters = 0
+            if reset_characters:
+                self.service.repository.audit(
+                    "system", "event.inactive-progress.reset", "schedule",
+                    {"reset_characters": reset_characters},
+                )
+        except Exception as exc:
+            print(f"[Admin events] startup progress reset failed: {exc}")
+        if self.service.application is None:
             return
         self._stopping.clear()
         self._thread = threading.Thread(target=self._watch_schedule, name="admin-event-schedule", daemon=True)
@@ -347,12 +379,31 @@ class EventAdministration:
                 temporary.unlink(missing_ok=True)
 
     def _publish(self, previous, catalog):
+        from dso_server.gameplay.event_run_reset import (
+            build_event_run_reset_plan,
+            event_run_transitions,
+            reset_account_store,
+        )
         from dso_server.services.admin_event_refresh import refresh_session_events
         from dso_server.services.global_event_refresh import refresh_map_events
         from dso_server.protocol.player_init_protocol import EVENT_UPDATE_COMMAND, encode_event_update
-        result = {"updated": 0, "deferred": 0, "errors": []}
+        transitions = event_run_transitions(previous, catalog)
+        reset_plan = build_event_run_reset_plan(
+            self.service.static_database_path,
+            events=transitions,
+            quests_path=getattr(self.service, "quests_path", None),
+        )
+        result = {
+            "updated": 0, "deferred": 0, "errors": [],
+            "reset_characters": 0,
+        }
         app = self.service.application
         if app is None:
+            result["reset_characters"] = reset_account_store(
+                self.service.store, reset_plan,
+                self.service.static_database_path,
+                quests_path=getattr(self.service, "quests_path", None),
+            )
             return result
         update_packet, update_bits = encode_event_update(catalog.event_update())
         for server in (app.characters, app.login):
@@ -371,7 +422,10 @@ class EventAdministration:
                     continue
                 try:
                     refreshed = call_admin_command(server.admin_commands,
-                        lambda: refresh_session_events(server, session, cid, context, previous, catalog),
+                        lambda: refresh_session_events(
+                            server, session, cid, context, previous, catalog,
+                            reset_plan=reset_plan,
+                        ),
                         session=session)
                     result["updated" if refreshed else "deferred"] += 1
                     if refreshed and runtime is not None:
@@ -399,6 +453,11 @@ class EventAdministration:
                     )
                 result["updated"] -= deferred
                 result["deferred"] += deferred
+        result["reset_characters"] = reset_account_store(
+            self.service.store, reset_plan,
+            self.service.static_database_path,
+            quests_path=getattr(self.service, "quests_path", None),
+        )
         # A busy gameplay gate or failed client delivery must not permanently
         # lose the world refresh just because the saved schedule is unchanged.
         self._pending_refresh = (

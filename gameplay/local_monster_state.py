@@ -511,6 +511,57 @@ PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
 # other maps use their map-scoped normal monster templates as a deterministic
 # fallback.
 _SPAWN_LIST_TEMPLATE_OVERRIDES = {
+    # The R225 Blakborg City map's SpawnList membership is not present in
+    # static.db4. Its SpawnAreas select two sets using the global
+    # newmoon_event_02 flag: the day lists when the event is off and the night
+    # lists while it is on. Since this is an
+    # `e_` map, the generic map-prefix fallback searches for
+    # `e_newmoon_blakborg_city_dun*`, which cannot find the authored
+    # `e_new_02_*` templates and leaves every density pool empty.
+    "e_newmoon_blakborg_city_dun": {
+        "meanie_summoner_normal_spawn": (
+            "e_new_02_night_meanie_summoner_01",
+        ),
+        "gnome_shaman_golem": (
+            "e_new_02_night_norsegnome_01",
+            "e_new_02_night_norsegnome_shaman_01",
+            "e_new_02_night_stonegolem_01",
+        ),
+        "all_spawnlist": (
+            "e_new_02_night_meanie_rascal_01",
+            "e_new_02_night_meanie_summoner_01",
+            "e_new_02_night_norsegnome_01",
+            "e_new_02_night_norsegnome_shaman_01",
+            "e_new_02_night_stonegolem_01",
+            "e_new_02_night_thing_root_01",
+        ),
+        "day_meanie_root": (
+            "e_new_02_day_meanie_rascal_01",
+            "e_new_02_day_thing_root_01",
+        ),
+        "day_gnome_golem": (
+            "e_new_02_day_norsegnome_01",
+            "e_new_02_day_stonegolem_01",
+        ),
+    },
+    # Queen-realm SpawnList memberships are not exported, but the map DB4s
+    # retain their list IDs and champion quotas. Rebuild the ordinary pools
+    # from the realm's authored New Moon monster templates; the separate
+    # champion binding below supplies only each area's MaxChampionSpawn slots.
+    "e_newmoon_blakborg_white_dun": {
+        "spawnlist": (
+            "e_new_02_hg_norsegnome_01",
+            "e_new_02_hg_norsegnome_shaman_01",
+            "e_new_02_hg_stonegolem_01",
+        ),
+    },
+    "e_newmoon_blakborg_black_dun": {
+        "Blakborg_Monster": (
+            "e_new_02_hg_norsegnome_01",
+            "e_new_02_hg_norsegnome_shaman_01",
+            "e_new_02_hg_stonegolem_01",
+        ),
+    },
     # The Immortals event's SpawnList registry is absent from static.db4.
     # These map lists explicitly name the Forlorns and Mindless Fiends needed
     # by the event's main-quest kill objectives.
@@ -3227,6 +3278,54 @@ def _area_template_pool(
     return ()
 
 
+# A density volume that authors ``MaxChampionSpawn`` draws those actors from
+# the champion variant of its SpawnList, not from the ordinary pool. The
+# retail membership is not shipped in static.db4, and New Moon's map-scoped
+# template prefix (``e_newmoon_blakborg_city_dun``) matches no authored
+# ``e_new_02_*`` actor, so the champion has to be named per map. City and
+# Queen-realm champion volumes use the stone-golem champion.
+_SPAWN_AREA_CHAMPION_TEMPLATES = {
+    "e_newmoon_blakborg_city_dun": {
+        "meanie_summoner_normal_spawn": "e_new_02_hg_champion_stonegolem_01",
+        "gnome_shaman_golem": "e_new_02_hg_champion_stonegolem_01",
+        "all_spawnlist": "e_new_02_hg_champion_stonegolem_01",
+        "day_meanie_root": "e_new_02_hg_champion_stonegolem_01",
+        "day_gnome_golem": "e_new_02_hg_champion_stonegolem_01",
+    },
+    "e_newmoon_blakborg_white_dun": {
+        "spawnlist": "e_new_02_hg_champion_stonegolem_01",
+    },
+    "e_newmoon_blakborg_black_dun": {
+        "blakborg_monster": "e_new_02_hg_champion_stonegolem_01",
+    },
+}
+
+
+def _spawn_area_champion_template(
+    static_database_path: Path,
+    map_id: str,
+    area: _MonsterSpawnArea,
+) -> str | None:
+    """The champion actor an authored champion volume must spawn.
+
+    Only maps with an explicit binding are promoted: the shipped SpawnList
+    membership that names each volume's champion is absent, and guessing one
+    from the ordinary pool would add elite ranks to the hundred dungeons whose
+    volumes carry a ``MaxChampionSpawn`` for their scaling variants.
+    """
+
+    if int(area.max_champion_spawn) <= 0:
+        return None
+    template_id = _SPAWN_AREA_CHAMPION_TEMPLATES.get(
+        str(map_id).casefold(), {}
+    ).get(str(area.spawn_list_id).casefold())
+    if not template_id:
+        return None
+    if _load_runtime_definition(static_database_path, template_id, 0) is None:
+        return None
+    return template_id
+
+
 def _canonical_monster_rank(rank: str) -> str:
     r = _rank_token(rank)
     if "champion" in r:
@@ -3263,6 +3362,23 @@ def _is_elite_rank(rank: str) -> bool:
 def _is_monster_rank(rank: str) -> bool:
     r = _rank_token(rank)
     return r.startswith("monster") or r in {"normal", ""}
+
+
+def _authored_event_elite(rank_id: str) -> bool:
+    """True for the ``*_event`` elite ranks event maps author as content.
+
+    ``_Template_MonsterRanks`` names a dedicated family per content type. The
+    plain ``champion``/``guardian``/``leader`` rows are the scaling dungeon
+    ranks, which normal difficulty does not have. ``champion_event`` and its
+    siblings belong to event maps whose authored population is elite by
+    design, so they keep their rank at every difficulty.
+    """
+
+    token = _rank_token(rank_id)
+    return (
+        "_event" in token
+        and _monster_rank_family(token) in _ELITE_RANK_FAMILIES
+    )
 
 
 def _ensure_dungeon_elites(
@@ -3993,10 +4109,14 @@ def _load_dynamic_monster_encounter(
             int(scaling_difficulty) == 0
             and _is_elite_rank(monster.rank)
             and not is_boss_spawn_template(static_database_path, template_id)
+            and not _authored_event_elite(monster.rank_id)
         ):
             # Normal difficulty has no Guardian/Champion/Leader ranks. Keep
             # authored quest actors and their positions, but register them as
             # ordinary monsters so they do not receive elite rank treatment.
+            # ``*_event`` ranks are the exception: event maps author their
+            # population as elite (the New Moon city's and Queen realms'
+            # Champion volumes), so demoting them leaves no elite actors.
             monster = replace(
                 monster, rank="monster", field_e4=False, rank_id="",
             )
@@ -4495,8 +4615,33 @@ def _load_dynamic_monster_encounter(
         if already_present:
             candidates = candidates[min(already_present, len(candidates)):]
         template_pool = area_template_pools[area.row_id]
+        # Retail honours the volume's authored ``MaxChampionSpawn``: that many
+        # of the area's actors are the champion variant of the list, not the
+        # ordinary mob. Without it a champion volume only ever emits its
+        # regular pool, which is why event maps with ``Rank_champion`` density
+        # volumes (the new moon city, the parallel-world arenas) shipped with
+        # no champion at all.
+        champion_template = _spawn_area_champion_template(
+            static_database_path, map_id, area,
+        )
+        champion_slots = (
+            min(int(area.max_champion_spawn), len(candidates))
+            if champion_template else 0
+        )
         for ordinal, position in enumerate(candidates):
             actor_id = allocate_actor_id()
+            if ordinal < champion_slots and append_monster(
+                champion_template,
+                actor_id,
+                position,
+                resolve_projected_overlap=True,
+                max_navigation_snap_distance=0.10,
+                authored_yaw=math.atan2(area.matrix[8], area.matrix[0]),
+                respawn_delay_seconds=area.respawn_time,
+                respawn_event_set_row=area.event_set_row,
+            ):
+                spawn_area_monster_count += 1
+                continue
             for offset in range(len(template_pool)):
                 template_id = template_pool[
                     (area.row_id + ordinal + offset) % len(template_pool)

@@ -1,5 +1,5 @@
 {
-  "note": "Contents of the loot lists named by _Template_Events.Loot. The retail server owned these lists and the client data only names them, so they are authored here. While an event runs, every kill of a monster whose _Template_Monster.EventDropChance is above zero rolls its event's list on maps the event does not exclude. Per rank class (monster; elite = guardian, champion, leader; boss = boss, worldboss) an entry gives a chance, scaled by EventDropChance, and an amount range [min, max]; a missing class uses monster's values. An entry with regions instead drops from every monster on maps of those regions (or monsters of them), unscaled: the event maps' own loot. An item containing {difficulty:02d} drops the map difficulty's variant.",
+  "note": "Contents of the loot lists named by _Template_Events.Loot. The retail server owned these lists and the client data only names them, so they are authored here. While an event runs, every kill of a monster whose _Template_Monster.EventDropChance is above zero rolls its event's list on maps the event does not exclude. Per rank class (monster; elite = guardian, champion, leader; boss = boss, worldboss) an entry gives a chance, scaled by EventDropChance, and an amount range [min, max]; a missing class uses monster's values. An entry with regions instead drops from every monster on maps of those regions (or monsters of them), unscaled: the event maps' own loot. Map-owned drops are scoped by map and monster template, region, or rank; amount_ranges_by_difficulty_by_rank gives the range for each rank class by difficulty. An item containing {difficulty:02d} drops the map difficulty's variant.",
   "loot_lists": {
     "e_chr_2012_loot_gen_minions": [
       {
@@ -52,5 +52,329 @@
     "lucky_star_01_gen_loot",
     "mini_kill_worthy_opponents_loot",
     "shooting_star_generic_drop"
-  ]
+  ],
+  "map_loot": {
+    "e_newmoon_blakborg_city_dun": [
+      {
+        "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["monster"],
+        "chance": {"monster": 1.0},
+        "amount": {"monster": [1, 2]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["elite"],
+        "chance": {"elite": 1.0},
+        "amount": {"elite": [3, 5]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Blackborg Champions: 5% chance to drop one Witch Seeker Pauldrons for the killer's class.",
+        "ranks": [
+          "champion"
+        ],
+        "chance": {
+          "champion": 0.05
+        },
+        "amount": {
+          "champion": [
+            1,
+            1
+          ]
+        },
+        "item_options_by_class": {
+          "warrior": [
+            "warrior_unique_shoulders_newmoon_set_03"
+          ],
+          "mage": [
+            "mage_unique_shoulders_newmoon_set_03"
+          ],
+          "ranger": [
+            "ranger_unique_shoulders_newmoon_set_03"
+          ],
+          "dwarf": [
+            "dwarf_unique_shoulders_newmoon_set_03"
+          ]
+        },
+        "require_class_option": true,
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Outside New Moon, Blackborg normal mobs drop 2 Fairy Wood; guardians and leaders drop 5; champions drop 50. Amount is the same at every map difficulty.",
+        "item": "e_new_01_quest_spritewood_01",
+        "ranks": [
+          "normal",
+          "monster",
+          "champion",
+          "guardian",
+          "leader"
+        ],
+        "chance": {
+          "monster": 0.35,
+          "champion": 0.35,
+          "guardian": 0.35,
+          "leader": 0.35
+        },
+        "amount": {
+          "monster": [
+            2,
+            2
+          ],
+          "guardian": [
+            5,
+            5
+          ],
+          "leader": [
+            5,
+            5
+          ],
+          "champion": [
+            50,
+            50
+          ]
+        },
+        "require_inactive_events": [
+          "newmoon_event_02"
+        ],
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
+    "e_newmoon_blakborg_white_dun": [
+      {
+        "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["monster"],
+        "chance": {"monster": 1.0},
+        "amount": {"monster": [1, 2]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["elite"],
+        "chance": {"elite": 1.0},
+        "amount": {"elite": [3, 5]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Karabossa: guaranteed New Moon event progress; 225 on Normal, increasing by 225 per tier to 1,800 on Infernal IV and 2,025 on Bloodshed.",
+        "item": "e_new_02_progress_item",
+        "monsters": [
+          "e_new_02_miniboss_witch_white_01"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss"
+        ],
+        "chance": {
+          "boss": 1.0
+        },
+        "amount": {
+          "boss": [
+            1,
+            1
+          ]
+        },
+        "amount_by_difficulty": [225, 450, 675, 900, 1125, 1350, 1575, 1800, 2025],
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Karabossa: 15% chance to drop exactly one Possible Rewards set item, costume, or mount for the killer's class. Nivalk has only the shared costume and mount because no class-specific set variants exist in this static DB.",
+        "monsters": [
+          "e_new_02_miniboss_witch_white_01"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "chance": {
+          "boss": 0.15
+        },
+        "amount": {
+          "boss": [
+            1,
+            1
+          ]
+        },
+        "item_options_by_class": {
+          "warrior": [
+            "warrior_unique_weaponmodifier_newmoon_set_01",
+            "warrior_unique_boots_newmoon_set_01",
+            "warrior_unique_backitem_newmoon_set_01",
+            "warrior_unique_rh_axe_newmoon_set_01",
+            "warrior_unique_helmet_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_white_01"
+          ],
+          "mage": [
+            "mage_unique_weaponmodifier_newmoon_set_01",
+            "mage_unique_boots_newmoon_set_01",
+            "mage_unique_backitem_newmoon_set_01",
+            "mage_unique_rh_staff_newmoon_set_01",
+            "mage_unique_helmet_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_white_01"
+          ],
+          "ranger": [
+            "ranger_unique_weaponmodifier_newmoon_set_01",
+            "ranger_unique_boots_newmoon_set_01",
+            "ranger_unique_backitem_newmoon_set_01",
+            "ranger_unique_rh_shortbow_newmoon_set_01",
+            "ranger_unique_helmet_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_white_01"
+          ],
+          "dwarf": [
+            "dwarf_unique_weaponmodifier_newmoon_set_01",
+            "dwarf_unique_boots_newmoon_set_01",
+            "dwarf_unique_backitem_newmoon_set_01",
+            "dwarf_unique_rh_pistol_newmoon_set_01",
+            "dwarf_unique_helmet_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_white_01"
+          ],
+          "niwalk": [
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_white_01"
+          ]
+        },
+        "require_class_option": true,
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
+    "e_newmoon_blakborg_black_dun": [
+      {
+        "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["monster"],
+        "chance": {"monster": 1.0},
+        "amount": {"monster": [1, 2]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
+        "item": "e_new_02_progress_item",
+        "ranks": ["elite"],
+        "chance": {"elite": 1.0},
+        "amount": {"elite": [3, 5]},
+        "amount_ranges_by_difficulty_by_rank": {
+          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+        },
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Magotina: guaranteed New Moon event progress; 225 on Normal, increasing by 225 per tier to 1,800 on Infernal IV and 2,025 on Bloodshed.",
+        "item": "e_new_02_progress_item",
+        "monsters": [
+          "e_new_02_miniboss_witch_black_01"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss"
+        ],
+        "chance": {
+          "boss": 1.0
+        },
+        "amount": {
+          "boss": [
+            1,
+            1
+          ]
+        },
+        "amount_by_difficulty": [225, 450, 675, 900, 1125, 1350, 1575, 1800, 2025],
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Magotina: 15% chance to drop exactly one Possible Rewards set item, costume, or mount for the killer's class. Nivalk has only the shared costume and mount because no class-specific set variants exist in this static DB.",
+        "monsters": [
+          "e_new_02_miniboss_witch_black_01"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "chance": {
+          "boss": 0.15
+        },
+        "amount": {
+          "boss": [
+            1,
+            1
+          ]
+        },
+        "item_options_by_class": {
+          "warrior": [
+            "warrior_unique_weaponmodifier_newmoon_set_02",
+            "warrior_unique_boots_newmoon_set_02",
+            "warrior_unique_backitem_newmoon_set_02",
+            "warrior_unique_rh_axe_newmoon_set_02",
+            "warrior_unique_torso_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_black_01"
+          ],
+          "mage": [
+            "mage_unique_weaponmodifier_newmoon_set_02",
+            "mage_unique_boots_newmoon_set_02",
+            "mage_unique_backitem_newmoon_set_02",
+            "mage_unique_rh_staff_newmoon_set_02",
+            "mage_unique_torso_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_black_01"
+          ],
+          "ranger": [
+            "ranger_unique_weaponmodifier_newmoon_set_02",
+            "ranger_unique_boots_newmoon_set_02",
+            "ranger_unique_backitem_newmoon_set_02",
+            "ranger_unique_rh_shortbow_newmoon_set_02",
+            "ranger_unique_torso_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_black_01"
+          ],
+          "dwarf": [
+            "dwarf_unique_weaponmodifier_newmoon_set_02",
+            "dwarf_unique_boots_newmoon_set_02",
+            "dwarf_unique_backitem_newmoon_set_02",
+            "dwarf_unique_rh_pistol_newmoon_set_02",
+            "dwarf_unique_torso_newmoon_set_03",
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_black_01"
+          ],
+          "niwalk": [
+            "e_new_02_shadow_costume_01",
+            "e_new_02_epic_mount_broom_black_01"
+          ]
+        },
+        "require_class_option": true,
+        "scale_chance_with_difficulty": false,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ]
+  }
 }

@@ -459,6 +459,19 @@ def _parse_guards(element: ET.Element) -> tuple[Guard, ...]:
     )
 
 
+def _parse_holdground_configurations(element: ET.Element) -> tuple[tuple[int | None, str], ...]:
+    configurations = tuple(
+        (int(config.get("difficulty")) if config.get("difficulty") else None,
+         str(config.get("value")))
+        for config in element.findall("Config") if config.get("value")
+    )
+    # quests.xml stores the usual single defense setup on the HoldGround
+    # element itself. Keep that as the fallback tier while preserving any
+    # difficulty-specific child Config entries.
+    default = str(element.get("config", "")).strip()
+    return configurations + (((None, default),) if default else ())
+
+
 def _parse_task(
     index: int,
     element: ET.Element,
@@ -578,11 +591,7 @@ def _parse_task(
             HoldGroundDefinition(
                 holdground_id=str(binding.get("id")),
                 actor=str(binding.get("actor", "")),
-                configurations=tuple(
-                    (int(config.get("difficulty")) if config.get("difficulty") else None,
-                     str(config.get("value")))
-                    for config in binding.findall("Config") if config.get("value")
-                ),
+                configurations=_parse_holdground_configurations(binding),
                 guards=_parse_guards(binding),
             )
             for binding in element.findall("HoldGround") if binding.get("id")

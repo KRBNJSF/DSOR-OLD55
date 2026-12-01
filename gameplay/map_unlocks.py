@@ -9,6 +9,16 @@ from dso_server.gameplay.map_event_state import map_key
 from dso_server.gameplay.quest_content import QUEST_STATE_CLOSED
 
 
+NEW_MOON_REALM_QUEST_REQUIREMENTS = {
+    "e_newmoon_blakborg_white_dun": "e-new-02-witch-06a-n",
+    "e_newmoon_blakborg_black_dun": "e-new-02-witch-06b-n",
+}
+NEW_MOON_PORTAL_QUEST_REQUIREMENTS = {
+    "e_new_02_witch_a_06_portal": "e-new-02-witch-06a-n",
+    "e_new_02_witch_b_06_portal": "e-new-02-witch-06b-n",
+}
+
+
 @lru_cache(maxsize=4)
 def map_unlock_catalog(path):
     with closing(connect_with_legacy_maps(f"file:{path}?mode=ro", uri=True)) as db:

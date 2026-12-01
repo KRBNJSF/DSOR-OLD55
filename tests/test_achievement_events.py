@@ -23,6 +23,8 @@ from dso_server.protocol.chest_loot_protocol import ChestContents, ChestReward
 from dso_server.protocol.commerce_protocol import load_purchase_item_definition
 from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
 from dso_server.protocol.pvp_match_protocol import MATCH_MODE_BEST_OF_3_1V1
+from dso_server.protocol.player_init_protocol import decode_server_command_batch
+from dso_server.protocol.gameplay_commands import LOCAL_PLAYER_ACTOR_ID
 from dso_server.services.base import CharacterService
 from dso_server.services.character_server import CharacterServer
 from dso_server.tests import test_achievements as achievement_fixtures
@@ -255,6 +257,37 @@ def test_real_event_progress_uses_the_total_without_double_counting(player, tmp_
     assert session.gameplay_event_progress["65001"]["amount"] == 24
     assert session.gameplay_achievements["level_rallye_step_25_mage"].completed
     assert session.gameplay_achievements["level_rallye_step_50_mage"].progress == 24
+
+
+def test_event_progress_push_names_the_map_actor_not_the_placeholder(player, tmp_path):
+    """The client drops an event command whose actor id it has not spawned."""
+
+    server, session = player
+    schedule = tmp_path / "events.json"
+    schedule.write_text(json.dumps({"events": [{"event_id": 65001,
+        "template_id": "newmoon_event_02", "state": "active"}]}), encoding="utf-8")
+    events = load_event_catalog(DEFAULT_STATIC_DB_PATH, schedule)
+    session.gameplay_character.class_id = 1
+    session.gameplay_character.level = 60
+    sent = []
+    original = CharacterServer._send_world_loot_state_batch
+
+    def record(inner, packet, bits, *, label):
+        sent.append((label, packet))
+        return original(inner, packet, bits, label=label)
+
+    with patch.object(CharacterServer, "_event_catalog", return_value=events), \
+            patch.object(CharacterServer, "_deliver_rewards"), \
+            patch.object(CharacterServer, "_send_world_loot_state_batch",
+                         side_effect=record):
+        assert server._advance_event_progress(
+            session, collectible_id="e_new_02_progress_item", amount=12,
+        )
+    packet = next(body for label, body in sent if label == "event-progress")
+    commands = decode_server_command_batch(packet, len(packet) * 8)
+    expected = CharacterService._inventory_actor_id(session)
+    assert expected != LOCAL_PLAYER_ACTOR_ID
+    assert [command.actor_id for command in commands] == [expected] * 3
 
 
 def test_open_pvp_kill_is_credited_once_and_arena_kills_are_excluded():

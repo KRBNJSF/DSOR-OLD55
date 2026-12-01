@@ -86,6 +86,9 @@ class InstanceManager:
         self._map_to_port: dict[str, int] = {}
         self._client_to_port: dict[tuple[str, int], int] = {}
         self._next_port_offset = 0
+        self._job_handle = None
+        self._job_unavailable = False
+        self._port_exhaustion_logged_at = 0.0
         self.callback_port = 32920
         self.callback_authkey = secrets.token_bytes(32)
         self._login_service = None
@@ -364,41 +367,157 @@ class InstanceManager:
             return current
 
     def _allocate_offset_locked(self) -> int | None:
+        blocked: list[str] = []
         for _ in range(self.max_workers):
             offset = self._next_port_offset
             self._next_port_offset = (self._next_port_offset + 1) % self.max_workers
             port = self.base_worker_port + offset
             control_port = self.base_control_port + offset
-            if (
-                port not in self._workers
-                and self._ports_available(port, control_port)
-            ):
+            if port in self._workers:
+                blocked.append(f"UDP/{port} owned by this run")
+                continue
+            available, reason = self._ports_available(port, control_port)
+            if available:
                 return offset
+            blocked.append(reason)
+        self._log_port_exhaustion(blocked)
         return None
 
-    @staticmethod
-    def _ports_available(worker_port: int, control_port: int) -> bool:
+    def _log_port_exhaustion(self, blocked: list[str]) -> None:
+        """One line per stall in allocation, not one per candidate port."""
+
+        now = time.monotonic()
+        if now - self._port_exhaustion_logged_at < 30.0:
+            return
+        self._port_exhaustion_logged_at = now
+        _LOGGER.warning(
+            "no free map-worker port in UDP/%d-%d (TCP/%d-%d): %d/%d pair(s) "
+            "busy, so this map stays on the default server. Another DSO "
+            "server, or orphaned map workers from an earlier run, still own "
+            "them. First blockers: %s",
+            self.base_worker_port,
+            self.base_worker_port + self.max_workers - 1,
+            self.base_control_port,
+            self.base_control_port + self.max_workers - 1,
+            len(blocked), self.max_workers,
+            "; ".join(blocked[:3]) or "unknown",
+        )
+
+    def _ports_available(
+        self, worker_port: int, control_port: int
+    ) -> tuple[bool, str]:
         """Avoid stale/orphan workers that still own a configured port."""
+
         sockets = []
         try:
-            for sock_type, port in (
-                (socket.SOCK_DGRAM, worker_port),
-                (socket.SOCK_STREAM, control_port),
+            for sock_type, port, label in (
+                (socket.SOCK_DGRAM, worker_port, "UDP"),
+                (socket.SOCK_STREAM, control_port, "TCP"),
             ):
                 probe = socket.socket(socket.AF_INET, sock_type)
                 sockets.append(probe)
-                probe.bind(("127.0.0.1", int(port)))
-            return True
-        except OSError:
-            _LOGGER.warning(
-                "map worker port pair UDP/%d and TCP/%d is already in use; "
-                "skipping it",
-                worker_port, control_port,
-            )
-            return False
+                try:
+                    probe.bind(("127.0.0.1", int(port)))
+                except OSError:
+                    _LOGGER.debug(
+                        "map worker %s/%d is already in use", label, port,
+                    )
+                    return False, f"{label}/{port} already bound"
+            return True, ""
         finally:
             for probe in sockets:
                 probe.close()
+
+    def _adopt_into_kill_on_close_job(self, process) -> None:
+        """Tie a child's lifetime to this process on Windows.
+
+        ``CREATE_NEW_PROCESS_GROUP`` keeps the console's Ctrl+C away from map
+        workers, but nothing killed them when the parent died: closing the
+        terminal or a taskkill left every worker holding its UDP/TCP pair.
+        A job object with KILL_ON_JOB_CLOSE closes that gap even for an
+        abrupt exit; the worker's own ``--parent-pid`` check is the portable
+        fallback.
+        """
+
+        if os.name != "nt" or self._job_unavailable:
+            return
+        try:
+            handle = self._job_handle
+            if handle is None:
+                handle = self._create_kill_on_close_job()
+                self._job_handle = handle
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.AssignProcessToJobObject.argtypes = (
+                wintypes.HANDLE, wintypes.HANDLE,
+            )
+            if not kernel32.AssignProcessToJobObject(
+                handle, wintypes.HANDLE(int(process._handle)),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except Exception as exc:
+            self._job_unavailable = True
+            _LOGGER.debug(
+                "could not bind map workers to a kill-on-close job (%s); "
+                "falling back to the worker's parent check", exc,
+            )
+
+    @staticmethod
+    def _create_kill_on_close_job():
+        import ctypes
+        from ctypes import wintypes
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        class _BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimits),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        kernel32.SetInformationJobObject.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+        )
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise ctypes.WinError(ctypes.get_last_error())
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = 0x00002000  # KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits),  # Extended
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return job
 
     def _fallback_has_map_session(self, map_id: str) -> bool:
         fallback = self._fallback_service
@@ -444,6 +563,7 @@ class InstanceManager:
             "--public-host", self.public_host,
             "--require-login", "1" if self.require_login else "0",
             "--server-clock-origin-ns", str(self.server_clock_origin_ns),
+            "--parent-pid", str(os.getpid()),
         ]
         if self.account_registry_file is not None:
             command.extend(("--account-registry", str(self.account_registry_file)))
@@ -466,6 +586,7 @@ class InstanceManager:
             log_file.close()
             _LOGGER.exception("could not start map worker for %s", map_id)
             return None
+        self._adopt_into_kill_on_close_job(process)
         record = InstanceWorkerRecord(
             map_id=map_id,
             port=worker_port,

@@ -24,7 +24,13 @@ _SECONDS = max(0.0, float(os.getenv("DSO_HOTSPOT_SECONDS", "2")))
 _INTERVAL = max(0.001, float(os.getenv("DSO_HOTSPOT_SAMPLE_MS", "5")) / 1000.0)
 _COOLDOWN = max(_SECONDS, float(os.getenv("DSO_HOTSPOT_COOLDOWN_SECONDS", "10")))
 _TOP = 12
-_PACKAGE = os.sep + "dso_server" + os.sep
+# The server package is loaded from this checkout under the import name
+# ``dso_server`` even when the directory is called something else, so matching
+# the literal path segment "\\dso_server\\" found no frames at all and every
+# report ended with an empty "hottest sites:" list. Anchor on this file's
+# package root instead: <root>/runtime/hotspot_sampler.py -> <root>.
+_PACKAGE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PACKAGE = _PACKAGE_ROOT + os.sep
 # A thread parked in one of these calls is waiting, not working.
 _WAITING = ("sleep(", ".wait(", "recvfrom(", ".acquire(", ".get(", "select(")
 
@@ -39,7 +45,7 @@ def _working_frames(frame):
     own = []
     while frame is not None and len(own) < 2:
         filename = frame.f_code.co_filename
-        if _PACKAGE in filename and not filename.endswith("hotspot_sampler.py"):
+        if filename.startswith(_PACKAGE) and not filename.endswith("hotspot_sampler.py"):
             own.append(frame)
         elif not own and filename.endswith(("threading.py", "queue.py", "selectors.py", "socket.py")):
             return None
@@ -54,7 +60,11 @@ def _working_frames(frame):
 
 def _describe(frame, *, line: bool = True) -> str:
     filename = frame.f_code.co_filename
-    short = filename.split(_PACKAGE, 1)[-1].replace(os.sep, "/")
+    if filename.startswith(_PACKAGE):
+        short = filename[len(_PACKAGE):]
+    else:
+        short = filename
+    short = short.replace(os.sep, "/")
     where = f"{short}:{frame.f_lineno}" if line else short
     return f"{where} {frame.f_code.co_name}"
 
@@ -95,6 +105,12 @@ def _sample(reason: str) -> None:
         lines.extend(
             f"  {count / samples:6.1%}  {name}" for name, count in per_thread.most_common(6)
         )
+        if not counts:
+            # Every sampled thread was parked in a wait: the stall is not CPU
+            # work, so there is nothing to rank.
+            lines.append("  hottest sites: (all threads were waiting)")
+            print("\n".join(lines))
+            return
         lines.append("  hottest sites:")
         lines.extend(
             f"  {count / samples:6.1%}  {name}  {site}"

@@ -35,6 +35,24 @@ _ORSHA_MACHINE_BABY_TEMPLATES = (
 )
 
 _EVENT_AREA_TEMPLATE_OVERRIDES = {
+    # Blakborg City's three proof waves have fixed guardian/invisible
+    # SpawnPoints plus one ClearArea density region each. The ClearRegion in
+    # quests.xml also lists those fixed actors, so using its entire template
+    # list for the density region would duplicate them. Select only the two
+    # authored regular mobs for each area; key by the EventSet flag below so
+    # this survives the R225 client/server row-id offset.
+    ("e_newmoon_blakborg_city_dun", "e_new_02_w_a_start_clear_area_01"): (
+        "e_new_02_quest_proof_norsegnome_01",
+        "e_new_02_quest_proof_norsegnome_shaman_01",
+    ),
+    ("e_newmoon_blakborg_city_dun", "e_new_02_w_a_start_clear_area_02"): (
+        "e_new_02_quest_proof_norsegnome_02",
+        "e_new_02_quest_proof_norsegnome_shaman_02",
+    ),
+    ("e_newmoon_blakborg_city_dun", "e_new_02_w_a_start_clear_area_03"): (
+        "e_new_02_quest_proof_norsegnome_03",
+        "e_new_02_quest_proof_norsegnome_shaman_03",
+    ),
     # The PW017 seal's main wave is authored as ``group_seal_01_wave_main``.
     # Without the retail spawn-list registry, the generic name matcher picks
     # the invisible ``pw017_seal_01`` controller (it is also a Rank_monster
@@ -198,17 +216,32 @@ def event_area_spawn_rows(
         for region in getattr(encounter, "quest_clear_regions", {}).values()
         for area in region.areas
     }
-    overrides = {
-        area.row_id: (
+    map_key_value = map_key(runtime.map_id)
+    event_sets_by_row = getattr(
+        getattr(runtime, "content", None), "event_sets", {},
+    )
+    overrides = {}
+    for area in areas:
+        override = (
             _EVENT_AREA_TEMPLATE_OVERRIDES.get(
-                (map_key(runtime.map_id), area.event_set_row, area.row_id),
+                (map_key_value, area.event_set_row, area.row_id),
             )
             or _EVENT_AREA_TEMPLATE_OVERRIDES.get(
-                (map_key(runtime.map_id), area.event_set_row),
+                (map_key_value, area.event_set_row),
             )
         )
-        for area in areas
-    }
+        if not override:
+            definition = event_sets_by_row.get(int(area.event_set_row))
+            override = next((
+                _EVENT_AREA_TEMPLATE_OVERRIDES.get(
+                    (map_key_value, str(event).casefold()),
+                )
+                for event in sorted(getattr(definition, "events", ()))
+                if _EVENT_AREA_TEMPLATE_OVERRIDES.get(
+                    (map_key_value, str(event).casefold()),
+                )
+            ), None)
+        overrides[area.row_id] = override
     stonekeep_miller_areas = set()
     if map_key(runtime.map_id) == "pw007_stonekeep_01_dun":
         event_sets_by_row = getattr(

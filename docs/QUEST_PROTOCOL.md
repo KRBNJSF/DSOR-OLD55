@@ -45,7 +45,7 @@ NPCInfoCommand (0x0028)
   [u32 n] offers:      str id, u8 kind, str quest_id, u8 quest_type
   [u32 n] dialogs:     str dialog_id, bool
   [u32 n] barters: str id, [u16 n] item_template_strings, u16 amount, bool reply
-  [u32 n] (unobserved): str, str, u32, bool
+  [u32 n] (unobserved): str, str, u16, bool
   bool  true
   u8    category       (0xFF for quest NPCs, 5 for the smith)
   u32   actor          (the NPC)
@@ -74,6 +74,12 @@ empty `offers` list. The barter and final arrays were empty in that capture.
 
 Retail's timing: the `NPCInfo` reply came 30 to 70 ms after the request,
 and the client showed the dialog only after receiving it.
+
+For the R225_13 client, `NPCLink.field_10` is a `u16` (verified in the
+client's `NPCInfoCommand` entry writer at `0x14095e618`). Writing this field
+as a `u32` shifts the rest of that `NPCInfoCommand`; the client reports an
+invalid command ending for command 40 and drops later NPC records in the same
+initialization batch.
 
 Map initialization also includes the eligible quest offers in each NPC's
 `NPCInfo`, so map markers are available before opening a dialog. Resolve

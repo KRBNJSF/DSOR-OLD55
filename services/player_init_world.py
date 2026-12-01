@@ -845,10 +845,16 @@ class PlayerInitializationWorldService:
                 )
             except Exception:
                 reveal_flags = frozenset()
+            viewer_map_flags = CharacterService._quest_filter_newmoon_portal_flags(
+                self,
+                s,
+                active_event_flags | runtime_flags | reveal_flags,
+                map_id=gameplay_map,
+            )
             map_commands, exit_info = load_local_map_initialization(
                 self.static_database_path,
                 gameplay_map,
-                active_event_flags=active_event_flags | runtime_flags | reveal_flags,
+                active_event_flags=viewer_map_flags,
                 include_inactive_event_sets=True,
                 selected_map_difficulty=map_access.map_difficulty,
                 selected_map_access_id=map_access.request_map_id,
@@ -868,7 +874,7 @@ class PlayerInitializationWorldService:
                     for definition in load_local_map_exits(
                         self.static_database_path,
                         gameplay_map,
-                        active_event_flags=active_event_flags | runtime_flags | reveal_flags,
+                        active_event_flags=viewer_map_flags,
                     )
                     if definition.active and definition.destination_map_id
                 )

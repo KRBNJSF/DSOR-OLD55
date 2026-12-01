@@ -276,6 +276,34 @@ class EventLootEntry:
         ]
 
 
+@dataclass(frozen=True)
+class MapLootEntry:
+    """A map-owned drop scoped by monster templates, regions, or ranks."""
+
+    loot: EventLootEntry
+    monster_templates: frozenset[str]
+    monster_regions: frozenset[str]
+    monster_ranks: frozenset[str] = frozenset()
+    scale_chance_with_difficulty: bool = False
+    scale_stack_amount_with_difficulty: bool = True
+    difficulty_amounts: tuple[int, ...] = ()
+    # Per difficulty and rank-class amount ranges, used when the authored
+    # progress item varies by both difficulty and monster rank.
+    difficulty_amount_ranges_by_rank: Mapping[
+        str, tuple[tuple[int, int], ...]
+    ] = MappingProxyType({})
+    item_options_by_class: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    require_class_option: bool = False
+    require_inactive_events: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class MapLootDrop:
+    item_id: str
+    amount: int
+    scale_stack_amount_with_difficulty: bool
+
+
 def _rank_class(rank_kind: str) -> str:
     rank = str(rank_kind).casefold()
     if rank in {"boss", "worldboss"}:
@@ -309,6 +337,7 @@ class EventCatalog:
     monster_regions: Mapping[str, frozenset[str]] = MappingProxyType({})
     # Loot list id -> entries; casefolded monster id -> EventDropChance.
     event_loot: Mapping[str, tuple[EventLootEntry, ...]] = MappingProxyType({})
+    map_loot: Mapping[str, tuple[MapLootEntry, ...]] = MappingProxyType({})
     monster_event_drop_chances: Mapping[str, float] = MappingProxyType({})
 
     def active_events(self, now: datetime | None = None) -> tuple[ScheduledEvent, ...]:
@@ -691,6 +720,227 @@ class EventCatalog:
                     entry.item_for_difficulty(map_difficulty),
                     rng.randint(low, high),
                 ))
+        return tuple(result)
+
+    def collectible_drop_chances(
+        self,
+        *,
+        player_level: int,
+        participation: Mapping[str, bool],
+        item_ids: Iterable[str],
+        now: datetime | None = None,
+        monster_rank: str = "",
+    ) -> dict[str, float]:
+        """The run settings' drop chance for the given progress collectibles.
+
+        A kill draws these items from ``collectible_drops`` *and* from the
+        map's authored loot table, which the New Moon dungeons author at 100%.
+        The CMS "collectible drop chance" is the rate the operator expects, so
+        the map-loot path has to apply it as well instead of falling back to
+        the authored table.
+
+        ``item_ids`` scopes the answer to items the caller already knows this
+        kill can drop (``map_loot_item_ids``). That table is what decides where
+        an item belongs, so the event's own map scope is not re-checked here:
+        the newmoon progress item is authored on all three Blackborg dungeons
+        while the event instance names only one of them.
+        """
+
+        wanted = {str(value).casefold() for value in item_ids}
+        if not wanted:
+            return {}
+        rank = str(monster_rank).casefold()
+        chances: dict[str, float] = {}
+        for event in self.active_events(now):
+            if event.collectible_ranks and rank not in event.collectible_ranks:
+                continue
+            if not bool(participation.get(
+                str(event.event_id), event.participation_default
+            )):
+                continue
+            template = event.template
+            if not template.minimum_level <= player_level <= template.maximum_level:
+                continue
+            chance = max(0.0, min(1.0, float(event.collectible_drop_chance)))
+            for bar in template.progress_bars:
+                for collectible in bar.collectibles:
+                    key = collectible.item_id.casefold()
+                    if key in wanted:
+                        chances[key] = max(chances.get(key, 0.0), chance)
+        return chances
+
+    def _applicable_map_loot(
+        self,
+        *,
+        map_id: str,
+        map_aliases: Iterable[str],
+        monster_template_id: str,
+        monster_rank: str,
+        monster_level: int,
+        now: datetime | None = None,
+    ) -> Iterator[tuple["MapLootEntry", "EventLootEntry", str, str]]:
+        """Map-authored loot entries that can drop for one kill.
+
+        Pure selection: no rolls and no RNG use, so callers may ask which items
+        a map owns for a kill before deciding where that kill's loot comes from.
+        """
+
+        current_maps = frozenset(
+            key
+            for key in (
+                _map_key(map_id),
+                *(_map_key(value) for value in map_aliases),
+            )
+            if key
+        )
+        template_id = str(monster_template_id).casefold()
+        monster_regions = self.monster_regions.get(template_id, frozenset())
+        raw_rank = str(monster_rank).casefold()
+        rank = _rank_class(raw_rank)
+        active_templates = self.active_template_ids(now)
+        for current_map in current_maps:
+            for entry in self.map_loot.get(current_map, ()):
+                if entry.require_inactive_events & active_templates:
+                    continue
+                if entry.monster_ranks and (
+                    raw_rank not in entry.monster_ranks
+                    and rank not in entry.monster_ranks
+                ):
+                    continue
+                if entry.monster_templates and template_id not in entry.monster_templates:
+                    continue
+                if entry.monster_regions and not (
+                    entry.monster_regions & monster_regions
+                ):
+                    continue
+                loot = entry.loot
+                if monster_level < loot.minimum_monster_level or (
+                    loot.maximum_monster_level
+                    and monster_level > loot.maximum_monster_level
+                ):
+                    continue
+                yield entry, loot, raw_rank, rank
+
+    def map_loot_item_ids(
+        self,
+        *,
+        map_id: str,
+        monster_template_id: str,
+        monster_rank: str,
+        monster_level: int,
+        map_aliases: Iterable[str] = (),
+        map_difficulty: int = 0,
+        class_name: str = "",
+        now: datetime | None = None,
+    ) -> frozenset[str]:
+        """Every item this map's authored table may drop for one kill.
+
+        The declared set, not the rolled one: a kill must not draw the same
+        item from the map table and from ``collectible_drops`` as well, and a
+        failed roll would otherwise hide the map's ownership of it.
+        """
+
+        item_ids: set[str] = set()
+        for entry, loot, _raw_rank, _rank in self._applicable_map_loot(
+            map_id=map_id,
+            map_aliases=map_aliases,
+            monster_template_id=monster_template_id,
+            monster_rank=monster_rank,
+            monster_level=monster_level,
+            now=now,
+        ):
+            if entry.item_options_by_class:
+                options = entry.item_options_by_class.get(
+                    str(class_name).casefold(), ()
+                )
+                if options:
+                    item_ids.update(str(value).casefold() for value in options)
+                elif not entry.require_class_option:
+                    item_ids.update(
+                        str(value).casefold()
+                        for values in entry.item_options_by_class.values()
+                        for value in values
+                    )
+                continue
+            item_ids.add(loot.item_for_difficulty(map_difficulty).casefold())
+        return frozenset(item_ids)
+
+    def map_loot_drops(
+        self,
+        *,
+        map_id: str,
+        monster_template_id: str,
+        monster_rank: str,
+        monster_level: int,
+        rng: random.Random,
+        class_name: str = "",
+        map_aliases: Iterable[str] = (),
+        map_difficulty: int = 0,
+        privileged_difficulty_multiplier: float = 1.0,
+        now: datetime | None = None,
+    ) -> tuple[MapLootDrop, ...]:
+        """Roll drops authored for a map, whether or not an event is active."""
+
+        result = []
+        for entry, loot, raw_rank, rank in self._applicable_map_loot(
+            map_id=map_id,
+            map_aliases=map_aliases,
+            monster_template_id=monster_template_id,
+            monster_rank=monster_rank,
+            monster_level=monster_level,
+            now=now,
+        ):
+            chance = loot.chances.get(
+                raw_rank,
+                loot.chances.get(rank, loot.chances.get("monster", 0.0)),
+            )
+            if entry.scale_chance_with_difficulty:
+                chance *= max(0.0, float(privileged_difficulty_multiplier))
+            if rng.random() >= min(1.0, chance):
+                continue
+            rank_amount_ranges = entry.difficulty_amount_ranges_by_rank.get(
+                raw_rank,
+                entry.difficulty_amount_ranges_by_rank.get(rank, ()),
+            )
+            if rank_amount_ranges:
+                low, high = rank_amount_ranges[max(
+                    0,
+                    min(int(map_difficulty), len(rank_amount_ranges) - 1),
+                )]
+                amount = rng.randint(low, high)
+            elif entry.difficulty_amounts:
+                amount = entry.difficulty_amounts[max(
+                    0,
+                    min(int(map_difficulty), len(entry.difficulty_amounts) - 1),
+                )]
+            else:
+                low, high = loot.amounts.get(
+                    raw_rank,
+                    loot.amounts.get(rank, loot.amounts.get("monster", (1, 1))),
+                )
+                amount = rng.randint(low, high)
+            item_options = entry.item_options_by_class.get(
+                str(class_name).casefold(), ()
+            )
+            if (
+                not item_options
+                and entry.item_options_by_class
+                and entry.require_class_option
+            ):
+                continue
+            if not item_options and entry.item_options_by_class:
+                item_options = tuple(
+                    item_id
+                    for options in entry.item_options_by_class.values()
+                    for item_id in options
+                )
+            result.append(MapLootDrop(
+                rng.choice(item_options)
+                if item_options
+                else loot.item_for_difficulty(map_difficulty),
+                amount,
+                entry.scale_stack_amount_with_difficulty,
+            ))
         return tuple(result)
 
     def _modified_drop_amount(
@@ -1119,6 +1369,149 @@ def _event_loot_lists(
     return result
 
 
+def _map_loot_lists(
+    path: str, item_rows: Mapping[str, Mapping[str, object]],
+) -> dict[str, tuple[MapLootEntry, ...]]:
+    """Parse drops tied to a map rather than to a scheduled event."""
+
+    if not path:
+        return {}
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    lists = document.get("map_loot") if isinstance(document, dict) else None
+    if not isinstance(lists, dict):
+        return {}
+    result = {}
+    for map_id, entries in lists.items():
+        if not isinstance(entries, list):
+            raise ValueError(f"map loot for {map_id!r} must be an array")
+        parsed = []
+        for entry in entries:
+            raw_class_options = dict(entry.get("item_options_by_class") or {})
+            class_options = {}
+            for class_name, values in raw_class_options.items():
+                options = tuple(str(value) for value in values if str(value))
+                if not options:
+                    raise ValueError(
+                        f"map loot class options for {class_name!r} cannot be empty"
+                    )
+                class_options[str(class_name).casefold()] = options
+            all_options = tuple(
+                item_id
+                for options in class_options.values()
+                for item_id in options
+            )
+            item_id = str(entry.get("item") or (all_options[0] if all_options else ""))
+            item = item_rows.get(item_id)
+            if item is None:
+                raise ValueError(f"map loot for {map_id!r} names unknown item {item_id!r}")
+            for option in all_options:
+                if option not in item_rows:
+                    raise ValueError(
+                        f"map loot for {map_id!r} names unknown item option {option!r}"
+                    )
+            chances = {
+                str(rank).casefold(): max(0.0, min(1.0, float(value)))
+                for rank, value in dict(entry.get("chance") or {}).items()
+            }
+            amounts = {}
+            for rank, value in dict(entry.get("amount") or {}).items():
+                low, high = (int(value[0]), int(value[-1])) if isinstance(
+                    value, list
+                ) else (int(value), int(value))
+                if not 1 <= low <= high:
+                    raise ValueError(
+                        f"map loot amount for {item_id!r} must be 1 <= min <= max"
+                    )
+                amounts[str(rank).casefold()] = (low, high)
+            difficulty_amounts = tuple(
+                int(value) for value in entry.get("amount_by_difficulty") or ()
+            )
+            if any(value < 1 for value in difficulty_amounts):
+                raise ValueError(
+                    f"map loot difficulty amounts for {item_id!r} must be positive"
+                )
+            difficulty_amount_ranges_by_rank = {}
+            for rank, ranges in dict(
+                entry.get("amount_ranges_by_difficulty_by_rank") or {}
+            ).items():
+                parsed_ranges = []
+                for value in ranges:
+                    low, high = (
+                        (int(value[0]), int(value[-1]))
+                        if isinstance(value, list)
+                        else (int(value), int(value))
+                    )
+                    if not 1 <= low <= high:
+                        raise ValueError(
+                            f"map loot difficulty amount ranges for {item_id!r} "
+                            "must satisfy 1 <= min <= max"
+                        )
+                    parsed_ranges.append((low, high))
+                if not parsed_ranges:
+                    raise ValueError(
+                        f"map loot difficulty amount ranges for {item_id!r} "
+                        f"cannot be empty for rank {rank!r}"
+                    )
+                difficulty_amount_ranges_by_rank[str(rank).casefold()] = tuple(
+                    parsed_ranges
+                )
+            if not chances:
+                raise ValueError(f"map loot entry {item_id!r} needs a chance")
+            templates = frozenset(
+                str(value).casefold() for value in entry.get("monsters") or ()
+            )
+            monster_regions = frozenset(
+                str(value).casefold()
+                for value in entry.get("monster_regions") or ()
+            )
+            monster_ranks = frozenset(
+                str(value).casefold() for value in entry.get("ranks") or ()
+            )
+            inactive_event_values = entry.get("require_inactive_events") or ()
+            if isinstance(inactive_event_values, str):
+                inactive_event_values = (inactive_event_values,)
+            inactive_events = frozenset(
+                str(value).casefold()
+                for value in inactive_event_values
+                if str(value).strip()
+            )
+            if not templates and not monster_regions and not monster_ranks:
+                raise ValueError(
+                    f"map loot entry {item_id!r} needs monster, region, or rank scope"
+                )
+            parsed.append(MapLootEntry(
+                loot=EventLootEntry(
+                    item_id=item_id,
+                    chances=MappingProxyType(chances),
+                    amounts=MappingProxyType(amounts),
+                    minimum_monster_level=max(
+                        1, int(item.get("MinDropLevel") or 1)
+                    ),
+                    maximum_monster_level=max(
+                        0, int(item.get("MaxDropLevel") or 0)
+                    ),
+                ),
+                monster_templates=templates,
+                monster_regions=monster_regions,
+                monster_ranks=monster_ranks,
+                scale_chance_with_difficulty=bool(
+                    entry.get("scale_chance_with_difficulty")
+                ),
+                scale_stack_amount_with_difficulty=bool(
+                    entry.get("scale_stack_amount_with_difficulty", True)
+                ),
+                difficulty_amounts=difficulty_amounts,
+                difficulty_amount_ranges_by_rank=MappingProxyType(
+                    difficulty_amount_ranges_by_rank
+                ),
+                item_options_by_class=MappingProxyType(class_options),
+                require_class_option=bool(entry.get("require_class_option")),
+                require_inactive_events=inactive_events,
+            ))
+        result[_map_key(map_id)] = tuple(parsed)
+    return result
+
+
 def _schedule_revision(path: Path) -> tuple[int, int]:
     stat = path.stat()
     return stat.st_mtime_ns, stat.st_size
@@ -1213,8 +1606,18 @@ def _load_catalog(
     templates: dict[str, EventTemplateDefinition] = {}
     for resource_id, row in event_rows.items():
         bars = []
-        for bar_id in _tokens(row.get("EventProgressBars")):
-            bar_row = progress_rows.get(bar_id)
+        bar_entries = [
+            (bar_id, progress_rows.get(bar_id))
+            for bar_id in _tokens(row.get("EventProgressBars"))
+        ]
+        # Release 225 stores a single event's progress definition directly on
+        # _Template_Events (EventCollectibles/EventRewardItems/etc.) and has no
+        # _Template_EventProgressBar table or EventProgressBars column. Treat
+        # that legacy row as its one progress bar so event mobs still roll the
+        # scheduled collectible and pickups can advance the bar.
+        if not bar_entries and _tokens(row.get("EventCollectibles")):
+            bar_entries.append((resource_id, row))
+        for bar_id, bar_row in bar_entries:
             if bar_row is None:
                 continue
             collectibles = []
@@ -1470,6 +1873,7 @@ def _load_catalog(
         }),
         monster_regions=MappingProxyType(monster_regions),
         event_loot=MappingProxyType(_event_loot_lists(loot_path, item_rows)),
+        map_loot=MappingProxyType(_map_loot_lists(loot_path, item_rows)),
         monster_event_drop_chances=MappingProxyType({
             str(monster_id).casefold(): min(1.0, float(chance))
             for monster_id, chance in monster_event_drop_rows

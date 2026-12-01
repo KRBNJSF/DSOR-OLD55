@@ -2000,19 +2000,23 @@ class CommerceService:
                     actor_id,
                 ),
             ))
-            if any((definition.item_category.strip().casefold() == 'pet' for _entry, _offer, definition in purchases)):
-                # Pet offers are persisted correctly by the delta above, but
-                # the live R225 inventory widget can keep the old item list
-                # cached until the next map initialization. Mirror the full
-                # authoritative inventory snapshot sent on map entry so the
-                # newly purchased pet appears immediately in the open client.
-                pet_inventory_refresh = clone_inventory_info(inventory)
-                pet_inventory_refresh.changed_item_ids = []
-                pet_inventory_refresh.field_158 = {}
-                pet_inventory_refresh.field_1e0 = False
+            refresh_live_inventory = any(
+                definition.item_category.strip().casefold()
+                in {"pet", "key", "travelitem"}
+                for _entry, _offer, definition in purchases
+            )
+            if refresh_live_inventory:
+                # The R225 client can keep these item categories cached after
+                # an ordinary delta/final pair. A complete authoritative bag
+                # snapshot makes newly bought pets, map keys and TravelItems
+                # visible to the open inventory and map-entry gates at once.
+                live_inventory_refresh = clone_inventory_info(inventory)
+                live_inventory_refresh.changed_item_ids = []
+                live_inventory_refresh.field_158 = {}
+                live_inventory_refresh.field_1e0 = False
                 commands.append(ServerCommand(
                     INVENTORY_INFO_COMMAND,
-                    pet_inventory_refresh,
+                    live_inventory_refresh,
                     actor_id,
                 ))
             packet, packet_bits = encode_server_command_batch(

@@ -315,7 +315,7 @@ class Command0173:
 
 @dataclass(frozen=True)
 class EventProgressChanged:
-    values: tuple[int, int, int, int, int]
+    values: tuple[int, int, int, int]
 
 
 # ``TalentCategoryPointsInfo`` does not order its four progression values the

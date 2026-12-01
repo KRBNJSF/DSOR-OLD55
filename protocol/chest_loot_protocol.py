@@ -64,6 +64,7 @@ _RARITY_HINT = re.compile(
     r"\((common|uncommon|improved|magic|magical|rare|extraordinary|epic|legendary|unique|set|mythic)\)\s*$",
     re.IGNORECASE,
 )
+_ITEM_TIER_HINT = re.compile(r"\(\s*tier\s+(\d+)\s*\)\s*$", re.IGNORECASE)
 _LEVEL_SUFFIX = re.compile(r"(?:^|_)Lv(\d+)$", re.IGNORECASE)
 _ADVENTURER_CHEST_LEVEL = re.compile(r"^levelchest_lvl_?(\d+)$", re.IGNORECASE)
 _RARITY_NAMES = {
@@ -154,6 +155,7 @@ class _MappedReward:
     equipment_slot_types: tuple[str, ...] = ()
     # An event skin region for the rolled item (christmas presents: e_chr).
     equipment_appearance_region: str = ""
+    item_tier: int | None = None
 
 
 def _positive_amount(value: Any, *, default: int = 1) -> int:
@@ -307,8 +309,13 @@ def _candidate_definition(
         class_specific = tuple(
             definition
             for definition in definitions
-            if definition.template_id.casefold().startswith(
-                normalized_class + "_"
+            if (
+                definition.template_id.casefold().startswith(
+                    normalized_class + "_"
+                )
+                or definition.template_id.casefold().endswith(
+                    "_" + normalized_class
+                )
             )
         )
         if class_specific:
@@ -591,6 +598,9 @@ def _tooltip_entries(
     prose = str(ui.get("prose") or "")
     for entry in ui.get("entries") or ():
         mode = str(entry.get("mode") or ui.get("mode") or "unknown")
+        entry_text = str(entry.get("text") or "")
+        tier_match = _ITEM_TIER_HINT.search(entry_text)
+        item_tier = int(tier_match.group(1)) if tier_match else None
         if mode == "choose":
             saw_choose = True
             continue
@@ -613,11 +623,13 @@ def _tooltip_entries(
                     continue
                 definition = _definition(static_database_path, str(first))
             unweighted.append(_MappedReward(
-                definition.template_id, _positive_amount(entry.get("amount")), None
+                definition.template_id,
+                _positive_amount(entry.get("amount")),
+                None,
+                item_tier=item_tier,
             ))
             continue
         rarity_hint = ""
-        entry_text = str(entry.get("text") or "")
         entry_offset = prose.find(entry_text)
         if entry_offset >= 0:
             prefix = prose[max(0, entry_offset - 96):entry_offset]
@@ -655,7 +667,10 @@ def _tooltip_entries(
                 )
             mode = "chance"
         reward = _MappedReward(
-            definition.template_id, amount, chance_percent
+            definition.template_id,
+            amount,
+            chance_percent,
+            item_tier=item_tier,
         )
         if mode == "guaranteed":
             guaranteed.append(reward)
@@ -714,13 +729,19 @@ def _roll_chances(
     return selected
 
 
-def _aggregate(entries: list[_MappedReward]) -> tuple[tuple[str, int], ...]:
-    totals: dict[str, int] = {}
+def _aggregate(
+    entries: list[_MappedReward],
+) -> tuple[tuple[str, int, int | None], ...]:
+    totals: dict[tuple[str, int | None], int] = {}
     for entry in entries:
-        totals[entry.template_id] = (
-            totals.get(entry.template_id, 0) + int(entry.amount)
+        key = (entry.template_id, entry.item_tier)
+        totals[key] = (
+            totals.get(key, 0) + int(entry.amount)
         )
-    return tuple(totals.items())
+    return tuple(
+        (template_id, amount, item_tier)
+        for (template_id, item_tier), amount in totals.items()
+    )
 
 
 def _equipment_chest_reward(
@@ -1228,8 +1249,12 @@ def roll_chest_contents(
         else:
             ordinary_selected.append(entry)
     rewards_list.extend(
-        ChestReward(_definition(static_database_path, template_id), amount)
-        for template_id, amount in _aggregate(ordinary_selected)
+        ChestReward(
+            _definition(static_database_path, template_id),
+            amount,
+            item_tier=item_tier,
+        )
+        for template_id, amount, item_tier in _aggregate(ordinary_selected)
     )
     rewards = tuple(rewards_list)
     return ChestContents(

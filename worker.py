@@ -48,7 +48,65 @@ def _parse_args():
     parser.add_argument("--public-host", default="127.0.0.1")
     parser.add_argument("--require-login", choices=("0", "1"), default="0")
     parser.add_argument("--server-clock-origin-ns", type=int, required=True)
+    parser.add_argument(
+        "--parent-pid", type=int, default=0,
+        help="server process that owns this worker; exit when it disappears",
+    )
     return parser.parse_args()
+
+
+def _parent_gone(parent_pid: int) -> bool:
+    """Report whether the owning server process has exited.
+
+    Workers are launched in their own process group so a console Ctrl+C in the
+    parent does not reach them; without this check a parent that is killed
+    (window closed, taskkill, crash) leaves the worker holding UDP/219xx and
+    TCP/329xx forever. Enough of those accumulate and the whole worker port
+    range looks "already in use", which silently disables multi-process mode.
+    """
+
+    if parent_pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(parent_pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    synchronize = 0x00100000
+    handle = kernel32.OpenProcess(synchronize, False, int(parent_pid))
+    if not handle:
+        error = ctypes.get_last_error()
+        # 87 (invalid parameter) means no such process; 5 (access denied)
+        # means it exists but is not ours to open.
+        return error == 87
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) == 0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _watch_parent(parent_pid: int, stop_event, pid: int) -> None:
+    """Shut this worker down as soon as the owning server is gone."""
+
+    while not stop_event.wait(1.0):
+        if _parent_gone(parent_pid):
+            print(
+                f"[MapWorker PID {pid}] parent {parent_pid} exited; "
+                "releasing this worker's ports"
+            )
+            stop_event.set()
+            return
 
 
 class WorkerLoginRouter:
@@ -377,6 +435,13 @@ def main() -> int:
         server.start()
         saver.start()
         control_thread.start()
+        if args.parent_pid > 0:
+            threading.Thread(
+                target=_watch_parent,
+                args=(args.parent_pid, stop_event, pid),
+                name=f"map-worker-parent-watch-{args.port}",
+                daemon=True,
+            ).start()
         print(
             f"[MapWorker PID {pid}] ready for {args.map_id}; "
             f"game tick 25 Hz"

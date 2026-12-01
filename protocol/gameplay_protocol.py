@@ -44,6 +44,7 @@ PROP_REQUEST_COMMAND = command_id("Commands::PropRequestCommand", 0x0038)
 STILL_ALIVE_COMMAND = command_id("Commands::StillAliveCommand", 0x006F)
 GUILD_MOTD_REQUEST_COMMAND = command_id("Commands::GuildMessageOfTheDayRequestCommand", 0x00BB)
 CHAT_CLIENT_LOGGED_IN_COMMAND = command_id("ChatClientLoggedInCommand", 0x00E2)
+CHAT_ERROR_REPORT_COMMAND = command_id("ChatErrorReportCommand", 0x00E2)
 OCP_OFFER_REQUEST_COMMAND = command_id("Commands::OCPOfferRequestCommand", 0x010B)
 STAGING_SIGNAL_COMMAND = command_id("Commands::StagingSignalCommand", 0x0113)
 USE_STICKER_BOOK_ITEM_COMMAND = command_id("Commands::UseStickerBookItemCommand", 0x0135)
@@ -2527,7 +2528,14 @@ def _write_npc_info_body(writer: BitWriter, value: NPCInfo) -> None:
     for item in value.links:
         writer.write_string(item.source)
         writer.write_string(item.target)
-        writer.write_uint32_le(item.field_10)
+        # release225_13's NPCInfo LinkEntry encodes field_10 as uint16
+        # (verified in the client writer at 0x14095e618). A uint32 here
+        # shifts the remainder of this NPCInfo and makes the client reject
+        # the command batch, dropping later NPCs from the map initialization.
+        field_10 = int(item.field_10)
+        if not 0 <= field_10 <= 0xFFFF:
+            raise ValueError("R225 NPCLink field_10 must fit in uint16")
+        writer.write_bytes(field_10.to_bytes(2, "little"))
         writer.write_bool(item.enabled)
     writer.write_bool(value.enabled)
     writer.write_uint8(value.category)
@@ -2564,7 +2572,7 @@ def _read_npc_info_body(reader: BitReader) -> NPCInfo:
         NPCLink(
             reader.read_string(),
             reader.read_string(),
-            reader.read_uint32_le(),
+            int.from_bytes(reader.read_bytes(2), "little"),
             reader.read_bool(),
         )
         for _ in range(reader.read_uint32_le())

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from threading import Lock
+
 from dso_server.runtime.context import *
 from dso_server.gameplay.status_modifier_runtime import (
     apply_status_drop_amounts,
     snapshot_active_status_entries,
 )
 from dso_server.runtime.transport import Session
+from dso_server.gameplay.event_system import _map_key, _tokens
 from dso_server.gameplay.mortis_arena import (
     MAP_ID as MORTIS_MAP, UNBOUND as MORTIS_FINAL_FORM, FINAL_GEM_REWARDS,
 )
@@ -18,8 +21,83 @@ from dso_server.gameplay.monster_loot_settings import (
 )
 
 
+_BOSS_INGREDIENT_REGION_CACHE: dict[
+    tuple[str, tuple[int, int]], dict[str, frozenset[str]]
+] = {}
+_BOSS_INGREDIENT_REGION_CACHE_LOCK = Lock()
+
+
 class LootPresenceService:
     """Allocate collision-free, character-bound drops for map occupants."""
+
+    @staticmethod
+    def _guaranteed_worldboss_ingredient(
+        loot_cache,
+        event_catalog,
+        *,
+        monster_template_id: str,
+        map_ids: tuple[str, ...],
+        map_difficulty: int,
+    ) -> tuple[str, int] | None:
+        """Find the difficulty-specific ingredient owned by this worldboss."""
+
+        monster_regions = set(event_catalog.monster_regions.get(
+            str(monster_template_id).casefold(), frozenset()
+        ))
+        map_regions = set()
+        for map_id in map_ids:
+            key = _map_key(map_id)
+            if key:
+                map_regions.update(event_catalog.map_regions.get(key, ()))
+        scopes = monster_regions | map_regions
+        if not scopes:
+            return None
+
+        cache_key = (
+            str(loot_cache.database_path),
+            tuple(loot_cache.database_revision),
+        )
+        with _BOSS_INGREDIENT_REGION_CACHE_LOCK:
+            ingredient_families = _BOSS_INGREDIENT_REGION_CACHE.get(cache_key)
+            if ingredient_families is None:
+                suffix = "_rarity_01"
+                ingredient_families = {}
+                for item_id, row in loot_cache.items_by_id.items():
+                    item_id = str(item_id)
+                    if (
+                        not item_id.startswith("boss_ingredient_")
+                        or not item_id.endswith(suffix)
+                    ):
+                        continue
+                    family = item_id[len("boss_ingredient_"):-len(suffix)]
+                    regions = frozenset(
+                        token.casefold()
+                        for token in _tokens(row.get("Region"))
+                        if token.casefold() != "none"
+                    )
+                    if regions:
+                        ingredient_families[family] = regions
+                _BOSS_INGREDIENT_REGION_CACHE[cache_key] = ingredient_families
+
+        ingredient_families = {
+            family: regions
+            for family, regions in ingredient_families.items()
+            if regions & scopes
+        }
+        direct_matches = {
+            family for family, regions in ingredient_families.items()
+            if regions & monster_regions
+        }
+        matches = direct_matches or set(ingredient_families)
+        if len(matches) != 1:
+            return None
+
+        family = next(iter(matches))
+        rarity_tier = min(5, max(0, int(map_difficulty)) // 2 + 1)
+        item_id = f"boss_ingredient_{family}_rarity_{rarity_tier:02d}"
+        if item_id not in loot_cache.items_by_id:
+            return None
+        return item_id, 1
 
     def _generate_world_loot_for_session(
             self,
@@ -55,9 +133,12 @@ class LootPresenceService:
                 or getattr(session, 'gameplay_map_access_id', None)
                 or map_id
             )
+            map_access_id = str(
+                getattr(session, "gameplay_map_access_id", None) or ""
+            )
             event_map_aliases = (
                 map_id,
-                str(getattr(session, 'gameplay_map_access_id', None) or ""),
+                map_access_id,
             )
             world_instance_key = (
                 CharacterService._gameplay_instance_key(session)
@@ -136,6 +217,81 @@ class LootPresenceService:
                 participation=event_participation,
                 rng=generator,
                 map_difficulty=map_difficulty,
+            )
+            difficulty_drop_factors = getattr(
+                loot_cache, "difficulty_drop_factors", {},
+            ).get(int(map_difficulty), (1.0, 1.0))
+            map_loot = event_catalog.map_loot_drops(
+                map_id=event_map_id,
+                map_aliases=event_map_aliases,
+                class_name=class_name,
+                monster_template_id=str(monster.template_id),
+                monster_rank=(
+                    profile.rank_kind if profile is not None else "normal"
+                ),
+                monster_level=max(1, int(monster.level)),
+                rng=generator,
+                map_difficulty=map_difficulty,
+                privileged_difficulty_multiplier=float(
+                    difficulty_drop_factors[1]
+                ),
+            )
+            if profile is not None and profile.rank_kind.casefold() == "worldboss":
+                ingredient = self._guaranteed_worldboss_ingredient(
+                    loot_cache,
+                    event_catalog,
+                    monster_template_id=str(monster.template_id),
+                    map_ids=(map_id, event_map_id, map_access_id, *event_map_aliases),
+                    map_difficulty=map_difficulty,
+                )
+                if ingredient is not None:
+                    map_loot = tuple(
+                        drop for drop in map_loot
+                        if drop.item_id.casefold() != ingredient[0].casefold()
+                    )
+                    event_loot = (*event_loot, ingredient)
+            # Items this map's authored table owns for this kill. They are the
+            # authoritative source for those items (the New Moon dungeons
+            # author the progress item at 100%), so the event roll must not
+            # produce them as well -- and the CMS "collectible drop chance"
+            # run setting is applied to them below, because a chance of 35%
+            # has to mean 35% even where the authored table says 100%.
+            map_owned_item_ids = event_catalog.map_loot_item_ids(
+                map_id=event_map_id,
+                map_aliases=event_map_aliases,
+                class_name=class_name,
+                monster_template_id=str(monster.template_id),
+                monster_rank=(
+                    profile.rank_kind if profile is not None else "normal"
+                ),
+                monster_level=max(1, int(monster.level)),
+                map_difficulty=map_difficulty,
+            )
+            if map_owned_item_ids:
+                event_drops = tuple(
+                    (item_id, amount) for item_id, amount in event_drops
+                    if str(item_id).casefold() not in map_owned_item_ids
+                )
+            progress_chances = event_catalog.collectible_drop_chances(
+                player_level=max(1, int(player_level)),
+                monster_rank=(
+                    profile.rank_kind if profile is not None else "normal"
+                ),
+                participation=event_participation,
+                item_ids=map_owned_item_ids,
+            )
+            if progress_chances:
+                map_loot = tuple(
+                    drop for drop in map_loot
+                    if (
+                        progress_chances.get(drop.item_id.casefold()) is None
+                        or generator.random()
+                        < progress_chances[drop.item_id.casefold()]
+                    )
+                )
+            event_loot = (
+                *event_loot,
+                *((drop.item_id, drop.amount) for drop in map_loot),
             )
         else:
             # Lightweight protocol tests and deliberately minimal embedded
@@ -241,7 +397,7 @@ class LootPresenceService:
                 or ""
             ),
             map_access_id=str(
-                getattr(session, "gameplay_map_access_id", None) or ""
+                map_access_id
             ),
             item_find_bonus_percent=float(loot_settings["item_find_bonus_percent"]),
             currency_stack_multiplier=loot_settings["currency_stack_multiplier"],

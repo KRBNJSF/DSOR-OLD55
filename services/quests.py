@@ -48,7 +48,11 @@ from dso_server.gameplay.map_event_state import (
     map_key,
     prop_visible_to_player,
 )
-from dso_server.gameplay.map_unlocks import gate_unlocked_maps, map_unlock_catalog
+from dso_server.gameplay.map_unlocks import (
+    NEW_MOON_PORTAL_QUEST_REQUIREMENTS,
+    gate_unlocked_maps,
+    map_unlock_catalog,
+)
 from dso_server.gameplay.quest_content import (
     KHALYS_DESK_DIALOG_ID,
     KHALYS_DESK_MAP_ANCHORS,
@@ -168,6 +172,9 @@ from dso_server.services.map_events import _send_prop_info_entries
 
 
 QUEST_LOG_PREFIX = f"[{GAMEPLAY_SERVICE_NAME}] quest:"
+NEW_MOON_QUEST_PORTAL_EVENT_IDS = frozenset(
+    NEW_MOON_PORTAL_QUEST_REQUIREMENTS
+)
 _NPC_QUEST_MARKERS_UNSUPPORTED = frozenset({
     # The client reports a missing effect module on this scene assistant.
     # Keep its quest dialog but omit the task-target presentation marker.
@@ -349,6 +356,37 @@ class QuestService:
     def _quest_catalog(self) -> QuestCatalog:
         path = getattr(self, "quests_path", None) or DEFAULT_QUESTS_PATH
         return load_quest_catalog(path)
+
+    def _newmoon_portals_available(self, map_id: str) -> bool:
+        if map_key(map_id) != "e_newmoon_blakborg_city_dun":
+            return True
+        try:
+            return "newmoon_event_02" in self._event_catalog().active_template_ids()
+        except Exception:
+            # Durable quest/discovery state must not reopen seasonal portals
+            # if the schedule cannot be read.
+            return False
+
+    def _quest_filter_newmoon_portal_flags(
+        self, s: Session, flags, *, map_id: str | None = None,
+    ) -> frozenset[str]:
+        """Keep shared New Moon portal state private to its quest owner."""
+
+        result = {str(value).casefold() for value in flags}
+        target_map = map_key(map_id or getattr(s, "gameplay_map", ""))
+        if target_map != "e_newmoon_blakborg_city_dun":
+            return frozenset(result)
+        if not self._newmoon_portals_available(target_map):
+            result.difference_update(NEW_MOON_QUEST_PORTAL_EVENT_IDS)
+            return frozenset(result)
+        accepted, solved, _tasks = self._quest_signal_facts(s)
+        progressed_quests = accepted | solved
+        for portal_event, required_quest in (
+            NEW_MOON_PORTAL_QUEST_REQUIREMENTS.items()
+        ):
+            if required_quest.casefold() not in progressed_quests:
+                result.discard(portal_event.casefold())
+        return frozenset(result)
 
     def _quest_exit_reveal_flags(
         self, s: Session, map_id: str,
@@ -535,19 +573,23 @@ class QuestService:
             # normal entrance explicitly active after the first visit or
             # completed boss quest.
             restored.add("g0004_activateExitToMiniboss")
-        return frozenset(restored)
+        return self._quest_filter_newmoon_portal_flags(
+            s, restored, map_id=map_id,
+        )
 
     def _quest_active_events(self, s: Session) -> frozenset[str]:
         # Read the schedule now, not the map-entry snapshot: event dates or
         # operator overrides may have changed while the character was online.
-        active = self._event_catalog().active_event_flags()
+        active = set(self._event_catalog().active_event_flags())
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         if runtime is not None:
             with runtime.lock:
                 # initial_flags also contains scheduled events captured on
                 # entry. Only running local events may supplement the schedule.
                 active |= runtime.running_events()
-        return active
+        return self._quest_filter_newmoon_portal_flags(
+            s, active, map_id=getattr(s, "gameplay_map", ""),
+        )
 
     def _quest_reveal_flags(self, s: Session, map_id: str) -> frozenset[str]:
         """Declare the event sets active and finished quest targets hide behind.
@@ -983,7 +1025,7 @@ class QuestService:
 
     @staticmethod
     def _quest_log_document(s: Session) -> dict[str, dict]:
-        # Parked event quests are saved too; they wait for their event.
+        # Both active and dormant quest attempts must survive map transitions.
         return {
             quest_id: progress.to_document()
             for log in (_dormant_quests(s), _quest_log(s))
@@ -998,34 +1040,43 @@ class QuestService:
             scheduled = frozenset()
         return scheduled, self._event_catalog().active_event_flags()
 
-    def _quest_park_out_of_season(self, s: Session) -> None:
-        """Park open event quests while their event is not running.
+    def _quest_reset_out_of_season(self, s: Session) -> None:
+        """Clear event quests and quest-gated maps for inactive event runs."""
 
-        Out of season an event quest is neither shown nor tracked: it leaves
-        the live log, so no task, NPC marker, reveal flag or spawn sees it,
-        while saves keep it. It comes back on the first map entry once one of
-        its events runs again. Closed ones stay, since prerequisites of other
-        quests (summer festival, Zahir dailies) read them; _quest_log_info
-        leaves those out of the client's log instead.
-        """
-        catalog = self._quest_catalog()
-        live, parked = _quest_log(s), _dormant_quests(s)
         scheduled, active = self._quest_season()
-        for quest_id in tuple(parked):
-            if not _out_of_season(catalog.quest(quest_id), scheduled, active):
-                live.setdefault(quest_id, parked.pop(quest_id))
-        for quest_id, progress in tuple(live.items()):
-            if (
-                progress.state in (QUEST_STATE_ACCEPTED, QUEST_STATE_FINISHED)
-                and _out_of_season(catalog.quest(quest_id), scheduled, active)
-            ):
-                parked[quest_id] = live.pop(quest_id)
-        tracking = getattr(s, "gameplay_quest_tracking", None)
-        if tracking and str(tracking[0]) in parked:
-            s.gameplay_quest_tracking = None
+        from dso_server.gameplay.event_run_reset import (
+            build_event_run_reset_plan,
+            reset_session_event_state,
+        )
+
+        inactive_templates = scheduled - active
+        plan = build_event_run_reset_plan(
+            self.static_database_path,
+            event_templates=inactive_templates,
+            quests_path=getattr(self, "quests_path", None),
+        )
+        changed, _removed_quests, inventory_mutation, removed_drops = reset_session_event_state(
+            s, plan, self.static_database_path,
+            quests_path=getattr(self, "quests_path", None),
+        )
+        if not changed:
+            return
+        if inventory_mutation is not None:
+            self._send_quest_commands(s, tuple(ServerCommand(
+                INVENTORY_INFO_COMMAND, record, LOCAL_PLAYER_ACTOR_ID,
+            ) for record in (inventory_mutation.delta, inventory_mutation.final)),
+                label="inactive-event-inventory-reset")
+        if removed_drops:
+            CharacterService._reconcile_world_loot_visibility(
+                s, label="inactive-event-reset",
+            )
+        CharacterService._request_account_save(
+            s, "inactive event quests reset", flush=True,
+        )
 
     def _quest_prepare_map(self, s: Session) -> None:
         """Discard stale dungeon runs before sending the new map's quest log."""
+        CharacterService._quest_reset_out_of_season(self, s)
         runtime = getattr(s, "gameplay_map_event_runtime", None)
         instance = getattr(runtime, "instance_id", "")
         map_id = str(s.gameplay_map or "").casefold()
@@ -3331,10 +3382,52 @@ class QuestService:
         if gold > 0 or andermant > 0:
             self._quest_credit_currency(s, gold=gold, andermant=andermant)
         if loot:
+            loot = self._quest_split_event_progress_rewards(s, tuple(loot))
+        if loot:
             try:
-                self._deliver_rewards(s, tuple(loot), claim_keys=None, label="quest-loot")
+                self._deliver_rewards(s, loot, claim_keys=None, label="quest-loot")
             except Exception as exc:
                 _log(f"loot reward failed: {type(exc).__name__}: {exc}")
+
+    def _quest_split_event_progress_rewards(
+        self, s: Session, rewards: tuple[RewardDefinition, ...],
+    ) -> tuple[RewardDefinition, ...]:
+        """Turn authored event collectibles into event progress.
+
+        Retail hands the running event's progress item out as a quest reward
+        and the client adds it straight to the open progress bar (the new
+        moon proof quests reward ``e_new_02_progress_item``). Delivering it as
+        an inventory item instead leaves the bag holding the collectible while
+        the event never advances, so route it through the same callback that
+        world-loot pickups use and keep only the rewards the event refused
+        (an inactive event cannot accept progress).
+        """
+
+        with s.flow_lock:
+            callback = getattr(s, "gameplay_event_progress_callback", None)
+        if callback is None:
+            return rewards
+        try:
+            catalog = CharacterService._event_catalog(self)
+        except Exception as exc:
+            _log(
+                f"event catalog unavailable for quest progress rewards: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            return rewards
+        remaining = []
+        for reward in rewards:
+            if catalog.is_event_collectible(reward.item_id):
+                try:
+                    if callback(s, reward.item_id, max(1, int(reward.amount))):
+                        continue
+                except Exception as exc:
+                    _log(
+                        f"event progress reward {reward.item_id!r} failed: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+            remaining.append(reward)
+        return tuple(remaining)
 
     def _quest_dynamic_xp(self, s: Session, percent: float) -> int:
         if percent <= 0:
@@ -3598,6 +3691,15 @@ class QuestService:
             CharacterService._send_world_loot_state_batch(
                 s, packet, packet_bits, label="quest-map-event-state",
             )
+            runtime = getattr(s, "gameplay_map_event_runtime", None)
+            if (
+                runtime is not None
+                and map_key(runtime.map_id) == "e_newmoon_blakborg_city_dun"
+            ):
+                # The other witch's quest may have opened this shared map
+                # runtime already. Refresh this character's own exit snapshot
+                # after sending their quest-filtered EventUpdate.
+                CharacterService._publish_map_exits(self, runtime, (s,))
             obstacles = self._quest_obstacle_update(s, s.gameplay_map or "")
             if obstacles.obstacles:
                 self._send_quest_commands(s, (ServerCommand(

@@ -36,6 +36,12 @@ SET_EVENT_PARTICIPATION_COMMAND = command_id("Commands::SetEventParticipationCom
 EVENT_NOTIFICATION_KIND = max(
     0, int(os.environ.get("DSO_EVENT_NOTIFICATION_KIND", "7"))
 )
+# Every event command carries an actor id that the client resolves through its
+# own actor manager; an id it has not spawned is rejected with "Received
+# <Command> with unknown actor id" and the whole command is dropped.  Event
+# pushes therefore have to name the local player's map actor (the same value
+# map initialization uses), not the LOCAL_PLAYER_ACTOR_ID placeholder that
+# inventory-style commands accept.
 EVENT_NOTIFICATION_GUID_PREFIX = "dso-local-event-notification:"
 # A login session lasts at most the registry TTL, so memory of what it was
 # told can be dropped after that; the cap bounds the map for a busy server.
@@ -493,6 +499,10 @@ class EventService:
         map_access_group_id=None,
     ):
         catalog = CharacterService._event_catalog(self)
+        active_event_instances = {
+            str(event.event_id) for event in catalog.active_events()
+        }
+        stale_event_state = False
         with s.flow_lock:
             s.gameplay_event_catalog = catalog
             s.gameplay_event_progress_callback = (
@@ -508,6 +518,17 @@ class EventService:
             )
             progress = copy.deepcopy(s.gameplay_event_progress)
             participation = dict(s.gameplay_event_participation)
+            for event_id in tuple(progress):
+                if str(event_id) not in active_event_instances:
+                    progress.pop(event_id, None)
+                    stale_event_state = True
+            for event_id in tuple(participation):
+                if str(event_id) not in active_event_instances:
+                    participation.pop(event_id, None)
+                    stale_event_state = True
+            if stale_event_state:
+                s.gameplay_event_progress = progress
+                s.gameplay_event_participation = participation
             active_map_id = str(map_id or s.gameplay_map or '')
             active_access_group_id = str(
                 map_access_group_id
@@ -518,6 +539,10 @@ class EventService:
                 )
                 or s.gameplay_map_access_id
                 or active_map_id
+            )
+        if stale_event_state:
+            CharacterService._request_account_save(
+                s, "inactive event progress reset", flush=True,
             )
         if character is None:
             raise ValueError("event initialization requires a character")
@@ -544,7 +569,7 @@ class EventService:
             for entry in scheduled_update.events
         }
         local_entries = tuple(local_entries) + tuple(
-            CharacterService._running_map_event_entries(s)
+            CharacterService._running_map_event_entries(self, s)
         ) + _declared_map_local_event_entries(
             self.static_database_path, active_map_id
         )
@@ -659,6 +684,14 @@ class EventService:
         ):
             raise ValueError("ActiveEvents request has an invalid header")
         update, progress, participation = self._event_initialization_state(s)
+        # The client asks for this snapshot when its Events window (re)opens, so
+        # the line tells us whether an open window re-reads progress at all.
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] ActiveEvents request from {s.addr}: "
+            f"{len(update.events)} event(s), "
+            f"{len(progress.events)} progress entr(ies), "
+            f"{len(participation.events)} participation entr(ies)"
+        )
         update_packet, update_bits = encode_event_update(update)
         CharacterService._send_world_loot_state_batch(
             s, update_packet, update_bits, label="active-events-update"
@@ -667,12 +700,12 @@ class EventService:
             ServerCommand(
                 EVENT_PROGRESS_INFO_COMMAND,
                 progress,
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             ),
             ServerCommand(
                 EVENT_PARTICIPATION_INFO_COMMAND,
                 participation,
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             ),
         ), include_terminator=True)
         CharacterService._send_world_loot_state_batch(
@@ -718,7 +751,7 @@ class EventService:
             ServerCommand(
                 EVENT_PARTICIPATION_INFO_COMMAND,
                 snapshot,
-                LOCAL_PLAYER_ACTOR_ID,
+                CharacterService._inventory_actor_id(s),
             ),
         ), include_terminator=True)
         CharacterService._send_world_loot_state_batch(
@@ -738,6 +771,7 @@ class EventService:
         catalog = CharacterService._event_catalog(self)
         with s.flow_lock:
             progress = copy.deepcopy(s.gameplay_event_progress)
+            participation = dict(s.gameplay_event_participation)
             character = copy.deepcopy(s.gameplay_character)
         if character is None:
             return False
@@ -760,18 +794,47 @@ class EventService:
             progress=int(advance.progress["amount"]),
         )
 
-        progress_values = (
+        # Send the retail R225 progress-change notification, then refresh the
+        # event's active state and authoritative progress/participation
+        # snapshots so the open Events window and next map snapshot agree.
+        event_update = next((
+            entry for entry in catalog.event_update().events
+            if int(entry.event_id) == int(advance.event.event_id)
+        ), None)
+        if event_update is not None:
+            update_packet, update_bits = encode_event_update(
+                EventUpdate((event_update,))
+            )
+            CharacterService._send_world_loot_state_batch(
+                s, update_packet, update_bits, label="event-progress-update",
+            )
+        progress_snapshot = catalog.progress_info(
+            progress,
+            player_level=max(1, int(character.level)),
+        )
+        participation_snapshot = catalog.participation_info(participation)
+        progress_changed = EventProgressChanged((
             int(advance.event.event_id),
             int(advance.progress["amount"]),
             int(advance.progress["level"]),
             int(advance.progress["currency_level"]),
-        )
-        changed = EventProgressChanged(progress_values)
+        ))
+        event_actor_id = CharacterService._inventory_actor_id(s)
         packet, packet_bits = encode_server_command_batch((
             ServerCommand(
                 EVENT_PROGRESS_CHANGED_COMMAND,
-                changed,
-                LOCAL_PLAYER_ACTOR_ID,
+                progress_changed,
+                event_actor_id,
+            ),
+            ServerCommand(
+                EVENT_PROGRESS_INFO_COMMAND,
+                progress_snapshot,
+                event_actor_id,
+            ),
+            ServerCommand(
+                EVENT_PARTICIPATION_INFO_COMMAND,
+                participation_snapshot,
+                event_actor_id,
             ),
         ), include_terminator=True)
         CharacterService._send_world_loot_state_batch(

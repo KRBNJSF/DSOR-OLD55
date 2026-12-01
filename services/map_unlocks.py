@@ -1,6 +1,7 @@
 """Persistent map grants shared by quests, travel, chat and the CMS."""
 
 from dso_server.gameplay.map_unlocks import (
+    NEW_MOON_REALM_QUEST_REQUIREMENTS,
     account_unlock_travel_map_ids, map_unlocking_quests, quest_map_unlocks,
     unlocked_travel_map_ids,
 )
@@ -74,6 +75,21 @@ class MapUnlockService:
             character = s.gameplay_character
             closed = {q.casefold() for q, p in getattr(s, "gameplay_quest_log", {}).items()
                       if p.state == QUEST_STATE_CLOSED}
+        # Release 225's New Moon MapConfig rows omit UnlockingQuest even
+        # though each city portal is gated by its witch's quest. Enforce that
+        # authored progression on direct and alternate map-entry requests too.
+        required_new_moon_quest = next((
+            quest_id
+            for realm, quest_id in NEW_MOON_REALM_QUEST_REQUIREMENTS.items()
+            if map_key(map_id).startswith(realm)
+        ), None)
+        if required_new_moon_quest is not None:
+            accepted, _solved, _tasks = self._quest_signal_facts(s)
+            if (
+                required_new_moon_quest.casefold() not in closed
+                and required_new_moon_quest.casefold() not in accepted
+            ):
+                return False
         if character is not None:
             account_maps = self._account_level_unlocked_maps(
                 character.character_id, character.level,

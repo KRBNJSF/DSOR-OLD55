@@ -199,20 +199,21 @@ class LocalNPCDefinition:
     parent_node_index: int = 0
 
 
-_MATERI_TRADER_DIFFICULTY_SUFFIX = re.compile(
-    r"_materi_trader_diff_(\d{2})$", re.IGNORECASE,
+_NPC_TRADER_DIFFICULTY_SUFFIX = re.compile(
+    r"_(?:materi_trader|karabossa_set_trader|magotina_set_trader)_diff_(\d{2})$",
+    re.IGNORECASE,
 )
 
 
 def select_local_npc_difficulty_variants(
     definitions, difficulty: int | None,
 ) -> tuple[LocalNPCDefinition, ...]:
-    """Keep only the Materi Trader NPC variant for this PW tier."""
+    """Keep only the authored difficulty variant of a map-local trader."""
 
     selected_difficulty = max(0, int(difficulty or 0))
     result = []
     for definition in definitions:
-        match = _MATERI_TRADER_DIFFICULTY_SUFFIX.search(
+        match = _NPC_TRADER_DIFFICULTY_SUFFIX.search(
             str(getattr(definition, "template_id", "") or "")
         )
         if match is None or int(match.group(1)) == selected_difficulty:
@@ -2160,7 +2161,7 @@ def load_local_map_initialization(
         # the boss is defeated. Keep it in initialization for late joiners
         # after the event is already active.
         if include_inactive_event_sets and any(
-            _MATERI_TRADER_DIFFICULTY_SUFFIX.search(
+            _NPC_TRADER_DIFFICULTY_SUFFIX.search(
                 str(getattr(definition, "template_id", "") or "")
             ) is not None
             and int(getattr(definition, "event_set_row", -1)) >= 0
@@ -2175,7 +2176,7 @@ def load_local_map_initialization(
                 definition
                 for definition in definitions
                 if (
-                    _MATERI_TRADER_DIFFICULTY_SUFFIX.search(
+                    _NPC_TRADER_DIFFICULTY_SUFFIX.search(
                         str(getattr(definition, "template_id", "") or "")
                     ) is None
                     or int(getattr(definition, "event_set_row", -1)) < 0

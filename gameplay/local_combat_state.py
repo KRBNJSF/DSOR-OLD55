@@ -15491,6 +15491,13 @@ class LocalCombatState:
                         ),
                     ))
                     continue
+                # Summon attacks bypass the ordinary player-hit scheduler.
+                # Keep authored ammunition-vulnerability checks on this path.
+                if not self._ammunition_can_hit(
+                    target_actor_id,
+                    self._active_ammunition_types(summon.modifier_sources),
+                ):
+                    continue
                 if (
                     self.monster_health.get(target.actor_id, 0) <= 0
                     or target.actor_id in self.returning_home_actor_ids

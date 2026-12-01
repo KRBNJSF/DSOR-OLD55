@@ -1397,6 +1397,14 @@ class PresenceService:
                     if (
                         value.attacker_actor_id in visible
                         or value.target_actor_id in visible
+                        # Always deliver a player's own hit transaction,
+                        # including damage from location/status auras whose
+                        # source actor is not in that viewer's visible set.
+                        # The separate vitals update cannot deliver Kill or
+                        # enter the player's death flow on its own.
+                        or player_sessions.get(
+                            int(value.target_actor_id)
+                        ) is viewer
                     )
                 )
                 if (

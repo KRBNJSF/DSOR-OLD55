@@ -30,6 +30,8 @@ data/exports/
 releases/
 *.bak
 *.sqlite3*
+data/events.json
+data/events_rel225_13.json
 
 # Client assets are supplied locally; keep only copy instructions in Git.
 data/maps/*

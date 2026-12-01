@@ -1651,10 +1651,34 @@ class MonsterCombatService(
         pvp_summon_resolutions = resolve_player_death_auras(
             pvp_summon_resolutions
         )
+        # Non-player-owned location auras (notably monster death explosions)
+        # can damage players. They are produced by apply_player_location_auras,
+        # but must use the monster-hit fanout: the player-owned dispatcher
+        # looks up the source as an owning player and drops unmapped sources.
+        nonplayer_player_aura_hit_ids = {
+            id(resolution)
+            for resolution in location_aura_resolutions
+            if int(resolution.target_actor_id) in target_sessions
+            and int(
+                resolution.source_actor_id
+                if resolution.source_actor_id is not None
+                else resolution.attacker_actor_id
+            ) not in target_sessions
+        }
+        if nonplayer_player_aura_hit_ids:
+            hostile_resolutions = tuple(hostile_resolutions) + tuple(
+                resolution
+                for resolution in location_aura_resolutions
+                if id(resolution) in nonplayer_player_aura_hit_ids
+            )
         resolutions = tuple(hostile_resolutions)
         player_owned_resolutions = (
             tuple(summon_resolutions)
-            + tuple(location_aura_resolutions)
+            + tuple(
+                resolution
+                for resolution in location_aura_resolutions
+                if id(resolution) not in nonplayer_player_aura_hit_ids
+            )
             + tuple(status_resolutions)
             + tuple(periodic_monster_resolutions)
             + tuple(reflected_resolutions)
@@ -2019,6 +2043,25 @@ class MonsterCombatService(
             CharacterService._refresh_player_combat_vitals(
                 s, inventory_changed=False,
             )
+            # Summons retain a snapshot of their owner's modifier sources.
+            # Rebuild it on expiry so temporary Fairy Fire cannot persist.
+            # This lookup can call the presence handler, which acquires
+            # session.flow_lock while collecting nearby party members. Keep
+            # it outside that non-reentrant lock to avoid reacquiring it.
+            modifier_sources = tuple(
+                CharacterService._active_skill_modifier_sources(s)
+            )
+            with s.flow_lock:
+                owner_actor_id = int(
+                    getattr(s, "gameplay_remote_actor_id", 0)
+                    or combat.player_actor_id
+                )
+            with combat.lock:
+                for actor_id, summon in tuple(combat.player_summons.items()):
+                    if int(summon.owner_actor_id) == owner_actor_id:
+                        combat.player_summons[actor_id] = replace(
+                            summon, modifier_sources=modifier_sources,
+                        )
 
     @staticmethod
     def _active_status_effect_ids(s: Session) -> tuple[int, ...]:
