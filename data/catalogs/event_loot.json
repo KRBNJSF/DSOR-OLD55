@@ -56,120 +56,30 @@
   "map_loot": {
     "e_fullmoon_varholm_dun": [
       {
-        "comment": "Daytime Varholm farming outside the Full Moon schedule. The normal silver gnome's R225 static DropChance is 0.10; public guides confirm Silver Essence farming here but do not publish a percentage. The documented regular-gnome stack bounds are 2-250.",
+        "comment": "Outside the Full Moon event, every Varholm monster guarantees Silver Essence regardless of its template or rank. Keep essence stack sizes in the researched normal and stronger-monster ranges; this is map loot, not Full Moon progress.",
         "item": "e_ful_01_silver_essence_01",
-        "monsters": [
-          "e_ful_02_varholm_day_normal_norsegnome_01"
-        ],
         "ranks": [
-          "monster"
+          "monster",
+          "elite",
+          "boss"
         ],
         "chance": {
-          "monster": 0.1
+          "monster": 1.0,
+          "elite": 1.0,
+          "boss": 1.0
         },
         "amount": {
           "monster": [
             2,
             250
-          ]
-        },
-        "require_inactive_events": [
-          "fullmoon_event_02"
-        ],
-        "scale_chance_with_difficulty": false,
-        "scale_stack_amount_with_difficulty": false
-      },
-      {
-        "comment": "Daytime champion gnomes use the R225 static DropChance of 1.0. The 50-300 stack range adapts the documented payout range for stronger gnomes; public sources do not identify a dedicated stack table for this newer champion template.",
-        "item": "e_ful_01_silver_essence_01",
-        "monsters": [
-          "e_ful_02_varholm_day_champion_norsegnome_01"
-        ],
-        "ranks": [
-          "elite"
-        ],
-        "chance": {
-          "elite": 1.0
-        },
-        "amount": {
-          "elite": [
-            50,
-            300
-          ]
-        },
-        "require_inactive_events": [
-          "fullmoon_event_02"
-        ],
-        "scale_chance_with_difficulty": false,
-        "scale_stack_amount_with_difficulty": false
-      },
-      {
-        "comment": "Daytime Varholm wolves also award Silver Essence according to the reworked map guide. The normal wolf's R225 static DropChance is 0.40; the same published 2-250 essence stack bounds are used because no species-specific wolf stack table is published.",
-        "item": "e_ful_01_silver_essence_01",
-        "monsters": [
-          "e_ful_02_varholm_day_normal_beast_hound_01"
-        ],
-        "ranks": [
-          "monster"
-        ],
-        "chance": {
-          "monster": 0.4
-        },
-        "amount": {
-          "monster": [
-            2,
-            250
-          ]
-        },
-        "require_inactive_events": [
-          "fullmoon_event_02"
-        ],
-        "scale_chance_with_difficulty": false,
-        "scale_stack_amount_with_difficulty": false
-      },
-      {
-        "comment": "Daytime champion wolves use the R225 static DropChance of 1.0 and the documented 50-300 stronger-monster essence range.",
-        "item": "e_ful_01_silver_essence_01",
-        "monsters": [
-          "e_ful_02_varholm_day_champion_beast_hound_01"
-        ],
-        "ranks": [
-          "elite"
-        ],
-        "chance": {
-          "elite": 1.0
-        },
-        "amount": {
-          "elite": [
-            50,
-            300
-          ]
-        },
-        "require_inactive_events": [
-          "fullmoon_event_02"
-        ],
-        "scale_chance_with_difficulty": false,
-        "scale_stack_amount_with_difficulty": false
-      },
-      {
-        "comment": "Jullov's daytime event loot explicitly names a silver-essence loot list in static.db4. Preserve the reduced 40-essence payout reported after the loot change; do not turn it into Full Moon progress.",
-        "item": "e_ful_01_silver_essence_01",
-        "monsters": [
-          "e_ful_02_varholm_norsegnome_unique_01",
-          "e_ful_02_varholm_norsegnome_unique_02",
-          "e_ful_02_varholm_norsegnome_unique_03",
-          "e_ful_02_varholm_norsegnome_unique_04"
-        ],
-        "ranks": [
-          "elite"
-        ],
-        "chance": {
-          "elite": 1.0
-        },
-        "amount": {
+          ],
           "elite": [
             40,
-            40
+            300
+          ],
+          "boss": [
+            40,
+            300
           ]
         },
         "require_inactive_events": [
@@ -239,12 +149,11 @@
         "scale_stack_amount_with_difficulty": false
       },
       {
-        "comment": "Outside New Moon, Blackborg tree-root mobs drop 2 Fairy Wood at every map difficulty.",
+        "comment": "Outside New Moon, every Blackborg City monster guarantees 2 Fairy Wood at every map difficulty.",
         "item": "e_new_01_quest_spritewood_01",
-        "monsters": ["e_new_02_day_thing_root_01", "e_new_02_night_thing_root_01"],
-        "ranks": ["normal", "monster"],
-        "chance": {"monster": 0.35},
-        "amount": {"monster": [2, 2]},
+        "ranks": ["monster", "elite", "boss"],
+        "chance": {"monster": 1.0, "elite": 1.0, "boss": 1.0},
+        "amount": {"monster": [2, 2], "elite": [2, 2], "boss": [2, 2]},
         "require_inactive_events": [
           "newmoon_event_02"
         ],
