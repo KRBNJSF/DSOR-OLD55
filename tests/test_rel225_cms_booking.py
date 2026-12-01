@@ -1,5 +1,6 @@
 """Real R225 CMS data -> durable booking -> native wire -> acknowledgement."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
 from dataclasses import replace
 import sqlite3
@@ -8,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from dso_server.gameplay.membership_effects import membership_status_effect
 from dso_server.protocol.command_ids import is_release225
 from dso_server.persistence.account_state import AccountStateStore
 from dso_server.persistence.character_roster import load_character_roster
@@ -15,12 +17,19 @@ from dso_server.protocol.character_generation import (
     CharacterGeneration, decode_character_generation, encode_character_generation,
 )
 from dso_server.protocol.character_selection import BitWriter, decode_character_selection
-from dso_server.protocol.gameplay_protocol import OCP_OFFER_REQUEST_COMMAND, decode_ocp_offer_batch
+from dso_server.protocol.gameplay_protocol import (
+    OCP_OFFER_REQUEST_COMMAND, STATUS_EFFECT_COMMAND, decode_ocp_offer_batch,
+)
 from dso_server.protocol.inventory_codec import ItemInfo, INVENTORY_INFO_COMMAND
-from dso_server.protocol.player_init_protocol import MESSAGE_COMMAND
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP, MEMBERSHIP_UPDATE_COMMAND, NO_MEMBERSHIP, PREMIUM_MEMBERSHIP,
+    membership_updates,
+)
+from dso_server.protocol.player_init_protocol import MESSAGE_COMMAND, decode_server_command_batch
 from dso_server.protocol.reward_protocol import (
     CHARACTER_ALTERATION_PRODUCT_KEY,
     NOTIFICATION_COMMAND, OCP_BOOKING_COMMAND, LOCAL_OCP_OFFERS, LOCAL_OCP_METHODS,
+    ocp_booking_completed_key, ocp_booking_pending_key, resolve_ocp_booking_reward,
 )
 from dso_server.runtime.transport import Session
 from dso_server.tests.test_admin_cms import cms, login, profile, request
@@ -196,6 +205,119 @@ def test_ocp_booking_and_native_confirmation_do_not_crash_or_credit_twice(cms, o
     server._handle_notification_action(s, acknowledgement(notice))
     assert s.gameplay_currency_state.andermant == after
     assert cms.store.get(42).currency.andermant == after
+
+
+@pytest.mark.parametrize('plan,months,days,initial_tier,expected_tier', [
+    ('premiumgold', 1, 30, NO_MEMBERSHIP, PREMIUM_MEMBERSHIP),
+    ('premiumgold', 3, 90, PREMIUM_MEMBERSHIP, PREMIUM_MEMBERSHIP),
+    ('premiumgold', 6, 180, PREMIUM_MEMBERSHIP, PREMIUM_MEMBERSHIP),
+    ('premiumgold', 12, 365, DELUXE_MEMBERSHIP, DELUXE_MEMBERSHIP),
+    ('deluxe', 1, 30, NO_MEMBERSHIP, DELUXE_MEMBERSHIP),
+    ('deluxe', 3, 90, PREMIUM_MEMBERSHIP, DELUXE_MEMBERSHIP),
+    ('deluxe', 6, 180, DELUXE_MEMBERSHIP, DELUXE_MEMBERSHIP),
+    ('deluxe', 12, 365, DELUXE_MEMBERSHIP, DELUXE_MEMBERSHIP),
+])
+def test_ocp_membership_updates_in_place_and_shows_a_valid_receipt(
+        cms, online, plan, months, days, initial_tier, expected_tier):
+    server, session = online
+    actor_id = 0x203c2
+    session.gameplay_remote_actor_id = actor_id
+    session.gameplay_inventory.actor_id = actor_id
+    initial_expiry = datetime.now(timezone.utc) + timedelta(days=10)
+    session.gameplay_membership_type = initial_tier
+    session.gameplay_membership_active = initial_tier != NO_MEMBERSHIP
+    session.gameplay_membership_expires_at = initial_expiry.isoformat()
+    cms.store.account_registry = cms.registry
+    cms.store.set_account_membership(cms.player.account_id, replace(
+        cms.store.get(42), membership_type=initial_tier,
+        membership_expires_at=initial_expiry.isoformat(),
+        membership_active=initial_tier != NO_MEMBERSHIP,
+    ))
+    old_effect = membership_status_effect(
+        server.static_database_path, initial_tier, instance_id=30,
+        actor_id=actor_id, expires_at=initial_expiry.isoformat(),
+    )
+    if old_effect is not None:
+        session.gameplay_persistent_status_effects[30] = old_effect
+        session.gameplay_next_status_effect_instance_id = 31
+    session.gameplay_persist_callback = lambda s, reason, flush: (
+        server._persist_gameplay_session(s, reason=reason, flush=flush)
+    )
+    offer = f'6_{plan}_1.0000_{months}_MONTHS'
+    writer = BitWriter()
+    writer.write_uint8(0x8b)
+    writer.write_bytes(OCP_BOOKING_COMMAND.to_bytes(2, 'little'))
+    writer.write_string(offer)
+    writer.write_string('external')
+    before_purchase = datetime.now(timezone.utc)
+    server._handle_ocp_booking(session, writer.finish()[0])
+
+    sent = tuple(
+        command for args, kwargs in session.send_reliable_ordered_split.call_args_list
+        for command in decode_server_command_batch(args[0], kwargs['total_bit_length'])
+    )
+    saved = cms.store.get(42)
+    assert saved.membership_type == expected_tier and saved.membership_active
+    expiry = datetime.fromisoformat(saved.membership_expires_at)
+    extension = timedelta(days=days)
+    if initial_tier == NO_MEMBERSHIP or (plan == 'deluxe' and initial_tier == PREMIUM_MEMBERSHIP):
+        assert before_purchase + extension <= expiry <= datetime.now(timezone.utc) + extension
+    elif plan == 'premiumgold' and initial_tier == DELUXE_MEMBERSHIP:
+        assert expiry == initial_expiry
+        assert datetime.fromisoformat(saved.membership_premium_expires_at) == expiry + extension
+    else:
+        assert expiry == initial_expiry + extension
+    updates = tuple(command for command in sent if command.command_id == MEMBERSHIP_UPDATE_COMMAND)
+    assert all(command.actor_id == actor_id for command in updates)
+    assert tuple(command.value for command in updates) == membership_updates(
+        saved.membership_type, saved.membership_expires_at,
+        saved.membership_active, saved.membership_premium_expires_at,
+    )
+    status = next(command for command in sent if command.command_id == STATUS_EFFECT_COMMAND)
+    assert status.actor_id == actor_id
+    assert status.value.entries[-1].has_details
+    assert status.value.entries[-1].field_20 == actor_id
+    if old_effect is not None:
+        removal = status.value.entries[0]
+        assert removal.field_04 == old_effect.field_04 and not removal.has_details
+        assert status.value.entries[-1].field_04 != removal.field_04
+    assert session.gameplay_inventory.extra_storage_size and not session.gameplay_inventory.items
+
+    notice = sent[-1].value.entries[0]
+    receipt = json.loads(notice.payload)
+    tier_name = 'premium' if plan == 'premiumgold' else 'deluxe'
+    assert receipt['amounts'] == str(months)
+    with closing(sqlite3.connect(server.static_database_path)) as db:
+        (icon, title) = db.execute(
+            'SELECT IconBrush, LocaleIdTitle FROM _Template_Item WHERE Id=?',
+            (receipt['templates'],),
+        ).fetchone()
+    assert icon == f'icons/{tier_name}_teaseritem_01month'
+    assert title == f'{tier_name}_teaser_one_monthTitle'
+    assert saved.timed_offer_purchases == {ocp_booking_completed_key(notice.instance_guid): 1}
+    with closing(AccountStateStore(cms.store.path)) as reopened:
+        reopened.account_registry = cms.registry
+        assert reopened.get(42).timed_offer_purchases == saved.timed_offer_purchases
+        assert reopened.membership_for_character(42) == cms.store.membership_for_character(42)
+    server._handle_notification_action(session, acknowledgement(notice))
+    assert cms.store.get(42).membership_expires_at == saved.membership_expires_at
+    assert cms.store.get(42).membership_premium_expires_at == saved.membership_premium_expires_at
+    assert session.gameplay_membership_expires_at == saved.membership_expires_at
+    session.gameplay_premium_bag_timer.cancel()
+
+
+def test_ocp_membership_accepts_a_pending_legacy_receipt(cms, online):
+    server, session = online
+    guid = uuid4().bytes
+    offer = '6_deluxe_1.0000_12_MONTHS'
+    reward = resolve_ocp_booking_reward(offer, 'external', legacy_membership_receipt=True)
+    notice = server._ocp_booking_notification(guid, reward)
+    session.gameplay_timed_offer_purchases = {ocp_booking_pending_key(guid, offer): 1}
+    before = datetime.fromisoformat(session.gameplay_membership_expires_at)
+    server._handle_notification_action(session, acknowledgement(notice))
+    assert session.gameplay_timed_offer_purchases == {ocp_booking_completed_key(guid): 1}
+    assert datetime.fromisoformat(session.gameplay_membership_expires_at) == before + timedelta(days=365)
+    session.gameplay_premium_bag_timer.cancel()
 
 
 def test_character_change_purchase_and_editor_persist_across_characters(cms, online):

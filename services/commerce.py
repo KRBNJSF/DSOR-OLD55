@@ -639,22 +639,30 @@ class CommerceService:
                 request.offer_id, request.payment_method,
                 class_id=getattr(character, "class_id", None),
             )
+            membership = membership_package_days(reward.offer_id) is not None
+            if membership and (character is None or s.gameplay_inventory is None):
+                raise ValueError('OCP membership requires an initialized character')
             instance_guid = uuid.uuid4().bytes
             pending_key = ocp_booking_pending_key(instance_guid, reward.offer_id)
             claims = dict(s.gameplay_timed_offer_purchases)
             claims[pending_key] = int(character.character_id) if attire else 1
             s.gameplay_timed_offer_purchases = claims
-        CharacterService._request_account_save(
-            s, 'OCP booking created', flush=True
-        )
+        if membership:
+            # The membership is already purchased when the receipt is shown.
+            # Record its completion with the updated plan before sending it.
+            CommerceService._settle_ocp_booking(self, s, pending_key, reward)
+        else:
+            CharacterService._request_account_save(
+                s, 'OCP booking created', flush=True
+            )
+            print(
+                f'[{GAMEPLAY_SERVICE_NAME}] created pending OCP booking '
+                f'{instance_guid.hex()} for {reward.amount}x '
+                f'{reward.item_id}; awaiting notification confirmation'
+            )
         CommerceService._send_ocp_booking_notification(self, s, instance_guid, reward)
         CharacterService._accept_gameplay_state_command(
             s, OCP_BOOKING_COMMAND
-        )
-        print(
-            f'[{GAMEPLAY_SERVICE_NAME}] created pending OCP booking '
-            f'{instance_guid.hex()} for {reward.amount}x '
-            f'{reward.item_id}; awaiting notification confirmation'
         )
 
     def _handle_tier_spender_accept(
@@ -769,18 +777,18 @@ class CommerceService:
             currency = s.gameplay_currency_state
             next_item_id = int(s.gameplay_next_item_id)
             character = copy.deepcopy(s.gameplay_character)
-            target_actor_id = int(s.gameplay_remote_actor_id or CharacterService._remote_actor_id(character.character_id))
+            target_actor_id = CommerceService._commerce_actor_id(s)
             commands = []
             membership = membership_package_days(reward.offer_id)
             if membership is not None:
                 tier, days = membership
                 membership_plan, effect_entries = extend_membership_session(
-                    s, self.static_database_path, tier, days,
+                    s, self.static_database_path, tier, days, actor_id=target_actor_id,
                 )
                 commands.extend(
                     ServerCommand(
                         MEMBERSHIP_UPDATE_COMMAND, update,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        target_actor_id,
                     )
                     for update in membership_updates(*membership_plan)
                 )
@@ -788,7 +796,7 @@ class CommerceService:
                     membership_status = StatusEffect(False, effect_entries)
                     commands.append(ServerCommand(
                         STATUS_EFFECT_COMMAND, membership_status,
-                        LOCAL_PLAYER_ACTOR_ID,
+                        target_actor_id,
                     ))
             elif reward.item_id == 'money_rc':
                 if currency is None:
@@ -1198,8 +1206,10 @@ class CommerceService:
                 or claims[pending_key] != int(character.character_id)
             ):
                 raise ValueError("Moon attire booking belongs to another character")
+            # Pending membership bookings predate settlement on purchase.
             reward = resolve_ocp_booking_reward(
                 offer_id, 'external', class_id=getattr(character, "class_id", None),
+                legacy_membership_receipt=True,
             )
             expected_payload = ocp_booking_notification_payload(
                 reward, action.instance_guid

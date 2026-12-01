@@ -92,40 +92,23 @@ class OCPBookingReward:
 CHARACTER_ALTERATION_PRODUCT_KEY = '7_characterStyleEdit_1.0000_0_NONE'
 
 
-# The client already has native payment packages for each plan duration.
-# Values are (membership tier, duration in days, notification item, quantity).
-MEMBERSHIP_PACKAGE_REWARDS = {
-    "6_premiumgold_1.0000_1_MONTHS": (
-        PREMIUM_MEMBERSHIP, 30, "premium_teaser_one_month", 1,
-    ),
-    "6_premiumgold_1.0000_3_MONTHS": (
-        PREMIUM_MEMBERSHIP, 90, "premium_teaser_one_month", 3,
-    ),
-    "6_premiumgold_1.0000_6_MONTHS": (
-        PREMIUM_MEMBERSHIP, 180, "premium_teaser_one_month", 6,
-    ),
-    "6_premiumgold_1.0000_12_MONTHS": (
-        PREMIUM_MEMBERSHIP, 365, "premium_teaser_one_year", 1,
-    ),
-    "6_deluxe_1.0000_1_MONTHS": (
-        DELUXE_MEMBERSHIP, 30, "deluxe_teaser_one_month", 1,
-    ),
-    "6_deluxe_1.0000_3_MONTHS": (
-        DELUXE_MEMBERSHIP, 90, "deluxe_teaser_one_month", 3,
-    ),
-    "6_deluxe_1.0000_6_MONTHS": (
-        DELUXE_MEMBERSHIP, 180, "deluxe_teaser_one_month", 6,
-    ),
-    "6_deluxe_1.0000_12_MONTHS": (
-        DELUXE_MEMBERSHIP, 365, "deluxe_teaser_one_year", 1,
-    ),
+# Values are (membership tier, duration in days, months displayed in the receipt).
+MEMBERSHIP_PACKAGES = {
+    "6_premiumgold_1.0000_1_MONTHS": (PREMIUM_MEMBERSHIP, 30, 1),
+    "6_premiumgold_1.0000_3_MONTHS": (PREMIUM_MEMBERSHIP, 90, 3),
+    "6_premiumgold_1.0000_6_MONTHS": (PREMIUM_MEMBERSHIP, 180, 6),
+    "6_premiumgold_1.0000_12_MONTHS": (PREMIUM_MEMBERSHIP, 365, 12),
+    "6_deluxe_1.0000_1_MONTHS": (DELUXE_MEMBERSHIP, 30, 1),
+    "6_deluxe_1.0000_3_MONTHS": (DELUXE_MEMBERSHIP, 90, 3),
+    "6_deluxe_1.0000_6_MONTHS": (DELUXE_MEMBERSHIP, 180, 6),
+    "6_deluxe_1.0000_12_MONTHS": (DELUXE_MEMBERSHIP, 365, 12),
 }
 
 
 def membership_package_days(product_key: str) -> tuple[int, int] | None:
     """Return the membership tier and duration for an OCP product key."""
 
-    entry = MEMBERSHIP_PACKAGE_REWARDS.get(str(product_key))
+    entry = MEMBERSHIP_PACKAGES.get(str(product_key))
     return (entry[0], entry[1]) if entry is not None else None
 
 
@@ -261,6 +244,7 @@ def decode_redeem_voucher_response(
 
 def resolve_ocp_booking_reward(
     offer_id: str, payment_method: str, *, class_id: int | None = None,
+    legacy_membership_receipt: bool = False,
 ) -> OCPBookingReward:
     offer_id = str(offer_id)
     payment_method = str(payment_method)
@@ -270,9 +254,16 @@ def resolve_ocp_booking_reward(
         raise ValueError(f'unknown OCP offer {offer_id!r}')
     if offer_id == CHARACTER_ALTERATION_PRODUCT_KEY:
         return OCPBookingReward(offer_id, 'characterStyleEdit', 1, 'None')
-    membership = MEMBERSHIP_PACKAGE_REWARDS.get(offer_id)
+    membership = MEMBERSHIP_PACKAGES.get(offer_id)
     if membership is not None:
-        return OCPBookingReward(offer_id, membership[2], membership[3])
+        tier, _, months = membership
+        plan = 'deluxe' if tier == DELUXE_MEMBERSHIP else 'premium'
+        if legacy_membership_receipt:
+            if months == 12:
+                return OCPBookingReward(offer_id, f'{plan}_teaser_one_year', 1)
+            return OCPBookingReward(offer_id, f'{plan}_teaser_one_month', months)
+        # The R225 booking widget resolves an item template for its icon.
+        return OCPBookingReward(offer_id, f'{plan}_teaser_one_month_consumable_7d', months)
     attire = MOON_ATTIRE_BY_PRODUCT.get(offer_id)
     if attire is not None:
         item_id = attire.item_for_class(CLASS_NAMES.get(class_id, "").casefold())
