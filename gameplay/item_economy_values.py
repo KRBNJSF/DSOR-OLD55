@@ -15,6 +15,7 @@ from dso_server.protocol.inventory_codec import ItemInfo
 
 
 GEM_MELT_CATEGORIES = frozenset(("EquipmentGem",))
+RUNE_MELT_CATEGORIES = frozenset(("EquipmentRune",))
 _MAX_ITEM_VC_VALUE = 0xFFFF_FFFF
 
 
