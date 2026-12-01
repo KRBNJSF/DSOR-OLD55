@@ -294,6 +294,8 @@ class MapLootEntry:
     ] = MappingProxyType({})
     item_options_by_class: Mapping[str, tuple[str, ...]] = MappingProxyType({})
     require_class_option: bool = False
+    # Event progress entries should only roll during their scheduled event.
+    active_event: str = ""
     require_inactive_events: frozenset[str] = frozenset()
 
 
@@ -800,6 +802,8 @@ class EventCatalog:
         active_templates = self.active_template_ids(now)
         for current_map in current_maps:
             for entry in self.map_loot.get(current_map, ()):
+                if entry.active_event and entry.active_event not in active_templates:
+                    continue
                 if entry.require_inactive_events & active_templates:
                     continue
                 if entry.monster_ranks and (
@@ -1506,6 +1510,7 @@ def _map_loot_lists(
                 ),
                 item_options_by_class=MappingProxyType(class_options),
                 require_class_option=bool(entry.get("require_class_option")),
+                active_event=str(entry.get("active_event") or "").strip().casefold(),
                 require_inactive_events=inactive_events,
             ))
         result[_map_key(map_id)] = tuple(parsed)
