@@ -1171,6 +1171,7 @@ class MonsterCombatService(
                 periodic_monster_resolutions = []
                 periodic_owner_resolutions = []
                 target_stats_by_actor = prepared_target_stats
+                monster_damage_multipliers_by_player = {}
                 for target_index, (actor_id, position, target_session) in enumerate(
                     combat_targets
                 ):
@@ -1255,8 +1256,6 @@ class MonsterCombatService(
                                 block_chances_by_attacker[attacker_id] = chance
                             return chance
 
-                        if id(target_session) in damage_locked_session_ids:
-                            incoming_multipliers = 0.0
                         block_chance = block_chance_for_attacker
                         block_damage_reduction = (
                             target_stats.block_damage_reduction
@@ -1264,8 +1263,11 @@ class MonsterCombatService(
                     invulnerable = bool(getattr(
                         target_session, "gameplay_gm_invulnerable", False
                     ))
-                    if invulnerable:
+                    if invulnerable or id(target_session) in damage_locked_session_ids:
                         incoming_multipliers = 0.0
+                    monster_damage_multipliers_by_player[int(actor_id)] = (
+                        incoming_multipliers
+                    )
                     hostile_resolutions.extend(
                         combat.resolve_due_monster_attacks(
                             position,
@@ -1369,6 +1371,9 @@ class MonsterCombatService(
                             lethal_player_actor_ids_by_owner
                         ),
                         player_stats_by_actor=target_stats_by_actor,
+                        monster_damage_multipliers_by_player=(
+                            monster_damage_multipliers_by_player
+                        ),
                         player_status_aura_visuals=(
                             player_status_aura_visuals
                         ),

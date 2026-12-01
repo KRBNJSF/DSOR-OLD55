@@ -19,6 +19,7 @@ from dso_server.protocol.gameplay_protocol import (
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.gameplay.local_combat_state import damage_type_ids
 from dso_server.gameplay.player_skill_timing import apply_skill_cooldown_effect_locked
 from dso_server.gameplay.player_combat_stats import (
     incoming_damage_multipliers_for_opponent,
@@ -1914,16 +1915,15 @@ class CombatResolutionService:
             CharacterService._notify_player_death(s)
         CharacterService._apply_caster_hosted_hit_effects(s, resolutions)
         CharacterService._apply_receiver_hosted_hit_auras(s, resolutions)
-        if not bool(getattr(s, "gameplay_pvp_enabled", False)):
-            for resolution in resolutions:
-                if (
-                    int(resolution.target_actor_id) in local_player_actor_ids
-                    and not bool(getattr(resolution, "killed", False))
-                ):
-                    for definition in resolution.victim_status_effects:
-                        CharacterService._schedule_victim_status_damage(
-                            s, resolution, definition,
-                        )
+        for resolution in resolutions:
+            if (
+                int(resolution.target_actor_id) in local_player_actor_ids
+                and not bool(getattr(resolution, "killed", False))
+            ):
+                for definition in resolution.victim_status_effects:
+                    CharacterService._schedule_victim_status_damage(
+                        s, resolution, definition,
+                    )
         return resolutions
 
     @staticmethod
@@ -3719,7 +3719,6 @@ class CombatResolutionService:
                 not s.connected
                 or combat is None
                 or character is None
-                or bool(getattr(s, "gameplay_pvp_enabled", False))
                 or actor_id not in {LOCAL_PLAYER_ACTOR_ID, _player_world_actor_id(s)}
             ):
                 return
@@ -3736,6 +3735,8 @@ class CombatResolutionService:
         ):
             return
         with combat.lock:
+            # The source selects this timer. The victim's global PvP flag
+            # also applies on PvE maps and cannot exclude monster damage.
             if source_actor_id not in combat.monsters:
                 return
             interval, _ticks, _start = combat._status_effect_runtime_program(
@@ -3744,6 +3745,9 @@ class CombatResolutionService:
             programs = combat._status_health_programs(
                 definition, ticks=True,
             )
+        aura_interval = getattr(resolution, "victim_status_tick_interval", None)
+        if aura_interval is not None:
+            interval = aura_interval
         interval = max(1.0 / SERVER_TICKS_PER_SECOND, float(interval))
         if not programs or interval >= (
             int(definition.duration_ticks) / SERVER_TICKS_PER_SECOND
@@ -3801,7 +3805,6 @@ class CombatResolutionService:
                 not s.connected
                 or s.gameplay_chase_generation != generation
                 or s.gameplay_combat_state is not state.combat
-                or bool(getattr(s, "gameplay_pvp_enabled", False))
             ):
                 return
             current = s.gameplay_victim_status_effect_instances.get(
@@ -3847,7 +3850,6 @@ class CombatResolutionService:
                 and combat is state.combat
                 and character is not None
                 and inventory is not None
-                and not bool(getattr(s, "gameplay_pvp_enabled", False))
                 and running is not None
                 and int(running[0].field_04) == state.instance_id
                 and int(running[0].field_20) == state.source_actor_id
@@ -3953,9 +3955,9 @@ class CombatResolutionService:
                 position=state.position,
                 server_tick=int(s.gameplay_chase_server_tick) & 0xFFFFFFFF,
                 hit_tags=tuple(dict.fromkeys(
-                    damage_type
+                    type_id
                     for _kind, _amount, damage_type in programs
-                    for damage_type in damage_type_ids(damage_type)
+                    for type_id in damage_type_ids(damage_type)
                 )),
                 skill_index=state.skill_index,
                 source_actor_id=state.source_actor_id,
