@@ -128,6 +128,28 @@ class LootPresenceService:
         if bool(getattr(monster, "no_loot", False)):
             return None
 
+        encounter_map = str(getattr(encounter, "map_id", "")).casefold()
+        monster_template = str(getattr(monster, "template_id", "")).casefold()
+        if (
+            encounter_map == "e_hal_01_castle_dun"
+            and monster_template in {
+                "e_hal_01_boss_gwenfara_phase_01",
+                "e_hal_01_boss_gwenfara_phase_02",
+            }
+        ):
+            # Those two forms transition the Creepy Castle encounter; only
+            # phase 03 is a reward source.
+            return None
+        if (
+            encounter_map.startswith("e_bos_02_")
+            and monster_template in {
+                "e_bos_02_gwenfara_phase_01",
+                "e_bos_02_gwenfara_phase_03",
+            }
+        ):
+            # DTU arena order is 01 -> 03 -> 02, so phase 02 owns the drops.
+            return None
+
         with session.flow_lock:
             map_id = str(session.gameplay_map or "")
             session_next_item_id = int(session.gameplay_next_item_id)
@@ -210,6 +232,7 @@ class LootPresenceService:
                 map_aliases=event_map_aliases,
                 monster_template_id=str(monster.template_id),
                 progress=event_progress,
+                map_difficulty=map_difficulty,
             )
             event_loot = event_catalog.event_loot_drops(
                 map_id=event_map_id,

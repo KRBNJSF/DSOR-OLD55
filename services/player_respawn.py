@@ -59,6 +59,12 @@ def respawn_map_allowed(
 
 @lru_cache(maxsize=512)
 def _is_boss_map(database_path: str, map_id: str) -> bool:
+    # Circus Monstrorum's arena is an event hub rather than an AreaType=Boss
+    # room, but its death dialog must follow the boss-room respawn rules: the
+    # free nearest-exit choice is unavailable while the paid same-spot option
+    # remains usable.
+    if str(map_id).casefold().split("_diff_", 1)[0] == "e_bos_arena_01":
+        return True
     return load_map_encounter_policy(database_path, map_id).is_boss_room
 
 

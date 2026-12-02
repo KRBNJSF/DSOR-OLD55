@@ -80,6 +80,31 @@ remain character-bound because they use the existing per-session loot allocator.
 Release 225 stores a single event's collectibles and rewards directly on its
 `_Template_Events` row; when `_Template_EventProgressBar` is absent, that row is
 loaded as the event's progress bar.
+
+### Difficulty-ladder bars (Defeat the Undefeatable)
+
+A bar whose `EventCollectibles` list one item per page is normally read as "the
+current page's item drops". `boss_bonus_event_02` authors one item per *page*
+but one item per *difficulty*: `e_bos_progress_item_t0` … `_t7` are the
+insignia of Normal … Infernal IV, and the page only decides whether the
+insignia counts. Such a bar is loaded with `difficulty_stacks` (see
+`gameplay/boss_bonus_event.py`), which switches it to the ladder rules:
+
+- the drop is the insignia of the difficulty played, not of the page being
+  filled (`collectible_for_difficulty`);
+- the stack is the retail table's value for the map's drop source — circus
+  boss, boss room or Secret Lair — times `ProgressbarBase`
+  (`drop_stack`, `insignia_source`);
+- only boss-rank kills pay out; the room's adds share the same map;
+- `advance` refuses progress below the page's difficulty
+  (`page_floor`), so insignia earned on an easier setting stay in the bag
+  without moving the bar.
+
+The lairs are shared with other events and are not reachable from the event's
+travel items, so the instance names them in the schedule's `collectible_maps`
+instead of relying on static derivation. See
+[BOSS_BONUS_EVENT.md](BOSS_BONUS_EVENT.md) for the tables and the chest rules.
+
 The New Moon white and black realm portals are scoped to their respective
 `e-new-02-witch-06a-n` and `e-new-02-witch-06b-n` quest states. Their shared
 map-event runtime does not reveal a portal to a character who has not reached
@@ -228,6 +253,36 @@ Not implemented yet: chest loot on interaction (`LootListId`), prop
 respawn timers (`RespawnTime` on state-object spawn points), `OncePerAccount`,
 and general damage/status location effects (companion Minion volumes are supported).
 
+
+### Secret Lair boss statues (2026-12-02)
+
+A big elemental Secret Lair (`i0002_andermagic_big_dun` and the other
+`_big_dun` scenes) offers nine bosses through nine summoning statues:
+Heredur, Medusa, Spiderwitch, Bearach, Asar, Magotina, Karabossa, Bloodmage
+and Nefertari. All nine are placed on **one transform** and all nine reference
+the **same** `_Instance_EventSet` row, which only the last boss's flag
+(`ed_e_bos_nefertari_spawn`) satisfies. Publishing every statue put eight of
+them inside the ninth, so the pedestal looked empty; on the other eight boss
+routes the set never opened, so it looked missing entirely.
+
+- `SECRET_LAIR_SUMMON_FLAGS` maps each statue template to the
+  `ed_e_bos_<boss>_spawn` flag the access route sets (Arachna's flag is named
+  after the statue: `e_bos_secret_lair_spiderwitch` →
+  `ed_e_bos_arachna_spawn`).
+- `MapEventContent.props_for_sets` ignores the unreliable set gate for these
+  nine, and `MapEventRuntime._select_secret_lair_summon_prop` publishes
+  exactly the one the route selected (none on a farm route, which names no
+  boss). The pick is remembered per instance.
+- The shared set also carries the arena's lighting and waypoints, so it is
+  enabled for whichever boss the route picked.
+- The click summons the boss: `_Template_StateObject.MonsterId` names it
+  (`e_bos_02_miniboss_<boss>_normal`) and `SpawnPoint` names the blank-`NpcId`
+  `_Instance_SpawnPoint` (`e_bos_secret_lair_spawnpoint`, ~10 m into the
+  arena). `MapEventService._spawn_secret_lair_boss_from_summon_prop` resolves
+  both and spawns through the normal event path, which also applies the
+  difficulty selection and the co-located-boss dedupe. Nothing in the map data
+  spawned it before, so the one-shot statue was consumed and the arena stayed
+  empty.
 
 ### Story companions and staging bosses (2026-09-09)
 

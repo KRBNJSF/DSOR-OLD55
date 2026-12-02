@@ -35,6 +35,8 @@ from dso_server.gameplay.map_difficulty_state import (
 )
 from dso_server.gameplay.map_event_state import (
     ELEMENTAL_SECRET_LAIR_MAP_IDS,
+    SECRET_LAIR_SUMMON_FLAGS,
+    SECRET_LAIR_SUMMON_TEMPLATES,
     MapEventRuntime,
     load_map_event_content,
     load_map_signal_catalog,
@@ -680,6 +682,107 @@ class SecretLairRouteFamiliesTest(unittest.TestCase):
             else:
                 self.assertNotIn("event", names, map_id)
                 self.assertNotIn("pw", names, map_id)
+
+
+class SecretLairBossSummonTest(unittest.TestCase):
+    """The lair's boss statue: one per run, and clicking it summons."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog = load_map_signal_catalog(DEFAULT_STATIC_DB_PATH)
+
+    def runtime(self, map_id: str, flags=()) -> MapEventRuntime:
+        return MapEventRuntime(
+            load_map_event_content(DEFAULT_STATIC_DB_PATH, map_id),
+            self.catalog, instance_key=(map_id, "summon"),
+            initial_flags=frozenset(flags),
+        )
+
+    @staticmethod
+    def statues(runtime: MapEventRuntime) -> tuple:
+        return tuple(
+            prop for prop in runtime.select_props(
+                runtime.content.props_for_sets(runtime.enabled_event_sets)
+            )
+            if str(prop.template_id).casefold() in SECRET_LAIR_SUMMON_TEMPLATES
+        )
+
+    def test_every_boss_route_shows_exactly_its_own_statue(self) -> None:
+        # The nine statues share one transform and one authored EventSet, so
+        # publishing more than one buried the pedestal in overlapping models.
+        for map_id in ("i0002_andermagic_big_dun", "i0006_ice_big_dun"):
+            for template, flag in SECRET_LAIR_SUMMON_FLAGS.items():
+                statues = self.statues(self.runtime(map_id, {flag}))
+                self.assertEqual(
+                    [str(prop.template_id).casefold() for prop in statues],
+                    [template],
+                    (map_id, flag),
+                )
+
+    def test_a_route_without_a_boss_shows_no_statue(self) -> None:
+        runtime = self.runtime(
+            "i0002_andermagic_big_dun", {"ed_big_event_entry_01"},
+        )
+        self.assertEqual(self.statues(runtime), ())
+
+    def test_the_shared_arena_set_opens_for_every_boss(self) -> None:
+        # The statues' EventSet also carries the arena lighting and waypoints,
+        # and only the last boss's flag satisfies it.
+        for flag in SECRET_LAIR_SUMMON_FLAGS.values():
+            runtime = self.runtime("i0006_ice_big_dun", {flag})
+            self.assertTrue(
+                runtime.content.secret_lair_summon_event_set_rows()
+                <= runtime.enabled_event_sets,
+                flag,
+            )
+
+    def test_clicking_the_statue_summons_its_boss(self) -> None:
+        runtime = self.runtime("i0006_ice_big_dun", {"ed_e_bos_heredur_spawn"})
+        statue = self.statues(runtime)[0]
+        service = MapEventService.__new__(MapEventService)
+        service.static_database_path = DEFAULT_STATIC_DB_PATH
+        spawned: list[tuple] = []
+        service._spawn_event_monsters = (
+            lambda *_args, **kwargs: spawned.extend(kwargs["extra_rows"])
+        )
+        session = SimpleNamespace(gameplay_combat_state=None)
+        service._map_event_sessions = lambda _runtime: (session,)
+
+        MapEventService._spawn_secret_lair_boss_from_summon_prop(
+            service, session, runtime, statue,
+        )
+
+        self.assertEqual(len(spawned), 1)
+        row = spawned[0]
+        self.assertEqual(
+            str(row.template_id).casefold(),
+            "e_bos_02_miniboss_heredur_normal",
+        )
+        # The statue stands at the pedestal; the boss appears on the blank
+        # ``NpcId`` spawn point the StateObject names, further into the arena.
+        self.assertNotEqual(
+            (round(row.position[0], 2), round(row.position[2], 2)),
+            (round(statue.position[0], 2), round(statue.position[2], 2)),
+        )
+        self.assertLess(row.row_id, 0)
+
+    def test_a_statue_outside_a_lair_is_ignored(self) -> None:
+        service = MapEventService.__new__(MapEventService)
+        service.static_database_path = DEFAULT_STATIC_DB_PATH
+        spawned: list[tuple] = []
+        service._spawn_event_monsters = (
+            lambda *_args, **kwargs: spawned.extend(kwargs["extra_rows"])
+        )
+        statue = SimpleNamespace(
+            template_id="e_bos_secret_lair_heredur",
+            instance_id="e_bos_secret_lair_heredur_spawnpoint",
+            prop_id=1,
+        )
+        runtime = SimpleNamespace(map_id="a0200_kingscity")
+        MapEventService._spawn_secret_lair_boss_from_summon_prop(
+            service, SimpleNamespace(), runtime, statue,
+        )
+        self.assertEqual(spawned, [])
 
 
 if __name__ == "__main__":  # pragma: no cover - manual runs

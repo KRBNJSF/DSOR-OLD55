@@ -162,6 +162,59 @@ _CHEST_VARIANT_WEIGHTS = {0: 50, 1: 40, 5: 10}
 # alternative rewards, not an amphora price ladder, so every tier gets an
 # equal share of the stable per-instance roll.
 _LOCKPICK_CHEST_KEY_ID = "lockpick"
+# Defeat the Undefeatable's boss rooms author six chest spots along the
+# entrance corridor and stack both chest types on every one of them. Retail
+# filled only some of them, and more at higher difficulties: 2 at Normal to
+# Excruciating, 3 at Fatal, 4 at Infernal I-III and 5 at Infernal IV. The
+# golden chest is the rarer type ("this Golden Chest will not always spawn")
+# and its chance grows with the difficulty; the exact odds are not published,
+# so these are a monotonic approximation.
+BOSS_REWARD_CHEST_TEMPLATES = frozenset({
+    "e_bos_02_reward_chest_01", "e_bos_02_golden_chest_01",
+})
+DTU_CIRCUS_SUPERCHEST_PREFIX = "e_bos_02_super_chest"
+_DTU_BOSS_MAP_ALIASES = {
+    "e_bos_herald_pw_boss": "e_bos_02_herald_01",
+    "e_bos_sigrismarr_pw_boss": "e_bos_02_sigrismarr_01",
+    "e_bos_khalys_pw_boss": "e_bos_02_khalys_01",
+}
+BOSS_REWARD_CHEST_COUNTS = (2, 2, 2, 3, 4, 4, 4, 5)
+BOSS_REWARD_GOLDEN_CHANCE = (0.10, 0.14, 0.18, 0.24, 0.32, 0.42, 0.52, 0.65)
+# Circus Monstrorum authors one statue per boss each shrine can summon, all on
+# the same pedestal transform: Heredur and Bloodmage on the first shrine,
+# Arachna, Magotina and Karabossa on the second, Bearach and Asar on the third,
+# M'Edusa and Nefertari on the fourth. Retail shows one of them ("only one boss
+# spawns per Shrine"). The client binds every prop to its own scene entity, so
+# publishing them all puts two or three statues inside each other and the
+# shrine reads as missing on screen.
+CIRCUS_SHRINE_TEMPLATES = frozenset({
+    "e_bos_arena_heredur", "e_bos_arena_bloodmage",
+    "e_bos_arena_spiderwitch", "e_bos_arena_magotina",
+    "e_bos_arena_karabossa", "e_bos_arena_bearach", "e_bos_arena_asar",
+    "e_bos_arena_medusa", "e_bos_arena_nefertari",
+})
+# The big elemental Secret Lairs author nine summoning statues -- one per boss
+# the run can offer -- and place all of them on one transform. The client
+# binds each statue to its own scene entity, so publishing nine puts eight of
+# them inside the ninth and the pedestal reads as empty. Retail shows the boss
+# the access route selected ("only one boss spawns per Shrine"), which is
+# exactly the ``ed_e_bos_<boss>_spawn`` flag the route sets. The statue also
+# names its boss in ``_Template_StateObject.MonsterId``/``SpawnPoint``, so the
+# click is what actually summons it.
+SECRET_LAIR_SUMMON_FLAGS = MappingProxyType({
+    "e_bos_secret_lair_heredur": "ed_e_bos_heredur_spawn",
+    "e_bos_secret_lair_medusa": "ed_e_bos_medusa_spawn",
+    # Arachna's authored spawn flag is named after the statue, not the boss.
+    "e_bos_secret_lair_spiderwitch": "ed_e_bos_arachna_spawn",
+    "e_bos_secret_lair_bearach": "ed_e_bos_bearach_spawn",
+    "e_bos_secret_lair_asar": "ed_e_bos_asar_spawn",
+    "e_bos_secret_lair_magotina": "ed_e_bos_magotina_spawn",
+    "e_bos_secret_lair_karabossa": "ed_e_bos_karabossa_spawn",
+    "e_bos_secret_lair_bloodmage": "ed_e_bos_bloodmage_spawn",
+    "e_bos_secret_lair_nefertari": "ed_e_bos_nefertari_spawn",
+})
+SECRET_LAIR_SUMMON_TEMPLATES = frozenset(SECRET_LAIR_SUMMON_FLAGS)
+SECRET_LAIR_SUMMON_FLAG_NAMES = frozenset(SECRET_LAIR_SUMMON_FLAGS.values())
 # Dungeons may repeat each herb and ore location across difficulty rows, but
 # a run should expose only a changing subset of the distinct client props.
 # Keep the selected count within this range so every run has useful resources
@@ -226,6 +279,57 @@ def map_key(value: object) -> str:
     """Normalize a map or access-group id the way signal rows name maps."""
 
     return _DIFFICULTY_SUFFIX.sub("", str(value or "").strip()).casefold()
+
+
+def is_dtu_boss_arena_map(map_id: object) -> bool:
+    """Whether a map id names a Defeat the Undefeatable boss arena."""
+
+    name = map_key(map_id)
+    name = _DTU_BOSS_MAP_ALIASES.get(name, name)
+    return name.startswith("e_bos_02_") or name == "e_bos_grimmag_pw_boss"
+
+
+def _is_dtu_difficulty_chest(map_id: object, definition) -> bool:
+    name = map_key(map_id)
+    name = _DTU_BOSS_MAP_ALIASES.get(name, name)
+    template = str(definition.template_id or "").casefold()
+    instance = str(definition.instance_id or "").casefold()
+    if name == "e_bos_arena_01":
+        return template.startswith(DTU_CIRCUS_SUPERCHEST_PREFIX)
+    return is_dtu_boss_arena_map(name) and (
+        template in BOSS_REWARD_CHEST_TEMPLATES
+        or instance in BOSS_REWARD_CHEST_TEMPLATES
+    )
+
+
+def _is_signal_statue(definition) -> bool:
+    """Whether a scene prop is a one-shot clickable statue with no loot.
+
+    Those are the authored "pick one of these" variants: Circus Monstrorum's
+    shrine pedestals carry one statue per boss that shrine can summon. A prop
+    with loot (amphorae) or a quest switch is handled by its own selector, and
+    reusable props (workbenches) must never be thinned out.
+    """
+
+    return bool(
+        definition.kind == "scene"
+        and definition.signal_referenced
+        and definition.one_shot
+        and not definition.workbench
+        and not definition.individual_usage
+        and not definition.quest_switch_id
+        and not (definition.loot_list_id or definition.chest_id)
+        and str(definition.template_id).casefold() in CIRCUS_SHRINE_TEMPLATES
+    )
+
+
+def _is_secret_lair_summon(definition) -> bool:
+    """Whether a spawn prop is one of a lair's boss-summoning statues."""
+
+    return bool(
+        definition.kind == "spawn"
+        and str(definition.template_id).casefold() in SECRET_LAIR_SUMMON_TEMPLATES
+    )
 
 
 ELEMENTAL_SECRET_LAIR_MAP_IDS = frozenset({
@@ -1296,7 +1400,23 @@ class MapEventContent:
         wanted = {int(value) for value in rows}
         return tuple(
             prop for prop in self.props
-            if prop.event_set_row in wanted and prop.network_prop
+            if prop.network_prop
+            and (
+                prop.event_set_row in wanted
+                # A lair's nine summoning statues all reference the one set
+                # that only the last boss's flag satisfies, so the set gate
+                # would hide every other run's statue. ``select_props`` keeps
+                # the single statue the route selected.
+                or _is_secret_lair_summon(prop)
+            )
+        )
+
+    def secret_lair_summon_event_set_rows(self) -> frozenset[int]:
+        """EventSet rows that carry a lair's boss statue and arena dressing."""
+
+        return frozenset(
+            prop.event_set_row for prop in self.props
+            if _is_secret_lair_summon(prop) and prop.event_set_row >= 0
         )
 
     def baseline_props(self) -> tuple[MapPropDefinition, ...]:
@@ -1789,6 +1909,38 @@ def _load_map_event_content(
             replacements.get(prop.prop_id, prop) for prop in props
         ]
 
+    # DTU chests and Circus summon altars are event-created map objects. Their
+    # authored GUIDs are absent from the client scene, so a normal PropInfo
+    # entry is discarded during GUID lookup. Clear those GUIDs so the client
+    # instantiates the selected object at its authored transform. The chest
+    # definitions also carry their .mvr tier so only the scene variation the
+    # selected difficulty actually loaded is published.
+    normalized_map_id = map_key(map_id)
+    if normalized_map_id == "e_bos_arena_01" or is_dtu_boss_arena_map(
+        normalized_map_id
+    ):
+        variations = map_difficulty_variations(variation_path)
+        normalized_props = []
+        for prop in props:
+            is_circus_summon = (
+                normalized_map_id == "e_bos_arena_01"
+                and prop.instance_id.casefold().startswith("e_bos_arena_")
+            )
+            if _is_dtu_difficulty_chest(map_id, prop):
+                variation = variations.get(int(prop.parent_node_index))
+                prop = replace(
+                    prop,
+                    instance_guid=ZERO_GUID,
+                    **({
+                        "variation_group": variation[0],
+                        "variation_difficulty": variation[1],
+                    } if variation is not None else {}),
+                )
+            elif is_circus_summon:
+                prop = replace(prop, instance_guid=ZERO_GUID)
+            normalized_props.append(prop)
+        props = normalized_props
+
     if not is_dungeon and any(
         prop.always_present and _dungeon_resource_category(prop)
         for prop in props
@@ -1906,9 +2058,15 @@ class MapEventRuntime:
     secret_lair_clear_chest_position: tuple[float, float, float] | None = None
     map_access_kill_count: int = 0
     map_access_killed_monster_ids: set[int] = field(default_factory=set)
+    map_access_boss_kill_count: int = 0
+    map_access_killed_boss_ids: set[int] = field(default_factory=set)
     map_access_unlock_sent: bool = False
     # Once the dungeon's re-entry gate opens, close this run to new arrivals.
     reentry_sealed: bool = False
+    # Circus reveals many boss-room exits behind a single level-entry
+    # EventSet. Keep one target for the whole instance so all players see the
+    # same randomly selected M2 boss gate on every exit refresh.
+    circus_boss_exit_target: str | None = None
     created_at: float = field(default_factory=time.monotonic)
     monster_despawn_timers: dict[int, object] = field(default_factory=dict)
     monster_respawn_timers: dict[int, object] = field(default_factory=dict)
@@ -1922,6 +2080,15 @@ class MapEventRuntime:
     # Parallel-world reward chest EventSets may be active on entry, but the
     # quest filter and boss-kill flag jointly gate each character's use.
     boss_reward_chests_unlocked: set[str] = field(default_factory=set)
+    # The Heroic Chest of the Fearless drops one of its two jewels per opening.
+    # Track each character's picks so both jewel types are guaranteed within
+    # their first four chest openings in this Circus instance.
+    boss_chest_jewels_awarded: dict[int, set[str]] = field(default_factory=dict)
+    # A weekly Premium teaser appears once at a random one of each character's
+    # first four Fearless chest openings in this instance.
+    boss_chest_open_counts: dict[int, int] = field(default_factory=dict)
+    boss_chest_premium_open_at: dict[int, int] = field(default_factory=dict)
+    boss_chest_premium_awarded: set[int] = field(default_factory=set)
     event_set_actor_ids: dict[int, set[int]] = field(default_factory=dict)
     fired_once: set[str] = field(default_factory=set)
     fullmoon_vargulf_encounter_queued: bool = False
@@ -1939,6 +2106,15 @@ class MapEventRuntime:
     _selected_dungeon_resource_prop_ids: frozenset[int] = field(
         default_factory=frozenset, init=False, repr=False,
     )
+    # Stacked one-shot statues (Circus Monstrorum's shrines) show exactly one
+    # boss per spot; remember the pick so a later EventSet reveal cannot put a
+    # second statue on the same pedestal.
+    _signal_slot_picks: dict[tuple[int, float, float], int] = field(
+        default_factory=dict, init=False, repr=False,
+    )
+    # A lair's boss statue is picked from the access route's boss flag; keep
+    # the pick so a later reveal cannot add a second statue beside it.
+    _summon_prop_pick: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.boss_player_count = max(
@@ -1954,6 +2130,19 @@ class MapEventRuntime:
         self.enabled_event_sets = set(
             self.content.enabled_event_set_rows(self.initial_flags)
         )
+        bonus_shrine_active = (
+            "boss_bonus_event_02" in self.initial_flags
+            and "ed_big_event_entry_boss_bonus_event" in self.initial_flags
+        )
+        if self.initial_flags & SECRET_LAIR_SUMMON_FLAG_NAMES or bonus_shrine_active:
+            # The nine statues share one authored EventSet, and that set also
+            # carries the boss arena's lighting and waypoints. It only
+            # satisfies the last boss's flag, so a Heredur run would leave the
+            # arena unlit and without its statues. The access route has
+            # picked the boss (or event), so open the shared set for it.
+            self.enabled_event_sets |= (
+                self.content.secret_lair_summon_event_set_rows()
+            )
         for definition in self.select_props(self.content.baseline_props()):
             self.props[definition.prop_id] = PropRuntimeState(definition)
         for definition in self.select_props(
@@ -1967,6 +2156,48 @@ class MapEventRuntime:
 
     def active_flags(self) -> frozenset[str]:
         return self.initial_flags | frozenset(self.running)
+
+    def select_circus_boss_exits(self, definitions):
+        """Keep one random M2 boss destination after Circus's fourth kill.
+
+        The level-specific boss-entry event activates every destination row
+        in its EventSet. Those rows stack several boss destinations at the
+        same authored portal positions. Preserve all difficulty aliases for
+        one selected boss map, while leaving unrelated exits untouched.
+        """
+
+        exits = tuple(definitions)
+        if map_key(self.map_id) != "e_bos_arena_01":
+            return exits
+        flags = self.active_flags()
+        if not any(
+            flag.startswith("e_bos_02_level_")
+            and flag.endswith("_boss_entry_01")
+            for flag in flags
+        ):
+            return exits
+
+        def destination_key(definition):
+            destination = map_key(definition.destination_map_id)
+            return destination if destination.startswith("e_bos_") else ""
+
+        candidates = sorted({
+            target for definition in exits
+            if (target := destination_key(definition))
+        })
+        if not candidates:
+            return exits
+        with self.lock:
+            if self.circus_boss_exit_target is None:
+                self.circus_boss_exit_target = random.Random(
+                    f"{self.instance_id}:circus-m2-boss-gate"
+                ).choice(candidates)
+            target = self.circus_boss_exit_target
+        return tuple(
+            definition for definition in exits
+            if not destination_key(definition)
+            or destination_key(definition) == target
+        )
 
     def running_events(self) -> frozenset[str]:
         return frozenset(self.running)
@@ -2142,6 +2373,32 @@ class MapEventRuntime:
         """
 
         definitions = tuple(definitions)
+        dtu_chests = tuple(
+            definition for definition in self.content.props
+            if definition.variation_group
+            and _is_dtu_difficulty_chest(self.map_id, definition)
+        )
+        if dtu_chests:
+            tiers_by_group: dict[int, set[int]] = {}
+            for definition in dtu_chests:
+                tiers_by_group.setdefault(
+                    int(definition.variation_group), set(),
+                ).add(int(definition.variation_difficulty))
+            chosen_tiers = {
+                group: selected_variation_tier(
+                    tiers, max(0, int(self.scaling_difficulty)),
+                )
+                for group, tiers in tiers_by_group.items()
+            }
+            definitions = tuple(
+                definition for definition in definitions
+                if not (
+                    definition.variation_group
+                    and _is_dtu_difficulty_chest(self.map_id, definition)
+                )
+                or chosen_tiers.get(int(definition.variation_group))
+                == int(definition.variation_difficulty)
+            )
         if self.content.is_dungeon:
             definitions = tuple(
                 definition for definition in definitions
@@ -2154,7 +2411,11 @@ class MapEventRuntime:
             )
         selected = []
         locations = []
-        for definition in self._select_chest_variants(definitions):
+        for definition in self._select_chest_variants(
+            self._select_signal_prop_variants(
+                self._select_secret_lair_summon_prop(definitions)
+            )
+        ):
             is_chest_spawn = (
                 definition.kind == "spawn"
                 and "chest" in (
@@ -2419,6 +2680,117 @@ class MapEventRuntime:
             )
         return frozenset(selected)
 
+    def _select_signal_prop_variants(
+        self, definitions: Iterable[MapPropDefinition],
+    ) -> tuple[MapPropDefinition, ...]:
+        """Keep one clickable statue per authored pedestal.
+
+        Circus Monstrorum stacks every boss a shrine can offer on one
+        transform -- Heredur and Bloodmage on the first shrine, Arachna,
+        Magotina and Karabossa on the second, and so on. Retail shows exactly
+        one of them ("only one boss spawns per Shrine"), and the client binds
+        each prop to its own scene entity, so publishing all of them puts two
+        or three statues inside each other and the shrine reads as missing.
+        The pick is stable per instance, so every joiner sees and clicks the
+        same boss, and it is remembered across EventSet reveals so a later
+        shrine cannot double up on a pedestal it already filled.
+        """
+
+        selected = []
+        spots: list[tuple[tuple[int, float, float], list]] = []
+        for definition in definitions:
+            if not _is_signal_statue(definition):
+                selected.append(definition)
+                continue
+            key = (
+                int(definition.event_set_row),
+                round(float(definition.position[0]), 1),
+                round(float(definition.position[2]), 1),
+            )
+            for spot, members in spots:
+                if spot == key:
+                    members.append(definition)
+                    break
+            else:
+                spots.append((key, [definition]))
+        for key, members in spots:
+            members.sort(key=lambda value: value.row_id)
+            chosen = self._signal_slot_picks.get(key)
+            if chosen is not None:
+                selected.extend(
+                    value for value in members if value.prop_id == chosen
+                )
+                continue
+            if len(members) == 1:
+                self._signal_slot_picks[key] = members[0].prop_id
+                selected.append(members[0])
+                continue
+            pick = random.Random(
+                f"{self.instance_key}:statue:{key[0]}:{key[1]:.1f}:{key[2]:.1f}"
+            ).choice(members)
+            self._signal_slot_picks[key] = pick.prop_id
+            selected.append(pick)
+        return tuple(selected)
+
+    def _select_secret_lair_summon_prop(
+        self, definitions: Iterable[MapPropDefinition],
+    ) -> tuple[MapPropDefinition, ...]:
+        """Keep the single boss statue this lair run offers.
+
+        A big elemental lair authors nine summoning statues -- Heredur,
+        Medusa, Arachna/Spiderwitch, Bearach, Asar, Magotina, Karabossa,
+        Bloodmage and Nefertari -- on one transform, and the client binds each
+        to its own scene entity, so publishing them all buries the pedestal in
+        eight overlapping statues. Retail shows the boss the access route
+        selected, which is the ``ed_e_bos_<boss>_spawn`` flag. During Defeat
+        the Undefeatable, its extra event shrine instead offers one random
+        Circus boss. A plain lair route without either flag shows no statue.
+        """
+
+        selected = []
+        members = []
+        for definition in definitions:
+            if _is_secret_lair_summon(definition):
+                members.append(definition)
+            else:
+                selected.append(definition)
+        if not members:
+            return tuple(selected)
+        active = self.active_flags()
+        bonus_shrine_active = (
+            "boss_bonus_event_02" in active
+            and "ed_big_event_entry_boss_bonus_event" in active
+        )
+        offered = (
+            list(members)
+            if bonus_shrine_active
+            else [
+                definition for definition in members
+                if SECRET_LAIR_SUMMON_FLAGS[
+                    str(definition.template_id).casefold()
+                ] in active
+            ]
+        )
+        if not offered:
+            return tuple(selected)
+        chosen = next(
+            (
+                definition for definition in offered
+                if definition.prop_id == self._summon_prop_pick
+            ),
+            None,
+        )
+        if chosen is None:
+            if bonus_shrine_active:
+                chosen = random.Random(
+                    f"{self.instance_key}:boss-bonus-secret-lair"
+                ).choice(sorted(offered, key=lambda value: value.row_id))
+            else:
+                chosen = min(offered, key=lambda value: value.row_id)
+            self._summon_prop_pick = chosen.prop_id
+        selected.append(chosen)
+        return tuple(selected)
+
     def _select_chest_variants(
         self, definitions: Iterable[MapPropDefinition],
     ) -> tuple[MapPropDefinition, ...]:
@@ -2453,7 +2825,21 @@ class MapEventRuntime:
                 spots.append(
                     (definition.event_set_row, definition.position, [definition])
                 )
+        boss_spots = [
+            entry for entry in spots
+            if all(
+                value.template_id.casefold() in BOSS_REWARD_CHEST_TEMPLATES
+                for value in entry[2]
+            )
+        ]
+        boss_spot_keys = {
+            (entry[0], entry[1]) for entry in boss_spots
+        }
         for row, anchor, members in spots:
+            if (row, anchor) in boss_spot_keys:
+                # Filled as one family below: retail spawns a difficulty-sized
+                # subset of the boss room's spots, not one chest per spot.
+                continue
             if len(members) == 1:
                 selected.append(members[0])
                 continue
@@ -2474,7 +2860,52 @@ class MapEventRuntime:
             selected.append(random.Random(
                 f"{self.instance_key}:chest:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
             ).choices(members, weights=weights)[0])
+        selected.extend(self._select_boss_reward_chests(boss_spots))
         return tuple(selected)
+
+    def _select_boss_reward_chests(
+        self, spots: list[tuple[int, tuple[float, float, float], list]],
+    ) -> list[MapPropDefinition]:
+        """The Undefeatable boss rooms' post-kill chests.
+
+        Every spot carries both chest types, so the old "one variant per
+        spot" pass filled all six and let a Normal instance hand out three
+        golden chests. Retail fills a difficulty-sized subset of the spots
+        (2 at Normal up to 5 at Infernal IV) and rolls the golden chest only
+        at a difficulty-scaled chance. Both rolls are stable per instance, so
+        every joiner sees the same chests in the same places.
+        """
+
+        if not spots:
+            return []
+        tier = max(0, int(self.scaling_difficulty))
+        count = BOSS_REWARD_CHEST_COUNTS[
+            min(tier, len(BOSS_REWARD_CHEST_COUNTS) - 1)
+        ]
+        golden_chance = BOSS_REWARD_GOLDEN_CHANCE[
+            min(tier, len(BOSS_REWARD_GOLDEN_CHANCE) - 1)
+        ]
+        ordered = sorted(spots, key=lambda entry: (entry[1][0], entry[1][2]))
+        chosen = random.Random(
+            f"{self.instance_key}:bosschest:spots:{len(ordered)}"
+        ).sample(ordered, min(count, len(ordered)))
+        result = []
+        for _row, anchor, members in chosen:
+            members = sorted(members, key=lambda value: value.row_id)
+            golden = [
+                value for value in members
+                if "golden" in value.template_id.casefold()
+            ]
+            plain = [value for value in members if value not in golden]
+            if golden and plain:
+                roll = random.Random(
+                    f"{self.instance_key}:bosschest:type:"
+                    f"{anchor[0]:.1f}:{anchor[2]:.1f}"
+                ).random()
+                result.append(golden[0] if roll < golden_chance else plain[0])
+            else:
+                result.append((golden or plain or members)[0])
+        return result
 
     def publish_props(
         self, definitions: Iterable[MapPropDefinition],
@@ -2525,6 +2956,8 @@ __all__ = [
     "BLOODSHED_DIFFICULTY",
     "CHEST_LOCATION_RADIUS",
     "PROP_INDEX_LIMIT",
+    "SECRET_LAIR_SUMMON_FLAGS",
+    "SECRET_LAIR_SUMMON_TEMPLATES",
     "bloodshed_only_template",
     "prop_index",
     "spawn_prop_id",

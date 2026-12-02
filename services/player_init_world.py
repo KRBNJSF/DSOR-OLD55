@@ -22,6 +22,9 @@ from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.services.player_init_state import PlayerInitializationState
 from dso_server.gameplay.local_map_state import load_local_item_spawn_points
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
+from dso_server.gameplay.dragan_state import (
+    dragan_secret_portal_target_flag,
+)
 from dso_server.protocol.world_loot_protocol import (
     build_map_item_spawnpoint_drops,
 )
@@ -538,6 +541,12 @@ class PlayerInitializationWorldService:
         active_event_flags = CharacterService._quest_filter_character_portal_flags(
             self, s, active_event_flags, map_id=gameplay_map,
         )
+        secret_portal_flag = dragan_secret_portal_target_flag(
+            gameplay_map,
+            CharacterService._gameplay_instance_key(s),
+        )
+        if secret_portal_flag:
+            active_event_flags |= frozenset({secret_portal_flag})
         item_spawn_points = load_local_item_spawn_points(
             self.static_database_path,
             gameplay_map,
@@ -872,25 +881,29 @@ class PlayerInitializationWorldService:
                 )
                 if int(getattr(definition, "event_set_row", -1)) >= 0
             )
+            late_join_exits = tuple(
+                definition
+                for definition in load_local_map_exits(
+                    self.static_database_path,
+                    gameplay_map,
+                    active_event_flags=viewer_map_flags,
+                )
+                if definition.active and definition.destination_map_id
+            )
+            late_join_exits = map_event_runtime.select_circus_boss_exits(
+                late_join_exits,
+            )
+            authorized_late_join_exits = tuple(
+                definition
+                for definition in filter_parallel_world_exits_for_access(
+                    self.static_database_path,
+                    gameplay_map,
+                    late_join_exits,
+                    selected_map_access_id=map_access.request_map_id,
+                )
+            )
             with s.flow_lock:
-                late_join_exits = tuple(
-                    definition
-                    for definition in load_local_map_exits(
-                        self.static_database_path,
-                        gameplay_map,
-                        active_event_flags=viewer_map_flags,
-                    )
-                    if definition.active and definition.destination_map_id
-                )
-                s.gameplay_map_exits = tuple(
-                    definition
-                    for definition in filter_parallel_world_exits_for_access(
-                        self.static_database_path,
-                        gameplay_map,
-                        late_join_exits,
-                        selected_map_access_id=map_access.request_map_id,
-                    )
-                )
+                s.gameplay_map_exits = authorized_late_join_exits
         with s.flow_lock:
             old_chase_timer = s.gameplay_chase_timer
             old_projectile_timers = tuple(

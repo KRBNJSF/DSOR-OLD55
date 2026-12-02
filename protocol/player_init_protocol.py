@@ -2394,20 +2394,26 @@ def build_local_player_init_commands(
     map database, whose NPC count varies by map.
     """
 
+    actor_id = int(actor_id)
     # The generated R225 status-effect constructor reads field_1c as
     # causerLevel and asserts it is <= 55. Keep this normalization at the
     # serialization boundary: restored, event, talent, item-set and socket
     # effects come from separate builders, some of which historically placed
-    # the local actor ID in this field.
+    # the local actor ID in this field. Persistent effects also survive map
+    # transitions, but actor IDs are map-local; rebind field_20 to the new
+    # player actor so an old ID cannot resolve to a local NPC in the new map.
     effect_causer_level = min(
         PLAYER_LEVEL_CAP, max(1, int(player_level))
     )
     persistent_status_effects = tuple(
-        replace(entry, field_1c=effect_causer_level)
+        replace(
+            entry,
+            field_1c=effect_causer_level,
+            field_20=actor_id,
+        )
         for entry in persistent_status_effects
     )
 
-    actor_id = int(actor_id)
     if new_player.actor_id != actor_id:
         raise ValueError("NewPlayer actor does not match initialization actor")
     armament_state = inventory_armament_state(

@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 import random
+import re
 import sqlite3
 
 from dso_server.runtime import resident_content
@@ -13,7 +14,10 @@ from dso_server.gameplay.local_map_state import map_database_path
 
 MAP_ID = "pw214_mortis_boss"
 LEGACY_MAP_ID = "pw102_mortis_01_boss"
-MORTIS_MAP_IDS = frozenset({MAP_ID, LEGACY_MAP_ID})
+EVENT_MAP_ID = "e_bos_mortis_pw_boss"
+LEGACY_PHASE_MAP_IDS = frozenset({LEGACY_MAP_ID, EVENT_MAP_ID})
+MORTIS_MAP_IDS = frozenset({MAP_ID, *LEGACY_PHASE_MAP_IDS})
+_DIFFICULTY_MAP_SUFFIX = re.compile(r"_diff_\d+$", re.IGNORECASE)
 DRAGON = "boss_mortis_bone_dragon"
 ADD_DRAGON = "boss_mortis_add_bone_dragon"
 MOUNTED = "boss_mortis_mounted"
@@ -37,6 +41,24 @@ FREEZES = {
     ADD_DRAGON: "Boss_Mortis_Add_Initial_Freeze",
     LEGACY_PHASE1: "boss05_initial_freeze",
 }
+
+
+def is_mortis_map(map_id: object) -> bool:
+    """Whether a base map or difficulty access id is a Mortis arena."""
+
+    name = _DIFFICULTY_MAP_SUFFIX.sub(
+        "", str(map_id or "").strip(),
+    ).casefold()
+    return name in MORTIS_MAP_IDS
+
+
+def is_legacy_phase_map(map_id: object) -> bool:
+    """Whether Mortis uses the authored phase-1 -> phase-2 lifecycle."""
+
+    name = _DIFFICULTY_MAP_SUFFIX.sub(
+        "", str(map_id or "").strip(),
+    ).casefold()
+    return name in LEGACY_PHASE_MAP_IDS
 
 
 @lru_cache(maxsize=8)
@@ -116,7 +138,7 @@ def freeze_effect_ids(static_path):
 
 def released_spawn_batch(combat, batch):
     """Late viewers must not reapply a statue's already removed freeze."""
-    if combat.encounter.map_id.casefold() not in MORTIS_MAP_IDS:
+    if not is_mortis_map(combat.encounter.map_id):
         return batch
     from dso_server.protocol.gameplay_protocol import StatusEffectServerCommand
 

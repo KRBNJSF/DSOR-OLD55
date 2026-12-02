@@ -180,6 +180,10 @@ _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
     # Bloodmoon's first leader and the Bloodmage set trader both used slot 0.
     # Sending the leader's status effects could resolve to the trader.
     BLOODMOON_MAP_ID,
+    # Circus Monstrorum has authored mushroom scene actors in the ordinary
+    # monster range. Event bosses otherwise collide with those actors when
+    # the client receives NewMonster (e.g. actor 196611).
+    "e_bos_arena_01",
     # The Immortals event maps register authored SpawnPoints in the ordinary
     # actor range; keep server-published quest mobs clear of those IDs.
     "ce202502",
@@ -2119,6 +2123,15 @@ _RUNTIME_SKILL_ALIASES = {
     "boss_worm_vomit_add_control": "Boss_Worm_Vomit",
 }
 
+# The Zahari sandstorm adds use a 15 m HitRange to start their suicide skill,
+# but that field is also consumed as the actual melee collision radius by the
+# local combat simulator. Keep their long attack/acquisition range while
+# requiring the visible tornado to get close to the player before it deals
+# contact damage.
+_MONSTER_SKILL_HIT_RANGE_OVERRIDES = {
+    "e_zah_01_boss_sandstorm_suicide": 0.75,
+}
+
 _RUNTIME_SKILL_ROW_QUERY = """
     SELECT s.rowid - 1, HitFrame, MotionUnblockFrame,
            SkillUnblockFrame, AttackRange, HitRange,
@@ -2231,6 +2244,13 @@ def _load_runtime_template(
                         skill_resource_id = alias
             if skill_row is None:
                 continue
+            hit_range = max(0.1, float(skill_row[5]))
+            hit_range = min(
+                hit_range,
+                _MONSTER_SKILL_HIT_RANGE_OVERRIDES.get(
+                    skill_resource_id.casefold(), hit_range,
+                ),
+            )
             skill_type = str(skill_row[6])
             targeting_type = str(skill_row[7])
             skill_bullet_id = str(skill_row[35] or "").strip()
@@ -2396,7 +2416,7 @@ def _load_runtime_template(
                         motion_unblock_frame=max(0, int(skill_row[2])),
                         skill_unblock_frame=max(0, int(skill_row[3])),
                         attack_range=max(0.1, float(skill_row[4])),
-                        hit_range=max(0.1, float(skill_row[5])),
+                        hit_range=hit_range,
                         bullet_emit_delay=max(0.0, float(skill_row[8])),
                         projectile_velocity=max(0.0, float(skill_row[9])),
                         projectile_radius=max(0.0, float(skill_row[10])),

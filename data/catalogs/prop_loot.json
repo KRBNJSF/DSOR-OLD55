@@ -1,6 +1,57 @@
 {
   "note": "Contents of the loot lists named by map StateObjects (_Template_StateObject.LootListId / _Instance_StateObject.LootListId). The retail server owned these lists and the client data only names them, so they are authored here (gameplay/prop_loot.py). Each entry is one roll: 'item' with 'amount' [min, max], or 'per_level' [low, high] = player level times a uniform factor per stack; 'stacks' separate ground objects; 'chance' (default 1). 'map_difficulty_multiplier': true multiplies the rolled amount by map difficulty + 1 (Normal x1, Painful x2). 'event_progress': true drops the current page collectible of every event whose progress applies on the map, for this player. 'event' limits an entry to maps where that event's progress applies. Aliases map event-specific amphora lists onto the three generic tiers by key cost (1 key normal, 5 keys golden, free small).",
   "loot_lists": {
+    "CHEST_e_bos_NORMAL": {
+      "comment": "Defeat the Undefeatable: The Undefeatable Chest (1 Key of Defeat). Wiki 'Possible Rewards': gold, Draken, Andermant, gems, pets, costumes, mounts, emotes, essences, a difficulty-scaled Draken Core, the Relentlessness/Vanquisher runes, Gold-embroidered Silk Fabric (absent from the R225 item table) and equipment.",
+      "entries": [
+        {"item": "money_vc", "stacks": 2, "per_level": [0.8, 2.2]},
+        {"item": "money_rc", "chance": 0.5, "amount": [20, 60]},
+        {"item": "e_chr_2012_event_currency", "chance": 0.35, "amount": [5, 15]},
+        {"item": "gilded_clover", "chance": 0.3, "amount": [1, 1]},
+        {"item": "lootbox_gems_e", "chance": 0.25, "amount": [1, 1]},
+        {"item": "pw_crafting_core_draken", "chance": 0.15, "amount_by_difficulty": [1, 1, 1, 1, 1, 1, 2, 2]},
+        {"item": "e_bos_02_unique_gem_00", "chance": 0.08, "amount": [1, 1]},
+        {"item": "e_bos_02_unique_gem_01", "chance": 0.02, "amount": [1, 1]},
+        {"item": "unique_gem_dtu_weaponmod_buff_00", "chance": 0.05, "amount": [1, 1]},
+        {"item": "pet_ingredient_crystal_03", "chance": 0.05, "amount": [1, 1]},
+        {"item_options": ["all_class_all_equip_rare_01", "all_class_all_equip_epic_01"], "chance": 0.4, "amount": [1, 1], "map_difficulty_tier": true}
+      ]
+    },
+    "CHEST_e_bos_GOLDEN": {
+      "comment": "Defeat the Undefeatable: Shiny Golden Chest of Awesomeness (10 Keys of Defeat). The same reward family as the normal chest, with the wiki's x50/x100 Draken stacks and the higher rune chances that make the 10-key cost worth it.",
+      "entries": [
+        {"item": "money_vc", "stacks": 3, "per_level": [1.6, 4.0]},
+        {"item": "e_chr_2012_event_currency", "chance": 0.7, "amount": [50, 100]},
+        {"item": "money_rc", "amount": [60, 150]},
+        {"item": "gilded_clover", "amount": [2, 4]},
+        {"item": "lootbox_gems_f", "chance": 0.5, "amount": [1, 1]},
+        {"item": "pw_crafting_core_draken", "chance": 0.35, "amount_by_difficulty": [1, 1, 1, 2, 2, 2, 3, 3]},
+        {"item": "e_bos_02_unique_gem_01", "chance": 0.15, "amount": [1, 1]},
+        {"item": "unique_gem_dtu_weaponmod_buff_00", "chance": 0.15, "amount": [1, 1]},
+        {"item": "pet_ingredient_crystal_03", "chance": 0.12, "amount": [1, 1]},
+        {"item_options": ["all_class_all_equip_rare_01", "all_class_all_equip_epic_01"], "stacks": 2, "chance": 0.6, "amount": [1, 1], "map_difficulty_tier": true}
+      ]
+    },
+    "CHEST_lootlist_e_bos_SUPERCHEST": {
+      "comment": "Defeat the Undefeatable: Heroic Chest of the Fearless. Its rolls vary per opening; the server adds three level-scaled unique items and 2-4 extra equipment rolls. The first two opens per character guarantee one of each DTU jewel, which auto-picks into inventory. One Premium (1 week) teaser is guaranteed at a random opening within the first four chests.",
+      "entries": [
+        {"item": "money_vc", "amount": [500000, 1250000], "map_difficulty_multiplier": true},
+        {"item": "gilded_clover", "chance": 0.25, "amount": [100, 100]},
+        {"item": "ingredient_backitem_unique", "amount": [20, 20]},
+        {"item": "money_rc", "chance": 0.25, "amount": [400, 800]},
+        {"item": "currency_stickerbook_upgrade", "chance": 0.25, "amount": [25, 25]},
+        {"item_options": ["jewel_unique_damage_GroupHpReg_IncreasedResource_common", "jewel_unique_damage_GroupResourceReg_IncreasedHp_common"], "amount": [1, 1]},
+        {"item_options": ["pet_ingredient_body_heredur", "pet_ingredient_body_bloodmage", "pet_ingredient_body_asar", "pet_ingredient_body_bearach", "pet_ingredient_body_arachna", "pet_ingredient_body_magotina", "pet_ingredient_body_karabossa", "pet_ingredient_body_nefertari", "pet_ingredient_body_medusa"], "amount": [1, 1]},
+        {"item_options": ["gem_diamond_b", "gem_diamond_c", "gem_diamond_h"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_b", "gem_amethyst_c", "gem_amethyst_h"], "amount": [1, 1]},
+        {"item_options": ["gem_cyanit_b", "gem_cyanit_c", "gem_cyanit_h"], "amount": [1, 1]},
+        {"item_options": ["gem_onyx_b", "gem_onyx_c", "gem_onyx_h"], "amount": [1, 1]},
+        {"item_options": ["gem_ruby_b", "gem_ruby_c", "gem_ruby_h"], "amount": [1, 1]},
+        {"item_options": ["gem_diamond_b", "gem_amethyst_c", "gem_cyanit_h", "gem_onyx_c", "gem_ruby_b"], "amount": [1, 1]},
+        {"item": "pw_crafting_core_draken", "chance": 0.35, "amount_by_difficulty": [1, 1, 2, 2, 3, 3, 4, 4]},
+        {"item": "unique_gem_dtu_weaponmod_buff_01", "chance": 0.2, "amount": [1, 1]}
+      ]
+    },
     "CHEST_lootlist_MAGIC": {
       "comment": "Locked scaling magic chests spend five lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
       "entries": []

@@ -140,6 +140,12 @@ PW_BOSS_MAIN_TEMPLATES = {
     }),
 }
 
+MORTIS_PHASE_MAPS = frozenset((
+    "e_bos_mortis_pw_boss",
+    "pw102_mortis_01_boss",
+))
+MORTIS_INTERMEDIATE_PHASE_TEMPLATE = "boss_mortis_phase1"
+
 
 def _is_pw_boss_add_template(
     map_access_id: str, map_id: str, template_id: str,
@@ -158,6 +164,23 @@ def _is_pw_boss_add_template(
             for candidate in map_keys
         ):
             return template_key not in main_templates
+    return False
+
+
+def _is_mortis_intermediate_phase(
+    map_access_id: str, map_id: str, template_id: str,
+) -> bool:
+    """Identify phase one of the two-phase Mortis encounter maps."""
+
+    if str(template_id).strip().casefold() != MORTIS_INTERMEDIATE_PHASE_TEMPLATE:
+        return False
+    for candidate in (map_access_id, map_id):
+        map_key = re.sub(
+            r"_diff_\d+$", "", str(candidate or "").strip(),
+            flags=re.IGNORECASE,
+        ).casefold()
+        if map_key in MORTIS_PHASE_MAPS:
+            return True
     return False
 
 
@@ -253,8 +276,8 @@ def _is_secret_lair_map(static_database_path, *map_ids: str) -> bool:
     return False
 
 
-# Event progress dropped by an event map's final boss, in base drops.
-EVENT_FINAL_BOSS_PROGRESS_MULTIPLIER = 25
+# Event progress dropped by an event map's final boss is sized by the event
+# catalog (gameplay/event_system.py), not here.
 EQUIPMENT_RARITIES = (
     "Common",
     "Uncommon",
@@ -2582,6 +2605,12 @@ def generate_monster_loot(
             profile,
             monster_level=max(1, int(monster_level)),
         )
+    if _is_mortis_intermediate_phase(
+        map_access_id, map_id, template_id,
+    ):
+        # Phase one is only a transition into the actual Mortis fight. The
+        # encounter's loot and guaranteed rewards belong to its final phase.
+        return WorldLootGeneration(profile, (), int(next_item_id))
     pw_boss_add_only = _is_pw_boss_add_template(
         map_access_id, map_id, template_id,
     )
@@ -2599,6 +2628,18 @@ def generate_monster_loot(
             profile = replace(profile, rank_kind="sentinel")
     elif "boss" in str(template_id).casefold() and not pw_boss_add_only:
         profile = replace(profile, rank_kind="boss")
+    from dso_server.gameplay.boss_bonus_event import m2_boss_rewards
+
+    m2_bonus_loot = m2_boss_rewards(
+        (map_id, map_access_id),
+        profile.rank_kind,
+        map_difficulty,
+        generator,
+    )
+    if m2_bonus_loot:
+        # These event M2 maps have a boss-specific core pool; the generic
+        # event/PW core below would otherwise add a second, incorrect core.
+        additional_event_loot = (*additional_event_loot, *m2_bonus_loot)
     if pw_boss_add_only:
         # The configured unique pool belongs only to the arena's main actor.
         additional_boss_loot = ()
@@ -3015,14 +3056,11 @@ def generate_monster_loot(
             str(template_id)
             for template_id, _amount in additional_instant_consumables
         }
-        # An event map's final boss (rank worldboss: Big Paws, Dragan...) pays
-        # out a large stack of progress; minibosses a small one. The map
-        # difficulty curve below scales both.
-        event_rank_multiplier = (
-            EVENT_FINAL_BOSS_PROGRESS_MULTIPLIER
-            if profile.rank_kind == "worldboss"
-            else 3 if profile.rank_kind == "boss" else 1
-        )
+        # Event progress amounts arrive already sized by the event catalog:
+        # a paged bar pays a boss a bigger stack than a trash mob, and a
+        # difficulty-ladder bar pays the retail per-source, per-difficulty
+        # stack. Scaling them again here multiplied the Undefeatable boss
+        # rooms' 600 progress by 25 into 15000.
         for template_id, amount in additional_instant_consumables:
             row = database.items_by_id.get(str(template_id))
             if row is None:
@@ -3042,7 +3080,7 @@ def generate_monster_loot(
                     str(row.get("AutoPickUp") or "All"),
                     "0", "0", "",
                 ),
-                max(1, int(amount)) * event_rank_multiplier,
+                max(1, int(amount)),
                 1,
                 "",
                 0,
@@ -3101,11 +3139,15 @@ def generate_monster_loot(
             difficulty=map_difficulty,
             rng=generator,
         )
-        core_reward = guaranteed_boss_core(
-            map_ids=reward_map_ids,
-            rank=profile.rank_kind,
-            difficulty=map_difficulty,
-            rng=generator,
+        core_reward = (
+            None
+            if m2_bonus_loot
+            else guaranteed_boss_core(
+                map_ids=reward_map_ids,
+                rank=profile.rank_kind,
+                difficulty=map_difficulty,
+                rng=generator,
+            )
         )
         for reward in (pw_fragment, core_reward):
             if reward is None:

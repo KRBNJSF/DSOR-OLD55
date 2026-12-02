@@ -11,8 +11,9 @@ import time
 
 from dso_server.runtime import resident_content
 from dso_server.gameplay.mortis_arena import (
-    LEGACY_MAP_ID, MORTIS_MAP_IDS, DRAGON, ADD_DRAGON, MOUNTED,
-    UNBOUND, LEGACY_PHASE1, LEGACY_PHASE2, freeze_effect_ids,
+    DRAGON, ADD_DRAGON, MOUNTED, UNBOUND, LEGACY_PHASE1, LEGACY_PHASE2,
+    freeze_effect_ids,
+    is_legacy_phase_map, is_mortis_map,
 )
 from dso_server.gameplay.map_event_state import GatedSpawnRow
 from dso_server.gameplay.local_monster_state import load_monster_permanent_status_effects
@@ -59,7 +60,7 @@ def _healing_aura(static_path):
 
 
 def arena(server, runtime):
-    if runtime is None or runtime.map_id.casefold() not in MORTIS_MAP_IDS:
+    if runtime is None or not is_mortis_map(runtime.map_id):
         return None
     with runtime.lock:
         controller = getattr(runtime, "mortis_arena", None)
@@ -72,7 +73,7 @@ def arena(server, runtime):
 class MortisArena:
     def __init__(self, server, runtime):
         self.server, self.runtime = server, runtime
-        self.is_legacy = runtime.map_id.casefold() == LEGACY_MAP_ID
+        self.is_legacy = is_legacy_phase_map(runtime.map_id)
         self.lock = threading.RLock()
         self.phase = "waiting"
         self.started = False

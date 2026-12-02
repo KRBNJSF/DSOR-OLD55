@@ -34,11 +34,19 @@ from dso_server.protocol.player_init_protocol import (
     EventUpdateEntry,
 )
 from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
+from dso_server.gameplay import boss_bonus_event
 from dso_server.paths import DEFAULT_EVENT_LOOT_PATH
 from dso_server.runtime.file_revisions import observed_revision, resolved_path
 
 
 UINT32_MAX = 0xFFFFFFFF
+# An event map's final boss (Big Paws, Dragan, the Undefeatables' boss rooms)
+# pays out a large stack of progress and a miniboss a small one. Only the
+# paged bars use these: a difficulty-ladder bar already sizes every drop from
+# the retail per-source table, so scaling it again would turn the Undefeatable
+# boss rooms' 600 progress into 15000.
+FINAL_BOSS_PROGRESS_MULTIPLIER = 25
+MINIBOSS_PROGRESS_MULTIPLIER = 3
 _CURRENCY_COLLECTIBLE_CATEGORIES = frozenset({"Currency", "NoAutoUseCurrency"})
 _DIFFICULTY_SUFFIX = re.compile(r"_diff_\d+$", re.IGNORECASE)
 _DROP_AMOUNT = re.compile(
@@ -127,6 +135,14 @@ class EventProgressBarDefinition:
     # Bars that advance through leaderboard placement or level-ups list a
     # collectible only as their progress unit; monsters never drop it.
     monster_drops: bool = True
+    # Difficulty-ladder bars (Defeat the Undefeatable) drop the insignia of
+    # the difficulty that was played, sized by the map's drop source, and
+    # only count progress at or above the current page's difficulty.
+    difficulty_stacks: Mapping[str, tuple[int, ...]] = MappingProxyType({})
+
+    @property
+    def difficulty_ladder(self) -> bool:
+        return bool(self.difficulty_stacks)
 
     def accepts(self, player_level: int) -> bool:
         return self.minimum_level <= player_level <= self.maximum_level
@@ -144,14 +160,56 @@ class EventProgressBarDefinition:
             return min(ahead)
         return max((reward.tier for reward in rewards), default=0)
 
+    def collectible_for_difficulty(
+        self, difficulty: int,
+    ) -> EventCollectible | None:
+        """The insignia a kill at ``difficulty`` hands out.
+
+        Pages are authored one item each (``0/t0; 1/t1; ...``); page *n* names
+        the insignia of difficulty *n*. The shipped row leaves page 7 empty,
+        so the first authored page at or above the difficulty wins and page 7
+        resolves to page 8's ``t7`` (Infernal IV) instead of falling back to
+        the Infernal III item.
+        """
+
+        tiered = sorted(
+            (value for value in self.collectibles if value.tier is not None),
+            key=lambda value: value.tier,
+        )
+        if not tiered:
+            return None
+        wanted = max(0, int(difficulty))
+        for value in tiered:
+            if value.tier >= wanted:
+                return value
+        return tiered[-1]
+
+    def drop_stack(self, source: str, difficulty: int) -> int:
+        """Insignia per drop for one source at one difficulty."""
+
+        values = (
+            self.difficulty_stacks.get(source)
+            or self.difficulty_stacks.get("")
+            or ()
+        )
+        if not values:
+            return 1
+        index = max(0, min(int(difficulty), len(values) - 1))
+        return max(1, int(values[index]))
+
     def droppable_collectibles(
-        self, progress: Mapping[str, object] | None,
+        self,
+        progress: Mapping[str, object] | None,
+        *,
+        difficulty: int = 0,
     ) -> tuple[EventCollectible, ...]:
         """The collectibles a kill can drop for a player with ``progress``.
 
         A FixedBarCollectible bar collects one item per page: the retail
         Dragan event drops the Rise of Dragan key until its first page is
         done, then progress items, then boss progress (2026-10-28 capture).
+        A difficulty-ladder bar instead always drops the insignia of the
+        difficulty played: the page only decides whether it counts.
         """
 
         # Happy-hour bars count Andermant (money_rc): progress from spending
@@ -160,6 +218,9 @@ class EventProgressBarDefinition:
             value for value in self.collectibles
             if value.item_category not in _CURRENCY_COLLECTIBLE_CATEGORIES
         )
+        if self.difficulty_ladder:
+            collectible = self.collectible_for_difficulty(difficulty)
+            return (collectible,) if collectible is not None else ()
         tiered = [value for value in droppable if value.tier is not None]
         if not tiered:
             return droppable
@@ -169,6 +230,27 @@ class EventProgressBarDefinition:
             return ()
         page = max(value.tier for value in reached)
         return tuple(value for value in reached if value.tier == page)
+
+    def page_floor(self, progress: Mapping[str, object] | None) -> int:
+        """Lowest collectible tier that still counts for this player.
+
+        Retail gates every page on a difficulty (``LocaleIdProgressBar`` maps
+        page 8 back to ``EWRDifficulty7``, so the last two pages both require
+        Infernal IV). The page's floor is therefore the item that difficulty
+        would drop -- which also covers the shipped row's empty page 7, whose
+        floor is Infernal IV's ``t7``. Insignia below that tier are still
+        dropped and kept, they simply do not advance the bar.
+        """
+
+        if not self.difficulty_ladder:
+            return 0
+        page = self.current_tier(
+            max(0, int((progress or {}).get("amount", 0)))
+        )
+        collectible = self.collectible_for_difficulty(page)
+        if collectible is not None and collectible.tier is not None:
+            return int(collectible.tier)
+        return page
 
 
 @dataclass(frozen=True)
@@ -490,8 +572,10 @@ class EventCatalog:
         map_aliases: Iterable[str] = (),
         monster_template_id: str = "",
         progress: Mapping[str, Mapping[str, object]] = MappingProxyType({}),
+        map_difficulty: int = 0,
     ) -> tuple[tuple[str, int], ...]:
         rank = str(monster_rank).casefold()
+        map_aliases = tuple(map_aliases)
         # The public catalog is also used by tooling and protocol tests. Be
         # defensive about the runtime store's ``(entry, expires_at)`` shape so
         # malformed optional modifier state can never suppress base event
@@ -513,7 +597,7 @@ class EventCatalog:
             if entry is not None
         )
         result = []
-        for event, collectible in self._collectibles_here(
+        for event, bar, collectible in self._collectibles_here(
             map_id=map_id,
             map_aliases=map_aliases,
             player_level=player_level,
@@ -521,21 +605,58 @@ class EventCatalog:
             progress=progress,
             now=now,
             monster_template_id=monster_template_id,
+            map_difficulty=map_difficulty,
         ):
             if event.collectible_ranks and rank not in event.collectible_ranks:
                 continue
+            if bar.difficulty_ladder and not boss_bonus_event.is_boss_rank(rank):
+                # The table is "per boss": adds in the same room must not pay
+                # out a 160-insignia stack.
+                continue
             # An event map's final boss (Big Paws, Dragan, Wendigo...) always
             # pays out; generate_monster_loot sizes its stack.
-            if rank != "worldboss" and rng.random() > event.collectible_drop_chance:
+            if (
+                rank != "worldboss"
+                and rng.random() > event.collectible_drop_chance
+            ):
                 continue
             base = max(
                 1,
                 int(event.collectible_amount),
                 int(collectible.base_value),
             )
+            if bar.difficulty_ladder:
+                # The kill site is named by its physical map, its access group
+                # or its access id; the lair access group carries the boss name
+                # (``i0006_ice_big_dun_event_karabossa_diff_04``), so any of
+                # the aliases may be the one the source table recognises.
+                source = boss_bonus_event.insignia_source(map_id)
+                for alias in map_aliases:
+                    if source is not None:
+                        break
+                    source = boss_bonus_event.insignia_source(alias)
+                stack = bar.drop_stack(
+                    source.name if source is not None else "",
+                    map_difficulty,
+                )
+                # The Defeat the Undefeatable table already gives the
+                # number of progress items awarded per boss kill. Do not
+                # multiply by the collectible's ProgressbarBase (15): that
+                # turns the normal boss-room reward of 40 into 600.
+                base = stack
             amount = self.modified_drop_amount(
                 collectible.item_id, base, active_effects
             )
+            if not bar.difficulty_ladder:
+                # The paged bars author one small drop per page; retail paid a
+                # boss out a bigger stack than a trash mob. The ladder bars
+                # above are already sized per boss and difficulty, so they
+                # must not be scaled a second time.
+                amount *= (
+                    FINAL_BOSS_PROGRESS_MULTIPLIER if rank == "worldboss"
+                    else MINIBOSS_PROGRESS_MULTIPLIER if rank == "boss"
+                    else 1
+                )
             result.append((collectible.item_id, amount))
         return tuple(result)
 
@@ -548,23 +669,26 @@ class EventCatalog:
         progress: Mapping[str, Mapping[str, object]] = MappingProxyType({}),
         now: datetime | None = None,
         map_aliases: Iterable[str] = (),
+        map_difficulty: int = 0,
     ) -> dict[str, tuple[str, ...]]:
         """Events whose progress applies on this map, with what a chest drops.
 
         Keys are casefolded event template ids, values the collectibles this
-        player is collecting there (a paged bar's current page). Map chests
+        player is collecting there (a paged bar's current page, or the
+        difficulty-ladder bar's insignia for the map's difficulty). Map chests
         (amphorae) drop these outright: unlike kills, no per-event drop
         chance or monster rank applies.
         """
 
         result: dict[str, list[str]] = {}
-        for event, collectible in self._collectibles_here(
+        for event, _bar, collectible in self._collectibles_here(
             map_id=map_id,
             map_aliases=map_aliases,
             player_level=player_level,
             participation=participation,
             progress=progress,
             now=now,
+            map_difficulty=map_difficulty,
         ):
             items = result.setdefault(event.template.resource_id.casefold(), [])
             if collectible.item_id not in items:
@@ -581,7 +705,8 @@ class EventCatalog:
         progress: Mapping[str, Mapping[str, object]],
         now: datetime | None,
         monster_template_id: str = "",
-    ) -> Iterator[tuple[ScheduledEvent, EventCollectible]]:
+        map_difficulty: int = 0,
+    ) -> Iterator[tuple[ScheduledEvent, EventProgressBarDefinition, EventCollectible]]:
         """Progress collectibles a drop on this map advances, per event."""
 
         # An instance is known by its physical map, access group and access
@@ -613,12 +738,13 @@ class EventCatalog:
             if bar is None or not bar.monster_drops:
                 continue
             for collectible in bar.droppable_collectibles(
-                progress.get(str(event.event_id))
+                progress.get(str(event.event_id)),
+                difficulty=map_difficulty,
             ):
                 if self._collectible_in_scope(
                     event, collectible, current_maps, loot_scopes
                 ):
-                    yield event, collectible
+                    yield event, bar, collectible
 
     def _collectible_in_scope(
         self,
@@ -1013,13 +1139,28 @@ class EventCatalog:
             return None
         event, _any_bar = found
         bar = event.template.progress_bar(player_level)
-        if bar is None or not any(
-            value.item_id == collectible_id for value in bar.collectibles
-        ):
+        if bar is None:
+            return None
+        collectible = next(
+            (
+                value for value in bar.collectibles
+                if value.item_id == collectible_id
+            ),
+            None,
+        )
+        if collectible is None:
             return None
         key = str(event.event_id)
         old = dict(progress.get(key, {}))
         previous = max(0, int(old.get("amount", 0)))
+        if (
+            bar.difficulty_ladder
+            and collectible.tier is not None
+            and int(collectible.tier) < bar.page_floor(progress.get(key))
+        ):
+            # Insignia earned below the current page's difficulty still land
+            # in the bag, they just do not advance the bar (retail rule).
+            return None
         current = min(UINT32_MAX, previous + max(0, int(amount)))
         claimed = {str(value) for value in old.get("claimed", ())}
 
@@ -1717,6 +1858,14 @@ def _load_catalog(
                         "ProgressByPVPLeaderboardProgress",
                         "ProgressByLevelUp",
                     )
+                ),
+                # Defeat the Undefeatable is the one shipped bar whose drop is
+                # the insignia of the difficulty played, sized per source;
+                # see gameplay/boss_bonus_event.py.
+                difficulty_stacks=(
+                    MappingProxyType(boss_bonus_event.STACKS_BY_SOURCE)
+                    if str(resource_id).casefold() == boss_bonus_event.TEMPLATE_ID
+                    else MappingProxyType({})
                 ),
             ))
         templates[resource_id] = EventTemplateDefinition(

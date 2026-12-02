@@ -88,9 +88,64 @@ class OCPBookingReward:
     item_id: str
     amount: int
     rarity: str = 'Common'
+    # Package purchases can grant several inventory items while retaining the
+    # first item in the legacy fields used by single-item callers.
+    items: tuple[tuple[str, int, str], ...] = ()
+
+    @property
+    def grants(self) -> tuple[tuple[str, int, str], ...]:
+        return self.items or ((self.item_id, self.amount, self.rarity),)
 
 
 CHARACTER_ALTERATION_PRODUCT_KEY = '7_characterStyleEdit_1.0000_0_NONE'
+DTU_EVENT_ATTIRE_PRODUCT_KEY = '8_event_pass_dtu_1.0000_0_NONE'
+DTU_UNLOCK_VICTORY_PRODUCT_KEY = '101_dtu216_med_1.0000_0_NONE'
+DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY = '101_dtu216_big_1.0000_0_NONE'
+DTU_KEY_OF_DEFEAT_PRODUCT_KEY = '8_dtu_rf_key_1.0000_0_NONE'
+DTU_GREATER_HONOR_RUSH_PRODUCT_KEY = '8_dtu_c_buff_03_1.0000_0_NONE'
+DTU_OCP_PRODUCT_KEYS = frozenset({
+    DTU_EVENT_ATTIRE_PRODUCT_KEY,
+    DTU_UNLOCK_VICTORY_PRODUCT_KEY,
+    DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY,
+    DTU_KEY_OF_DEFEAT_PRODUCT_KEY,
+    DTU_GREATER_HONOR_RUSH_PRODUCT_KEY,
+})
+DTU_EVENT_ONLY_OCP_PRODUCT_KEYS = frozenset({
+    DTU_EVENT_ATTIRE_PRODUCT_KEY,
+    DTU_UNLOCK_VICTORY_PRODUCT_KEY,
+    DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY,
+    DTU_GREATER_HONOR_RUSH_PRODUCT_KEY,
+})
+
+# Exact offer-group contents from the release-225 payment package data. The
+# client notification includes every item so its receipt and inventory grant
+# stay in sync.
+_DTU_PACKAGE_GRANTS = {
+    DTU_UNLOCK_VICTORY_PRODUCT_KEY: (
+        ('elemental_dungeon_key', 10, 'Common'),
+        ('e_bos_02_circus_teleport_02', 10, 'Common'),
+        ('e_bos_02_chest_key', 10, 'Common'),
+        ('scaling_dungeon_boss_key_01', 10, 'Common'),
+        ('ammunition_damage_rare', 999, 'Rare'),
+        ('potion_health_restore_rarity_02', 10, 'Uncommon'),
+        ('respawn_soulguardian_1', 10, 'Common'),
+    ),
+    DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY: (
+        ('currency_stickerbook_upgrade', 25, 'Common'),
+        ('unique_gem_dtu_weaponmod_buff_00', 2, 'Unique'),
+        ('ammunition_damage_epic', 999, 'Epic'),
+        ('potion_health_restore_rarity_03', 20, 'Magic'),
+        ('respawn_soulguardian_2', 20, 'Common'),
+        ('misc_resurrect_partymember_01', 20, 'Common'),
+    ),
+    DTU_KEY_OF_DEFEAT_PRODUCT_KEY: (
+        ('e_bos_02_chest_key', 10, 'Common'),
+        ('e_item_teleport_change_01', 200, 'Common'),
+    ),
+    DTU_GREATER_HONOR_RUSH_PRODUCT_KEY: (
+        ('buff_c_progressdrop_boss_bonus_03', 1, 'Magic'),
+    ),
+}
 
 
 # Values are (membership tier, duration in days, months displayed in the receipt).
@@ -271,6 +326,19 @@ def resolve_ocp_booking_reward(
         if item_id is None:
             raise ValueError("Moon attire requires a supported active character")
         return OCPBookingReward(offer_id, item_id, 1)
+    if offer_id == DTU_EVENT_ATTIRE_PRODUCT_KEY:
+        class_name = CLASS_NAMES.get(class_id, '').casefold()
+        if class_name not in {'warrior', 'mage', 'ranger', 'dwarf'}:
+            raise ValueError('Defeat the Undefeatable attire requires a supported active character')
+        item_id = f'costume_event_pass_dtu_{class_name}'
+        return OCPBookingReward(offer_id, item_id, 1)
+    package_grants = _DTU_PACKAGE_GRANTS.get(offer_id)
+    if package_grants is not None:
+        first_item, first_amount, first_rarity = package_grants[0]
+        return OCPBookingReward(
+            offer_id, first_item, first_amount, first_rarity,
+            package_grants,
+        )
     match = re.fullmatch(
         r'1_realCurrency_(\d+)(?:\.\d+)?_0_NONE', offer_id
     )
@@ -338,8 +406,9 @@ def ocp_booking_notification_payloads(
     if not values:
         raise ValueError('OCP booking notification must contain a reward')
     items = tuple(
-        (reward.item_id, reward.amount, reward.rarity)
+        item
         for reward in values
+        for item in reward.grants
     )
     transaction_id = int.from_bytes(guid[:4], 'little') & 0x7FFFFFFF
     return {
@@ -758,6 +827,11 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(180_201, 1.00, False, "€", FULL_MOON_ATTIRE.product_key, "", ""),
     OCPOffer(180_202, 1.00, False, "€", NEW_MOON_ATTIRE.product_key, "", ""),
     OCPOffer(180_203, 1.00, False, "€", WINTER_ATTIRE.product_key, "", ""),
+    OCPOffer(180_204, 1.00, False, "€", DTU_EVENT_ATTIRE_PRODUCT_KEY, "", ""),
+    OCPOffer(180_205, 1.00, False, "€", DTU_UNLOCK_VICTORY_PRODUCT_KEY, "", ""),
+    OCPOffer(180_206, 1.00, False, "€", DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY, "", ""),
+    OCPOffer(180_207, 1.00, False, "€", DTU_KEY_OF_DEFEAT_PRODUCT_KEY, "", ""),
+    OCPOffer(180_208, 1.00, False, "€", DTU_GREATER_HONOR_RUSH_PRODUCT_KEY, "", ""),
 )
 
 LOCAL_OCP_METHODS = (

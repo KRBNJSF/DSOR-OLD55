@@ -1047,6 +1047,17 @@ _ALLIANCE_FORTRESS_GRIMMAG_NO_LOOT_TEMPLATES = frozenset({
     "pw002_01_boss_grimmag_phase_03b",
 })
 
+# Creepy Castle progresses 01 -> 02 -> 03, while the DTU arena's authored
+# sequence is 01 -> 03 -> 02. Only the last phase in each map awards loot.
+_GWENFARA_CASTLE_NON_FINAL_PHASE_TEMPLATES = frozenset({
+    "e_hal_01_boss_gwenfara_phase_01",
+    "e_hal_01_boss_gwenfara_phase_02",
+})
+_GWENFARA_DTU_NON_FINAL_PHASE_TEMPLATES = frozenset({
+    "e_bos_02_gwenfara_phase_01",
+    "e_bos_02_gwenfara_phase_03",
+})
+
 
 def _monster_has_no_loot(map_id: str, template_id: str) -> bool:
     map_key = str(map_id).casefold()
@@ -1060,6 +1071,11 @@ def _monster_has_no_loot(map_id: str, template_id: str) -> bool:
             map_key == "pw002_alliance_fortress_01_dun"
             and monster_key in _ALLIANCE_FORTRESS_GRIMMAG_NO_LOOT_TEMPLATES
         )
+        or (
+            map_key.startswith("e_bos_02_")
+            and monster_key in _GWENFARA_DTU_NON_FINAL_PHASE_TEMPLATES
+        )
+        or monster_key in _GWENFARA_CASTLE_NON_FINAL_PHASE_TEMPLATES
     )
 
 
@@ -2187,8 +2203,8 @@ class LocalCombatState:
         ] = []
         self.mortis_released_actor_ids: set[int] = set()
         self.scripted_dormant_actor_ids: set[int] = set()
-        from dso_server.gameplay.mortis_arena import FREEZES, MORTIS_MAP_IDS
-        if encounter.map_id.casefold() in MORTIS_MAP_IDS:
+        from dso_server.gameplay.mortis_arena import FREEZES, is_mortis_map
+        if is_mortis_map(encounter.map_id):
             self.scripted_dormant_actor_ids.update(
                 a for a, m in self.monsters.items() if m.template_id.casefold() in FREEZES
             )

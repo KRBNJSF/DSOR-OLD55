@@ -61,6 +61,11 @@ _PREMIUM_EVENT_ESSENCE_ITEM_TEMPLATES = frozenset({
     "e_ful_01_silver_essence_01",
     "e_ful_02_shining_silver_essence_01",
 })
+_DTU_SUPERCHEST_AUTO_PICKUP_TEMPLATES = frozenset({
+    "jewel_unique_damage_grouphpreg_increasedresource_common",
+    "jewel_unique_damage_groupresourcereg_increasedhp_common",
+    "premium_teaser_one_week",
+})
 
 
 class _WorldLootLockOwner:
@@ -2298,6 +2303,13 @@ class WorldService:
                                 'NoAutoUseCurrency', 'IngredientItem',
                                 'ItemCurrency',
                             }
+                        )
+                        # Heroic Chest of the Fearless jewels and Premium
+                        # teaser use their explicit inventory pickup path.
+                        or (
+                            drop.auto_pick_up == 'All'
+                            and str(drop.item.template_id).casefold()
+                            in _DTU_SUPERCHEST_AUTO_PICKUP_TEMPLATES
                         )
                         or drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
                         # Premium and Deluxe members automatically collect

@@ -39,6 +39,9 @@ from dso_server.protocol.destroyable_protocol import (
     NewDestroyable,
 )
 from dso_server.gameplay.map_collision_terrain import load_map_collision_terrain
+from dso_server.gameplay.dragan_state import (
+    filter_dragan_secret_portal_exits,
+)
 
 
 LOCAL_NPC_ACTOR_BASE = 0x10000
@@ -1317,7 +1320,9 @@ def load_local_map_exits(
                     parent_node_index=int(row[10] or 0),
                 )
             )
-        return tuple(exits)
+        return filter_dragan_secret_portal_exits(
+            map_id, tuple(exits), active_event_flags,
+        )
     finally:
         database.close()
 

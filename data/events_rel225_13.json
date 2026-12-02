@@ -3,9 +3,9 @@
     {
       "event_id": 65536,
       "template_id": "christmas_2012",
-      "state": "scheduled",
+      "state": "expired",
       "starts_at": "2026-12-02T13:11:02.785514+00:00",
-      "ends_at": "2026-12-09T13:11:02.785514+00:00",
+      "ends_at": "2026-12-02T16:33:39.585704+00:00",
       "participation_default": true,
       "collectible_drop_chance": 0.35,
       "collectible_amount": 1
@@ -26,12 +26,86 @@
     {
       "event_id": 65538,
       "template_id": "e_chr_2015_challenge_02",
-      "state": "scheduled",
+      "state": "expired",
       "starts_at": "2026-12-02T15:20:13.400530+00:00",
-      "ends_at": "2026-12-09T15:20:13.400530+00:00",
+      "ends_at": "2026-12-02T16:33:42.755233+00:00",
       "participation_default": true,
       "collectible_drop_chance": 0.35,
       "collectible_amount": 1
+    },
+    {
+      "event_id": 65539,
+      "template_id": "new_year_event_01",
+      "state": "expired",
+      "starts_at": "2026-12-02T16:33:52.525358+00:00",
+      "ends_at": "2026-12-02T16:34:24.484330+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65540,
+      "template_id": "character_dwarf_premium_early_access_event",
+      "state": "expired",
+      "starts_at": "2026-12-02T16:34:53.922734+00:00",
+      "ends_at": "2026-12-02T16:34:59.996974+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65541,
+      "template_id": "dwarf_start_event_01",
+      "state": "expired",
+      "starts_at": "2026-12-02T16:35:29.339877+00:00",
+      "ends_at": "2026-12-02T16:35:35.175134+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65542,
+      "template_id": "boss_bonus_event_01",
+      "state": "expired",
+      "starts_at": "2026-12-02T16:42:01.140373+00:00",
+      "ends_at": "2026-12-02T16:42:10.718336+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 0.35,
+      "collectible_amount": 1
+    },
+    {
+      "event_id": 65543,
+      "template_id": "boss_bonus_event_02",
+      "state": "scheduled",
+      "starts_at": "2026-12-02T16:42:20.516206+00:00",
+      "ends_at": "2026-12-09T16:42:20.516206+00:00",
+      "participation_default": true,
+      "collectible_drop_chance": 1.0,
+      "collectible_amount": 1,
+      "collectible_maps": [
+        "e_bos_arena_01",
+        "e_bos_01_arena_01",
+        "e_bos_02_balor_01",
+        "e_bos_02_djinn_01",
+        "e_bos_02_dragan_01",
+        "e_bos_02_gorga_01",
+        "e_bos_02_gwenfara_01",
+        "e_bos_02_herald_01",
+        "e_bos_02_khalys_01",
+        "e_bos_02_sigrismarr_01",
+        "e_bos_02_teleportarium_01",
+        "e_bos_grimmag_pw_boss",
+        "e_bos_herald_pw_boss",
+        "e_bos_khalys_pw_boss",
+        "e_bos_mortis_pw_boss",
+        "e_bos_sigrismarr_pw_boss",
+        "i0002_andermagic_big_dun",
+        "i0004_fire_big_dun",
+        "i0006_ice_big_dun",
+        "i0008_lightning_big_dun",
+        "i0010_physical_big_dun",
+        "i0012_poison_big_dun"
+      ]
     }
   ]
 }

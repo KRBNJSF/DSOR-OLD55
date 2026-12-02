@@ -67,6 +67,7 @@ from dso_server.gameplay.local_monster_state import (
 from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_ITEM
 from dso_server.gameplay.map_event_state import (
+    BOSS_REWARD_CHEST_TEMPLATES,
     CLIENT_REPORTED_SIGNAL_TYPES,
     ELEMENTAL_SECRET_LAIR_MAP_IDS,
     EventTransition,
@@ -76,6 +77,7 @@ from dso_server.gameplay.map_event_state import (
     FULL_MOON_VARGULF_WAVE_EVENT_KEY,
     NEW_MOON_RECALL_ALTAR_IDS,
     SECRET_LAIR_LEADER_DUPLICATE_RADIUS,
+    SECRET_LAIR_SUMMON_TEMPLATES,
     deduplicate_secret_lair_leader_spawn_rows,
     PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS,
     deduplicate_parallel_world_gatekeeper_rows,
@@ -86,6 +88,7 @@ from dso_server.gameplay.map_event_state import (
     SignalContext,
     TriggerVolumeDefinition,
     ZERO_GUID,
+    is_dtu_boss_arena_map,
     is_ingredient_prop,
     is_secret_lair_leader,
     load_map_event_content,
@@ -173,7 +176,7 @@ from dso_server.gameplay.prop_loot import (
 from dso_server.gameplay.quest_content import load_quest_catalog
 from dso_server.paths import DEFAULT_QUESTS_PATH
 from dso_server.gameplay.mortis_arena import (
-    LEGACY_MAP_ID as LEGACY_MORTIS_MAP_ID,
+    LEGACY_PHASE_MAP_IDS as LEGACY_MORTIS_PHASE_MAP_IDS,
     LEGACY_PHASE2 as LEGACY_MORTIS_PHASE2,
     select_spawn_rows as select_mortis_spawn_rows,
 )
@@ -653,6 +656,14 @@ _BLOOD_CHEST_GEM_TEMPLATES = (
     "gem_onyx_e", "gem_ruby_e",
 )
 _BLOOD_CHEST_LOOT_LIST = "chest_lootlist_bloodshed"
+_DTU_SUPERCHEST_LOOT_LIST = "chest_lootlist_e_bos_superchest"
+_DTU_SUPERCHEST_JEWELS = (
+    "jewel_unique_damage_GroupHpReg_IncreasedResource_common",
+    "jewel_unique_damage_GroupResourceReg_IncreasedHp_common",
+)
+_DTU_SUPERCHEST_JEWEL_IDS = frozenset(
+    value.casefold() for value in _DTU_SUPERCHEST_JEWELS
+)
 
 
 _CHRISTMAS_CHALLENGE_MAPS = frozenset({
@@ -2126,9 +2137,34 @@ class MapEventService:
                     for monster in monsters
                     if int(getattr(monster, "actor_id", 0) or 0) > 0
                 ))
+                circus_hub = map_key(runtime.map_id) == "e_bos_arena_01"
+                killed_boss_actor_ids = tuple(dict.fromkeys(
+                    int(getattr(monster, "actor_id", 0) or 0)
+                    for monster in monsters
+                    if int(getattr(monster, "actor_id", 0) or 0) > 0
+                    and is_boss_rank(
+                        str(getattr(monster, "rank_id", "") or "")
+                    )
+                ))
                 for dungeon_runtime in runtimes.values():
                     with dungeon_runtime.lock:
-                        if killed_actor_ids:
+                        if circus_hub:
+                            new_boss_kills = tuple(
+                                actor_id for actor_id in killed_boss_actor_ids
+                                if actor_id not in
+                                dungeon_runtime.map_access_killed_boss_ids
+                            )
+                            dungeon_runtime.map_access_killed_boss_ids.update(
+                                new_boss_kills
+                            )
+                            dungeon_runtime.map_access_boss_kill_count += len(
+                                new_boss_kills
+                            )
+                            dungeon_runtime.map_access_kill_count = (
+                                dungeon_runtime.map_access_boss_kill_count
+                            )
+                            unlock_threshold = 4
+                        elif killed_actor_ids:
                             new_kills = tuple(
                                 actor_id for actor_id in killed_actor_ids
                                 if actor_id not in
@@ -2146,14 +2182,20 @@ class MapEventService:
                             )
                         seal_now = (
                             dungeon_runtime.map_access_kill_count
-                            >= MAP_ACCESS_UNLOCK_KILLS
+                            >= (
+                                unlock_threshold
+                                if circus_hub else MAP_ACCESS_UNLOCK_KILLS
+                            )
                             and not dungeon_runtime.reentry_sealed
                         )
                         if seal_now:
                             dungeon_runtime.reentry_sealed = True
                         unlock_now = (
                             seal_now
-                            and not dungeon_runtime.map_access_unlock_sent
+                            and (
+                                circus_hub
+                                or not dungeon_runtime.map_access_unlock_sent
+                            )
                         )
                         if unlock_now:
                             dungeon_runtime.map_access_unlock_sent = True
@@ -2161,10 +2203,11 @@ class MapEventService:
                     if seal_now:
                         if unlock_now:
                             self._announce_map_access_locked(
-                                dungeon_runtime,
+                                dungeon_runtime, seal_reentry=True,
                             )
                         _log(
-                            f"map-access unlocked after {kill_count} monster "
+                            f"map-access unlocked after {kill_count} "
+                            f"{'boss' if circus_hub else 'monster'} "
                             f"kills on {dungeon_runtime.map_id}"
                         )
             score_rules = tuple(
@@ -2215,6 +2258,7 @@ class MapEventService:
                         s, "PlayerKillMonsterGetScore", (str(current_score),)
                     )
         self._fire_map_signal(s, "PlayerKilledMonster", templates)
+        self._start_dtu_boss_death_event(runtime, monsters)
         self._start_parallel_world_materi_trader(runtime, templates)
         self._unlock_parallel_world_boss_reward_chest(
             runtime, templates,
@@ -2233,6 +2277,31 @@ class MapEventService:
             s, runtime, frozenset(templates),
         )
         self._advance_sargon_lair_after_clear(runtime)
+
+    def _start_dtu_boss_death_event(
+            self, runtime: MapEventRuntime | None, monsters,
+    ) -> None:
+        """Reveal the Undefeatable reward chests after the final boss phase."""
+
+        if runtime is None or not map_key(runtime.map_id).startswith("e_bos_02_"):
+            return
+        non_final_gwenfara_phases = {
+            "e_bos_02_gwenfara_phase_01",
+            "e_bos_02_gwenfara_phase_03",
+        }
+        final_boss_killed = any(
+            is_boss_rank(getattr(monster, "rank_id", ""))
+            and str(getattr(monster, "template_id", "")).casefold()
+            not in non_final_gwenfara_phases
+            for monster in monsters
+        )
+        if not final_boss_killed:
+            return
+        definition = runtime.catalog.event("boss_death")
+        if definition is None:
+            _log(f"BOSS_death event is missing on {runtime.map_id}")
+            return
+        self._start_map_local_event(runtime, definition)
 
     def _unlock_parallel_world_boss_reward_chest(
             self, runtime: MapEventRuntime | None, templates: tuple[str, ...],
@@ -2348,6 +2417,101 @@ class MapEventService:
         _log(
             f"replayed {len(states)} reward chest prop(s) to player "
             f"on {runtime.map_id} after map entry: {placements}"
+        )
+
+    def _publish_dtu_arena_event_props(
+            self, runtime: MapEventRuntime | None, viewers,
+            *, event_sets=(),
+    ) -> None:
+        """Replay event-created Circus and DTU boss-room props after updates."""
+
+        if runtime is None:
+            return
+        current_map = map_key(runtime.map_id)
+        circus = current_map == "e_bos_arena_01"
+        boss_room = is_dtu_boss_arena_map(current_map)
+        if not circus and not boss_room:
+            return
+        wanted_sets = {int(row) for row in event_sets}
+        with runtime.lock:
+            states = tuple(
+                state for state in runtime.published_props()
+                if (
+                    not wanted_sets
+                    or int(state.definition.event_set_row) in wanted_sets
+                )
+                and (
+                    (
+                        circus
+                        and (
+                            state.definition.template_id.casefold().startswith(
+                                "e_bos_02_super_chest",
+                            )
+                            or state.definition.instance_id.casefold().startswith(
+                                "e_bos_arena_",
+                            )
+                        )
+                    )
+                    or (
+                        boss_room
+                        and state.definition.template_id.casefold()
+                        in BOSS_REWARD_CHEST_TEMPLATES
+                    )
+                )
+            )
+        if not states:
+            return
+        sent = 0
+        for viewer in viewers:
+            visible = tuple(
+                state for state in states
+                if boss_room or prop_visible_to_player(state.definition, viewer)
+            )
+            if visible:
+                _send_prop_info(
+                    viewer, visible, label="dtu-event-prop-replay",
+                )
+                sent += len(visible)
+        if sent:
+            _log(
+                f"replayed {sent} DTU event prop(s) on {runtime.map_id} "
+                f"after event update"
+            )
+
+    def _publish_event_entry_props(
+            self, s: Session, runtime: MapEventRuntime | None,
+    ) -> None:
+        """Replay Circus and Secret Lair props after the scene has loaded."""
+
+        if runtime is None:
+            return
+        current_map = map_key(runtime.map_id)
+        if current_map == "e_bos_arena_01" or is_dtu_boss_arena_map(
+            current_map
+        ):
+            self._publish_dtu_arena_event_props(runtime, (s,))
+            return
+        with runtime.lock:
+            published = runtime.published_props()
+        if current_map in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+            # Only the selected, overlapping summon statue needs this replay.
+            states = tuple(
+                state for state in published
+                if str(state.definition.template_id).casefold()
+                in SECRET_LAIR_SUMMON_TEMPLATES
+            )
+        else:
+            return
+        states = tuple(
+            state for state in states
+            if prop_visible_to_player(state.definition, s)
+        )
+        if not states:
+            return
+        _send_prop_info(s, states, label="boss-bonus-entry-props")
+        _log(
+            f"replayed {len(states)} Circus/Secret Lair prop(s) to player "
+            f"on {runtime.map_id} after map entry"
         )
 
     def _open_parallel_world_exit_after_boss_kill(
@@ -2623,6 +2787,7 @@ class MapEventService:
         # fully loaded client scene.
         self._ensure_parallel_world_boss_reward_chest_visible(runtime)
         self._publish_parallel_world_boss_reward_chest_props(s, runtime)
+        self._publish_event_entry_props(s, runtime)
         self._ensure_sargon_lair_wave(s, runtime)
 
     def _ensure_bloodmoon_boss_for_active_quest(
@@ -3148,9 +3313,9 @@ class MapEventService:
     def _spawn_map_chest_loot(self, s: Session, definition) -> int:
         """Materialize supported map chest rewards as world loot.
 
-        The client export names CHEST_lootlist_BLOODSHED but does not include
-        the server-side loot-list rows. Keep this fallback deliberately small
-        and use item templates that are present in the shipped static DB.
+        Some release-225 map chest lists were server-only in retail. Their
+        reward pools are authored in the local prop-loot catalog, with special
+        chest generators handled below where item drops need runtime rolling.
         """
 
         loot_list_id = str(definition.loot_list_id or definition.chest_id).casefold()
@@ -3174,6 +3339,111 @@ class MapEventService:
                 difficulty = 0
             key_count = 1 + max(0, min(9, difficulty)) // 2
             specifications = [("scaling_dungeon_boss_key_01", key_count)]
+        elif loot_list_id == _DTU_SUPERCHEST_LOOT_LIST:
+            try:
+                entries = load_prop_loot_catalog().entries(loot_list_id)
+            except (OSError, ValueError) as exc:
+                _log(
+                    f"prop loot catalog unavailable: {type(exc).__name__}: {exc}"
+                )
+                entries = None
+            if entries is None:
+                _log("no local loot table for the Heroic Chest of the Fearless")
+                return 0
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            rng = random.SystemRandom()
+            # Retail awards one of these two jewels from every chest. Make the
+            # first two per-character picks different, so opening four chests
+            # always leaves both jewels with the character instead of relying
+            # on two independent random rolls matching.
+            jewel_template = random.SystemRandom().choice(
+                _DTU_SUPERCHEST_JEWELS,
+            )
+            character_id = _individual_prop_player_id(s)
+            runtime = getattr(s, "gameplay_map_event_runtime", None)
+            premium_teaser = False
+            if runtime is not None and character_id > 0:
+                with runtime.lock:
+                    awarded = runtime.boss_chest_jewels_awarded.setdefault(
+                        character_id, set(),
+                    )
+                    missing = tuple(
+                        value for value in _DTU_SUPERCHEST_JEWELS
+                        if value not in awarded
+                    )
+                    if missing:
+                        jewel_template = missing[0]
+                    awarded.add(jewel_template)
+                    opened = runtime.boss_chest_open_counts.get(
+                        character_id, 0,
+                    ) + 1
+                    runtime.boss_chest_open_counts[character_id] = opened
+                    target_open = runtime.boss_chest_premium_open_at.setdefault(
+                        character_id, rng.randint(1, 4),
+                    )
+                    if (
+                        character_id not in runtime.boss_chest_premium_awarded
+                        and opened >= target_open
+                    ):
+                        runtime.boss_chest_premium_awarded.add(character_id)
+                        premium_teaser = True
+            specifications = [
+                (item_id, amount)
+                for item_id, amount in specifications
+                if str(item_id).casefold() not in _DTU_SUPERCHEST_JEWEL_IDS
+            ]
+            # Put the guaranteed gem first in the chest's world-drop layout;
+            # that keeps it within the automatic pickup radius even when the
+            # rest of the chest creates a large Infernal loot pile.
+            specifications.insert(0, (jewel_template, 1))
+            if premium_teaser:
+                specifications.insert(1, ("premium_teaser_one_week", 1))
+            from dso_server.protocol.world_loot_protocol import (
+                roll_equipment_reward,
+            )
+
+            with s.flow_lock:
+                character = s.gameplay_character
+                class_name = CLASS_NAMES[
+                    int(getattr(character, "class_id", 0))
+                ].lower()
+                item_level = max(
+                    1,
+                    int(getattr(character, "level", 1) or 1),
+                )
+            # Three random unique/set pieces plus a changing number of
+            # ordinary equipment drops reproduce the chest's large, varied
+            # Infernal loot piles instead of returning the same generator item
+            # twice on every opening.
+            try:
+                equipment_rolls = [
+                    roll_equipment_reward(
+                        self.static_database_path,
+                        class_name=class_name,
+                        item_level=item_level,
+                        rarity="Unique",
+                        rng=rng,
+                    )
+                    for _ in range(3)
+                ]
+                equipment_rolls.extend(
+                    roll_equipment_reward(
+                        self.static_database_path,
+                        class_name=class_name,
+                        item_level=item_level,
+                        rarity=rng.choice(("Rare", "Epic")),
+                        rng=rng,
+                    )
+                    for _ in range(rng.randint(2, 4))
+                )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                # Keep all fixed/random base rewards and guaranteed jewels if
+                # this static database lacks an equipment pool for the class.
+                equipment_rolls = []
+                _log(
+                    f"Heroic Fearless chest equipment roll failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
         elif (
             str(definition.instance_id).casefold()
             in PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS
@@ -3564,7 +3834,9 @@ class MapEventService:
                     if loot_list_id == "e_chr_big_present_01"
                     else (
                         "All"
-                        if template_id.casefold() == "scaling_dungeon_boss_key_01"
+                        if template_id.casefold() in _DTU_SUPERCHEST_JEWEL_IDS
+                        or template_id.casefold() == "premium_teaser_one_week"
+                        or template_id.casefold() == "scaling_dungeon_boss_key_01"
                         else str(
                             item_rows.get(template_id, {}).get("AutoPickUp")
                             or (
@@ -3680,6 +3952,25 @@ class MapEventService:
             elif encounter is not None and origin is not None:
                 CharacterService._pickup_nearby_auto_loot(
                     s, encounter.coordinate_frame.world_to_wire(origin),
+                )
+        if loot_list_id == _DTU_SUPERCHEST_LOOT_LIST:
+            # Old drops can push the new jewel or Premium teaser beyond the
+            # normal auto-pick radius. Collect these rewards through the same
+            # inventory and persistence path as an ordinary pickup.
+            with s.flow_lock:
+                guaranteed_reward_ids = tuple(
+                    item_id
+                    for item_id, drop in s.gameplay_world_loot.items()
+                    if (
+                        str(drop.item.template_id).casefold()
+                        in _DTU_SUPERCHEST_JEWEL_IDS
+                        or str(drop.item.template_id).casefold()
+                        == "premium_teaser_one_week"
+                    )
+                )
+            for item_id in guaranteed_reward_ids:
+                CharacterService._pickup_world_item(
+                    s, item_id, automatic=True,
                 )
         progress_credited = False
         if event_progress_reward is not None:
@@ -3827,6 +4118,7 @@ class MapEventService:
             player_level=player_level,
             participation=participation,
             progress=progress,
+            map_difficulty=map_difficulty,
         )
         drops = roll_prop_loot(
             entries,
@@ -4361,6 +4653,10 @@ class MapEventService:
         )
         if flipped:
             self._spawn_pw022_gorgon_from_bust(s, runtime, definition)
+        if flipped:
+            self._spawn_secret_lair_boss_from_summon_prop(
+                s, runtime, definition,
+            )
         if (
             flipped
             and map_key(runtime.map_id) == "e_fullmoon_varholm_dun"
@@ -4658,6 +4954,105 @@ class MapEventService:
             _log(
                 f"Gorgon bust spawn failed for {definition.instance_id!r}: "
                 f"{type(exc).__name__}: {exc}"
+            )
+
+    def _spawn_secret_lair_boss_from_summon_prop(
+        self, s, runtime, definition,
+    ) -> None:
+        """Summon the boss a Secret Lair statue names when it is clicked.
+
+        The lairs author one statue per boss, and the statue's StateObject
+        template carries the summon: ``MonsterId`` is the boss
+        (``e_bos_02_miniboss_heredur_normal`` and friends) and ``SpawnPoint``
+        names the blank-``NpcId`` ``_Instance_SpawnPoint`` the boss appears
+        on. Nothing in the map data spawns it, so a click used to consume the
+        one-shot statue and leave an empty arena.
+        """
+
+        if map_key(runtime.map_id) not in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+            return
+        if str(definition.template_id).casefold() not in (
+            SECRET_LAIR_SUMMON_TEMPLATES
+        ):
+            return
+        try:
+            with closing(connect_with_legacy_maps(
+                f"file:{Path(self.static_database_path).as_posix()}?mode=ro",
+                uri=True,
+            )) as static_database:
+                state_object = static_database.execute(
+                    "SELECT COALESCE(MonsterId, ''), COALESCE(SpawnPoint, '') "
+                    "FROM _Template_StateObject WHERE Id=? LIMIT 1",
+                    (definition.template_id,),
+                ).fetchone()
+            if state_object is None:
+                _log(
+                    f"Secret Lair statue template {definition.template_id!r} "
+                    "was not found"
+                )
+                return
+            monster_id, spawn_point = (
+                str(value or "").strip() for value in state_object
+            )
+            if not monster_id or not spawn_point:
+                _log(
+                    f"Secret Lair statue {definition.instance_id!r} has no "
+                    "monster or spawn-point binding"
+                )
+                return
+            map_path = map_database_path(
+                self.static_database_path, runtime.map_id,
+            )
+            with closing(connect_with_legacy_maps(
+                f"file:{map_path.as_posix()}?mode=ro", uri=True,
+            )) as map_database:
+                anchor = map_database.execute(
+                    "SELECT rowid, Transform FROM _Instance_SpawnPoint "
+                    "WHERE lower(COALESCE(_ID, ''))=? "
+                    "OR lower(COALESCE(Id, ''))=? "
+                    "OR lower(COALESCE(Name, ''))=? "
+                    "ORDER BY rowid LIMIT 1",
+                    (spawn_point.casefold(),) * 3,
+                ).fetchone()
+            if anchor is None:
+                _log(
+                    f"Secret Lair statue {definition.instance_id!r} spawn "
+                    f"point {spawn_point!r} was not found on {runtime.map_id}"
+                )
+                return
+            try:
+                matrix = struct.unpack("<16f", bytes(anchor[1]))
+                position = (
+                    float(matrix[12]), float(matrix[13]), float(matrix[14]),
+                )
+            except (TypeError, ValueError, struct.error) as exc:
+                _log(
+                    f"Secret Lair statue {definition.instance_id!r} has an "
+                    f"invalid spawn transform: {exc}"
+                )
+                return
+            if _load_runtime_definition(
+                self.static_database_path, monster_id, 0,
+            ) is None:
+                _log(
+                    f"Secret Lair boss template {monster_id!r} is unavailable"
+                )
+                return
+            row = GatedSpawnRow(
+                -3_000_000 - int(anchor[0]), -1, monster_id, position,
+            )
+            sessions = self._map_event_sessions(runtime)
+            if s not in sessions:
+                sessions = (*sessions, s)
+            self._spawn_event_monsters(runtime, sessions, (), extra_rows=(row,))
+            _log(
+                f"Secret Lair statue {definition.instance_id!r} summoned "
+                f"{monster_id!r} at {position!r} on {runtime.map_id}"
+            )
+        except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+            _log(
+                f"Secret Lair summon failed for "
+                f"{definition.instance_id!r}: {type(exc).__name__}: {exc}"
             )
 
     def _new_moon_recall_spawn_row(self, runtime, definition):
@@ -5231,12 +5626,19 @@ class MapEventService:
         if (
             transition.active
             and transition.event.key.startswith("boss_death")
+            and map_key(runtime.map_id) != "e_bos_arena_01"
         ):
             with runtime.lock:
                 completed_now = not runtime.run_completed
                 runtime.run_completed = True
             if completed_now:
                 self._announce_cleared_dungeon(runtime)
+            if _is_dungeon_instance_map(
+                self.static_database_path, runtime.map_id,
+            ):
+                self._announce_map_access_locked(
+                    runtime, seal_reentry=True,
+                )
         sessions = self._map_event_sessions(runtime)
         if transition.enabled_sets:
             # Cache newly gated exits without activating them. The event-set
@@ -5259,6 +5661,9 @@ class MapEventService:
             self._publish_event_props(runtime, sessions, transition.enabled_sets)
             self._spawn_event_monsters(runtime, sessions, transition.enabled_sets)
             self._spawn_event_npcs(runtime, sessions, transition.enabled_sets)
+            self._publish_dtu_arena_event_props(
+                runtime, sessions, event_sets=transition.enabled_sets,
+            )
         if transition.enabled_sets or transition.disabled_sets:
             self._publish_map_exits(
                 runtime, sessions,
@@ -5272,11 +5677,15 @@ class MapEventService:
         if mortis is not None:
             mortis.transition(transition)
 
-    def _announce_map_access_locked(self, runtime) -> None:
+    def _announce_map_access_locked(
+            self, runtime, *, seal_reentry: bool = False,
+    ) -> None:
         """Refresh the client's dungeon access state after its gate opens."""
 
         with runtime.lock:
             runtime.map_access_unlock_sent = True
+            if seal_reentry:
+                runtime.reentry_sealed = True
         sessions = self._map_event_sessions(runtime)
         for session in sessions:
             self._send_map_access_locked_to(session)
@@ -5515,6 +5924,27 @@ class MapEventService:
                     for state in sentinel_chests
                 )
             )
+        boss_chests = tuple(
+            state for state in published
+            if str(state.definition.template_id).casefold()
+            in BOSS_REWARD_CHEST_TEMPLATES
+        )
+        if boss_chests:
+            # The player looks for these near the entrance, so name every spot
+            # and its prop id: a chest the client never draws can then be told
+            # apart from one that was never published.
+            _log(
+                f"boss reward chests on {runtime.map_id} "
+                f"(difficulty {runtime.scaling_difficulty}): "
+                + "; ".join(
+                    f"{state.definition.instance_id}#{state.definition.prop_id}"
+                    f"@{tuple(round(axis, 2) for axis in state.definition.position)}"
+                    for state in sorted(
+                        boss_chests,
+                        key=lambda value: value.definition.position[0],
+                    )
+                )
+            )
         for viewer in sessions:
             _send_prop_info(viewer, published, label="map-event-prop-info")
 
@@ -5556,6 +5986,7 @@ class MapEventService:
             definitions = self._select_a_mighty_threat_waypoint_exits(
                 runtime, definitions,
             )
+            definitions = runtime.select_circus_boss_exits(definitions)
         except Exception as exc:
             _log(f"exit refresh failed: {type(exc).__name__}: {exc}")
             return
@@ -5633,6 +6064,9 @@ class MapEventService:
                     )
                     viewer_base_definitions = self._select_a_mighty_threat_waypoint_exits(
                         runtime, viewer_base_definitions,
+                    )
+                    viewer_base_definitions = runtime.select_circus_boss_exits(
+                        viewer_base_definitions,
                     )
                     if event_sets is not None:
                         viewer_base_definitions = tuple(
@@ -6593,7 +7027,7 @@ class MapEventService:
             if "mounted" in row.template_id.casefold():
                 monster = replace(monster, field_a0=float(row.rotation))
             if (
-                map_key(runtime.map_id) == LEGACY_MORTIS_MAP_ID
+                map_key(runtime.map_id) in LEGACY_MORTIS_PHASE_MAP_IDS
                 and row.template_id.casefold() == LEGACY_MORTIS_PHASE2
             ):
                 monster = replace(monster, field_a0=float(row.rotation))
@@ -6783,6 +7217,17 @@ class MapEventService:
             if spawn is None:
                 return
             player_world = tuple(float(value) for value in spawn)
+        # Circus Monstrorum is an event arena, not a generic ``AreaType=Boss``
+        # room. Its shrine bosses are often farther than the ordinary monster
+        # visibility radius from the player, so the radius-only path would keep
+        # the server actor alive but never send its NewMonster to the client.
+        force_arena_boss_visibility = (
+            map_key(encounter.map_id) == "e_bos_arena_01"
+            or load_map_encounter_policy(
+                combat.encounter.static_database_path,
+                combat.encounter.map_id,
+            ).is_boss_room
+        )
         pending_entrance = CharacterService._pending_entrance_actor_ids(viewer, combat)
         with combat.lock:
             alive = set(combat.alive_actor_ids) - pending_entrance
@@ -6796,10 +7241,7 @@ class MapEventService:
                         combat.monsters[actor_id].template_id.casefold()
                         in _FORCE_ANNOUNCE_EVENT_ACTORS
                         or (
-                            load_map_encounter_policy(
-                                combat.encounter.static_database_path,
-                                combat.encounter.map_id,
-                            ).is_boss_room
+                            force_arena_boss_visibility
                             and is_boss_rank(
                                 combat.monsters[actor_id].rank_id
                             )

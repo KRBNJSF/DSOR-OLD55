@@ -10,6 +10,8 @@ import time
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.protocol.reward_protocol import (
     CHARACTER_ALTERATION_PRODUCT_KEY,
+    DTU_EVENT_ONLY_OCP_PRODUCT_KEYS,
+    DTU_OCP_PRODUCT_KEYS,
     REDEEM_VOUCHER_COMMAND, RedeemVoucherResponse, VOUCHER_FAILED,
     decode_redeem_voucher_request, encode_redeem_voucher_response,
     membership_package_days,
@@ -566,6 +568,10 @@ class CommerceService:
             offer for offer in LOCAL_OCP_OFFERS
             if (offer.product_key != CHARACTER_ALTERATION_PRODUCT_KEY or alteration_available)
             and (
+                offer.product_key not in DTU_EVENT_ONLY_OCP_PRODUCT_KEYS
+                or 'boss_bonus_event_02' in active_events
+            )
+            and (
                 (attire := MOON_ATTIRE_BY_PRODUCT.get(offer.product_key)) is None
                 or (
                     attire.event_id in active_events
@@ -626,8 +632,17 @@ class CommerceService:
     def _handle_ocp_booking(self, s: Session, payload: bytes) -> None:
         request = decode_ocp_booking_request(payload)
         attire = MOON_ATTIRE_BY_PRODUCT.get(request.offer_id)
+        dtu_offer = request.offer_id in DTU_OCP_PRODUCT_KEYS
+        active_events = CharacterService._event_catalog(
+            self
+        ).active_template_ids()
+        if (
+            request.offer_id in DTU_EVENT_ONLY_OCP_PRODUCT_KEYS
+            and 'boss_bonus_event_02' not in active_events
+        ):
+            raise ValueError("Defeat the Undefeatable offer is no longer active")
         if attire is not None and attire.event_id not in (
-            CharacterService._event_catalog(self).active_template_ids()
+            active_events
         ):
             raise ValueError("Moon attire offer is no longer active")
         with s.flow_lock:
@@ -643,12 +658,16 @@ class CommerceService:
                 class_id=getattr(character, "class_id", None),
             )
             membership = membership_package_days(reward.offer_id) is not None
-            if membership and (character is None or s.gameplay_inventory is None):
-                raise ValueError('OCP membership requires an initialized character')
+            if (membership or dtu_offer) and (
+                character is None or s.gameplay_inventory is None
+            ):
+                raise ValueError('OCP purchase requires an initialized character')
             instance_guid = uuid.uuid4().bytes
             pending_key = ocp_booking_pending_key(instance_guid, reward.offer_id)
             claims = dict(s.gameplay_timed_offer_purchases)
-            claims[pending_key] = int(character.character_id) if attire else 1
+            claims[pending_key] = (
+                int(character.character_id) if attire or dtu_offer else 1
+            )
             s.gameplay_timed_offer_purchases = claims
         if membership:
             # The membership is already purchased when the receipt is shown.
@@ -776,6 +795,11 @@ class CommerceService:
                 or claims[pending_key] != int(s.gameplay_character.character_id)
             ):
                 raise ValueError("Moon attire booking belongs to another character")
+            if reward.offer_id in DTU_OCP_PRODUCT_KEYS and (
+                s.gameplay_character is None
+                or claims[pending_key] != int(s.gameplay_character.character_id)
+            ):
+                raise ValueError("Defeat the Undefeatable booking belongs to another character")
             inventory = copy.deepcopy(s.gameplay_inventory)
             currency = s.gameplay_currency_state
             next_item_id = int(s.gameplay_next_item_id)
@@ -839,31 +863,32 @@ class CommerceService:
             else:
                 if inventory is None:
                     raise ValueError('player inventory is not initialized')
-                item = load_purchase_item_definition(
-                    self.static_database_path, reward.item_id
-                )
-                if item.item_category == 'Currency':
-                    raise ValueError(
-                        f'unsupported wallet currency {reward.item_id!r}'
+                for item_id, amount, _rarity in reward.grants:
+                    item = load_purchase_item_definition(
+                        self.static_database_path, item_id
                     )
-                mutation = add_purchased_item(
-                    inventory, item, reward.amount,
-                    next_item_id=next_item_id,
-                    item_level=max(
-                        1, int(getattr(character, 'level', 1))
-                    ),
-                )
-                next_item_id = mutation.next_item_id
-                commands.extend((
-                    ServerCommand(
-                        INVENTORY_INFO_COMMAND, mutation.delta,
-                        target_actor_id,
-                    ),
-                    ServerCommand(
-                        INVENTORY_INFO_COMMAND, mutation.final,
-                        target_actor_id,
-                    ),
-                ))
+                    if item.item_category == 'Currency':
+                        raise ValueError(
+                            f'unsupported wallet currency {item_id!r}'
+                        )
+                    mutation = add_purchased_item(
+                        inventory, item, amount,
+                        next_item_id=next_item_id,
+                        item_level=max(
+                            1, int(getattr(character, 'level', 1))
+                        ),
+                    )
+                    next_item_id = mutation.next_item_id
+                    commands.extend((
+                        ServerCommand(
+                            INVENTORY_INFO_COMMAND, mutation.delta,
+                            target_actor_id,
+                        ),
+                        ServerCommand(
+                            INVENTORY_INFO_COMMAND, mutation.final,
+                            target_actor_id,
+                        ),
+                    ))
             claims.pop(pending_key, None)
             claims[ocp_booking_completed_key(parsed[0])] = 1
             packet, packet_bits = (
@@ -1209,6 +1234,11 @@ class CommerceService:
                 or claims[pending_key] != int(character.character_id)
             ):
                 raise ValueError("Moon attire booking belongs to another character")
+            if offer_id in DTU_OCP_PRODUCT_KEYS and (
+                character is None
+                or claims[pending_key] != int(character.character_id)
+            ):
+                raise ValueError("Defeat the Undefeatable booking belongs to another character")
             # Pending membership bookings predate settlement on purchase.
             reward = resolve_ocp_booking_reward(
                 offer_id, 'external', class_id=getattr(character, "class_id", None),

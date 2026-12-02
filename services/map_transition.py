@@ -1754,16 +1754,20 @@ class MapTransitionService:
                     scaling_difficulty=difficulty,
                 )
                 expected_target_norm = re.sub(
-                    r"_\d\d_", "_XX_", str(pending["target_map_id"])
+                    r"_diff_\d+$", "", str(pending["target_map_id"]),
+                    flags=re.IGNORECASE,
                 ).casefold()
                 requested_target_norm = re.sub(
-                    r"_\d\d_", "_XX_", str(map_id)
+                    r"_diff_\d+$", "", str(map_id),
+                    flags=re.IGNORECASE,
                 ).casefold()
                 expected_group_norm = re.sub(
-                    r"_\d\d_", "_XX_", expected_access.access_group_id
+                    r"_diff_\d+$", "", expected_access.access_group_id,
+                    flags=re.IGNORECASE,
                 ).casefold()
                 requested_group_norm = re.sub(
-                    r"_\d\d_", "_XX_", requested_access.access_group_id
+                    r"_diff_\d+$", "", requested_access.access_group_id,
+                    flags=re.IGNORECASE,
                 ).casefold()
                 if (
                     expected_target_norm != requested_target_norm
