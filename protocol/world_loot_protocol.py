@@ -2555,6 +2555,8 @@ def generate_monster_loot(
     map_access_id: str = "",
     map_id: str = "",
     rank_guaranteed_drops: dict[str, list[dict[str, object]]] | None = None,
+    template_guaranteed_drops: dict[str, list[dict[str, object]]] | None = None,
+    template_chance_drops: dict[str, list[dict[str, object]]] | None = None,
     mystic_cube_eligible: bool = False,
     gem_drop_chance: float | None = None,
     max_gem_rank: str = "e",
@@ -3350,8 +3352,36 @@ def generate_monster_loot(
             # monster_event and monster_scalingDungeon). One CMS "monster"
             # guarantee applies to all of them.
             guarantee_rank = "monster"
-        guaranteed_entries = (rank_guaranteed_drops or {}).get(
-            guarantee_rank, ()
+        configured_template_key = str(template_id).casefold()
+        chance_reward_entries = []
+        for entry in (template_chance_drops or {}).get(
+            configured_template_key, ()
+        ):
+            try:
+                chance_percent = float(entry.get("chance_percent", 0))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if generator.random() * 100.0 >= chance_percent:
+                continue
+            options = tuple(entry.get("item_options", ()))
+            item_template = str(entry.get("template_id", "")).strip()
+            if options:
+                item_template = str(generator.choice(options)).strip()
+            try:
+                amount = int(entry.get("amount", 1))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if item_template and amount > 0:
+                chance_reward_entries.append({
+                    "template_id": item_template,
+                    "amount": amount,
+                })
+        guaranteed_entries = (
+            *(rank_guaranteed_drops or {}).get(guarantee_rank, ()),
+            *(template_guaranteed_drops or {}).get(
+                configured_template_key, ()
+            ),
+            *chance_reward_entries,
         )
         for entry in guaranteed_entries:
             if not isinstance(entry, dict):

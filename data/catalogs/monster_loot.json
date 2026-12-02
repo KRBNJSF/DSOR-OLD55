@@ -135,6 +135,68 @@
     "boss": [],
     "worldboss": []
   },
+  "template_guaranteed_drops": {
+    "e_easter_01_sentinel_troll_01": [
+      {
+        "template_id": "gilded_clover",
+        "amount": 3
+      }
+    ],
+    "e_easter_01_sentinel_troll_02": [
+      {
+        "template_id": "gilded_clover",
+        "amount": 3
+      }
+    ]
+  },
+  "template_chance_drops": {
+    "e_easter_01_guardian_troll_01": [
+      {
+        "template_id": "e_chr_2012_event_currency",
+        "chance_percent": 25,
+        "amount": 1
+      }
+    ],
+    "e_easter_01_guardian_troll_02": [
+      {
+        "template_id": "e_chr_2012_event_currency",
+        "chance_percent": 25,
+        "amount": 1
+      }
+    ],
+    "e_easter_01_sentinel_troll_01": [
+      {
+        "item_options": [
+          "epicmount_easteregg_01",
+          "epicmount_easteregg_02",
+          "epicmount_easteregg_03",
+          "epicmount_easteregg_04",
+          "epicmount_easteregg_05",
+          "epicmount_easteregg_06",
+          "epicmount_easteregg_07",
+          "epicmount_easteregg_08"
+        ],
+        "chance_percent": 5,
+        "amount": 1
+      }
+    ],
+    "e_easter_01_sentinel_troll_02": [
+      {
+        "item_options": [
+          "epicmount_easteregg_01",
+          "epicmount_easteregg_02",
+          "epicmount_easteregg_03",
+          "epicmount_easteregg_04",
+          "epicmount_easteregg_05",
+          "epicmount_easteregg_06",
+          "epicmount_easteregg_07",
+          "epicmount_easteregg_08"
+        ],
+        "chance_percent": 5,
+        "amount": 1
+      }
+    ]
+  },
   "region_drops": {},
   "elite_population": {
     "base": 10,

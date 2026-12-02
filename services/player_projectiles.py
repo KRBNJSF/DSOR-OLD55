@@ -593,6 +593,12 @@ class PlayerProjectileService:
                             rank_guaranteed_drops=monster_loot_config.get(
                                 "rank_guaranteed_drops", {}
                             ),
+                            template_guaranteed_drops=monster_loot_config.get(
+                                "template_guaranteed_drops", {}
+                            ),
+                            template_chance_drops=monster_loot_config.get(
+                                "template_chance_drops", {}
+                            ),
                             position_projector=lambda candidate: (
                                 combat.ground_loot_position(
                                     resolution.target_actor_id,

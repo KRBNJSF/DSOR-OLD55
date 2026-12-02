@@ -1751,6 +1751,9 @@ def _load_map_event_content(
                 bool(quest_switch_id)
                 and template_id.casefold() in quest_controlled_templates
             )
+            easter_event_egg = str(loot_list_id).casefold().startswith(
+                "chest_e_easter_egg_"
+            )
             if collapse_scene_spots:
                 idx = scene_spots.get(str(transform or ""), int(row_id) - 1)
             else:
@@ -1767,7 +1770,14 @@ def _load_map_event_content(
                 instance_id=instance_id,
                 template_id=template_id,
                 instance_guid=(
-                    ZERO_GUID if quest_seal or quest_controlled
+                    # Event eggs are runtime-spawned Props. Their authored
+                    # GUIDs point at scene entities the client may not have
+                    # instantiated for the current event/map variation; a
+                    # non-zero GUID makes PropInfo lookup fail silently.
+                    # Zero GUID tells the client to create the egg template
+                    # at this event-selected position.
+                    ZERO_GUID
+                    if quest_seal or quest_controlled or easter_event_egg
                     else client_state_object_guids.get(
                         int(row_id), bytes(guid) if guid else ZERO_GUID
                     )
@@ -2409,6 +2419,23 @@ class MapEventRuntime:
                     not in self._selected_dungeon_resource_prop_ids
                 )
             )
+        easter_golden_eggs = tuple(
+            definition for definition in definitions
+            if str(definition.loot_list_id).casefold()
+            == "chest_e_easter_egg_gold"
+        )
+        if len(easter_golden_eggs) > 1:
+            # Spring Festival II has at most one hidden Golden Egg per map
+            # instance. The map export stores several possible locations as
+            # separate scene props, so pick one stable location for the run.
+            chosen_golden_egg = random.Random(
+                f"{self.instance_key}:easter-golden-egg:{map_key(self.map_id)}"
+            ).choice(sorted(easter_golden_eggs, key=lambda value: value.row_id))
+            definitions = tuple(
+                definition for definition in definitions
+                if str(definition.loot_list_id).casefold()
+                != "chest_e_easter_egg_gold"
+            ) + (chosen_golden_egg,)
         selected = []
         locations = []
         for definition in self._select_chest_variants(

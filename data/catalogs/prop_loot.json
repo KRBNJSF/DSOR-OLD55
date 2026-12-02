@@ -354,6 +354,56 @@
           "amount": [1, 1]
         }
       ]
+    },
+    "CHEST_e_easter_EGG_NORMAL": {
+      "comment": "Spring Festival II: each clickable Festival Egg awards one False Festival Egg.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "easter_event_01",
+          "amount": [1, 1]
+        }
+      ]
+    },
+    "CHEST_e_easter_EGG_SCALING": {
+      "comment": "Spring Festival II: each clickable Festival Egg awards one False Festival Egg.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "easter_event_01",
+          "amount": [1, 1]
+        }
+      ]
+    },
+    "CHEST_e_easter_EGG_NORMAL_pw": {
+      "comment": "Spring Festival II: each clickable Festival Egg awards one False Festival Egg.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "easter_event_01",
+          "amount": [1, 1]
+        }
+      ]
+    },
+    "CHEST_e_easter_EGG_SCALING_pw": {
+      "comment": "Spring Festival II: each clickable Festival Egg awards one False Festival Egg.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "easter_event_01",
+          "amount": [1, 1]
+        }
+      ]
+    },
+    "CHEST_e_easter_EGG_GOLD": {
+      "comment": "Spring Festival II: each Golden Egg awards ten False Festival Eggs.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "easter_event_01",
+          "amount": [10, 10]
+        }
+      ]
     }
   },
   "aliases": {
@@ -450,11 +500,6 @@
     "chest_e_chr_calendar_present_24",
     "chest_e_chr_calendar_present_25",
     "chest_e_chr_pig",
-    "chest_e_easter_egg_gold",
-    "chest_e_easter_egg_normal",
-    "chest_e_easter_egg_normal_pw",
-    "chest_e_easter_egg_scaling",
-    "chest_e_easter_egg_scaling_pw",
     "chest_e_hal_01_castle_burning_chest_loot",
     "chest_e_hal_01_castle_event_pig_loot",
     "chest_e_ks_01_blitz_challenge_empty_pile",

@@ -166,6 +166,112 @@ def _parse_rank_guaranteed_drops(raw: object) -> dict[str, list[dict[str, object
     return result
 
 
+def _parse_template_guaranteed_drops(
+    raw: object,
+) -> dict[str, list[dict[str, object]]]:
+    """Validate fixed item stacks added to specific monster templates."""
+
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("template_guaranteed_drops must be an object")
+    result: dict[str, list[dict[str, object]]] = {}
+    for raw_template, entries in raw.items():
+        template = str(raw_template).strip().casefold()
+        if not template or len(template) > 200 or not isinstance(entries, list):
+            raise ValueError(
+                "template guaranteed drops need a monster template and item list"
+            )
+        if len(entries) > 100:
+            raise ValueError(
+                f"template {template!r} supports at most 100 guaranteed items"
+            )
+        clean = []
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("template guaranteed loot entries must be objects")
+            item_template = str(entry.get("template_id", "")).strip()
+            amount = entry.get("amount", 1)
+            if not item_template or len(item_template) > 200:
+                raise ValueError("guaranteed loot items need a valid template ID")
+            if type(amount) is not int or not 1 <= amount <= 1_000_000:
+                raise ValueError(
+                    "guaranteed loot amount must be a whole number from 1 to 1000000"
+                )
+            key = item_template.casefold()
+            if key in seen:
+                raise ValueError(
+                    f"duplicate guaranteed item {item_template!r} for {template}"
+                )
+            seen.add(key)
+            clean.append({"template_id": item_template, "amount": amount})
+        result[template] = clean
+    return result
+
+
+def _parse_template_chance_drops(
+    raw: object,
+) -> dict[str, list[dict[str, object]]]:
+    """Validate chance-based item stacks for specific monster templates."""
+
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("template_chance_drops must be an object")
+    result: dict[str, list[dict[str, object]]] = {}
+    for raw_template, entries in raw.items():
+        template = str(raw_template).strip().casefold()
+        if not template or len(template) > 200 or not isinstance(entries, list):
+            raise ValueError(
+                "template chance drops need a monster template and item list"
+            )
+        if len(entries) > 100:
+            raise ValueError(
+                f"template {template!r} supports at most 100 chance drops"
+            )
+        clean = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("template chance loot entries must be objects")
+            item_template = str(entry.get("template_id", "")).strip()
+            raw_options = entry.get("item_options", ())
+            if not isinstance(raw_options, (list, tuple)):
+                raise ValueError("chance drop item_options must be a list")
+            item_options = tuple(
+                str(value).strip() for value in raw_options if str(value).strip()
+            )
+            if bool(item_template) == bool(item_options):
+                raise ValueError(
+                    "chance drops need exactly one of template_id or item_options"
+                )
+            if len(item_template) > 200 or any(
+                len(value) > 200 for value in item_options
+            ):
+                raise ValueError("chance drop item templates are too long")
+            if len({value.casefold() for value in item_options}) != len(item_options):
+                raise ValueError("chance drop item_options must be unique")
+            try:
+                chance_percent = float(entry.get("chance_percent", 0))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("chance_percent must be between 0 and 100") from exc
+            amount = entry.get("amount", 1)
+            if not 0 <= chance_percent <= 100:
+                raise ValueError("chance_percent must be between 0 and 100")
+            if type(amount) is not int or not 1 <= amount <= 1_000_000:
+                raise ValueError(
+                    "chance drop amount must be a whole number from 1 to 1000000"
+                )
+            clean.append({
+                **({"template_id": item_template} if item_template else {}),
+                **({"item_options": list(item_options)} if item_options else {}),
+                "chance_percent": chance_percent,
+                "amount": amount,
+            })
+        result[template] = clean
+    return result
+
+
 def _parse_boss_drops(raw_boss: object) -> dict:
     clean = dict(DEFAULT_BOSS_DROPS_CONFIG)
     if isinstance(raw_boss, dict):
@@ -192,6 +298,8 @@ def _default_config() -> dict:
         },
         "boss_drops": dict(DEFAULT_BOSS_DROPS_CONFIG),
         "rank_guaranteed_drops": _parse_rank_guaranteed_drops(None),
+        "template_guaranteed_drops": _parse_template_guaranteed_drops(None),
+        "template_chance_drops": _parse_template_chance_drops(None),
         "region_drops": {},
         "elite_population": {
             "base": 10,
@@ -236,6 +344,12 @@ def read_monster_loot_config(path: str | Path = DEFAULT_MONSTER_LOOT_CONFIG_PATH
     defaults["boss_drops"] = _parse_boss_drops(raw.get("boss_drops"))
     defaults["rank_guaranteed_drops"] = _parse_rank_guaranteed_drops(
         raw.get("rank_guaranteed_drops")
+    )
+    defaults["template_guaranteed_drops"] = _parse_template_guaranteed_drops(
+        raw.get("template_guaranteed_drops")
+    )
+    defaults["template_chance_drops"] = _parse_template_chance_drops(
+        raw.get("template_chance_drops")
     )
     population = raw.get("elite_population", {})
     if isinstance(population, dict):
@@ -317,6 +431,12 @@ def read_monster_loot_config_from_value(raw: dict) -> dict:
     defaults["boss_drops"] = _parse_boss_drops(raw.get("boss_drops"))
     defaults["rank_guaranteed_drops"] = _parse_rank_guaranteed_drops(
         raw.get("rank_guaranteed_drops")
+    )
+    defaults["template_guaranteed_drops"] = _parse_template_guaranteed_drops(
+        raw.get("template_guaranteed_drops")
+    )
+    defaults["template_chance_drops"] = _parse_template_chance_drops(
+        raw.get("template_chance_drops")
     )
     population = raw.get("elite_population", {})
     if not isinstance(population, dict):

@@ -2280,6 +2280,7 @@ class WorldService:
             membership_type = int(
                 getattr(s, "gameplay_membership_type", 0) or 0
             )
+            event_catalog = s.gameplay_event_catalog
             auto_pickup_quest_items = (
                 membership_type in (PREMIUM_MEMBERSHIP, DELUXE_MEMBERSHIP)
                 and membership_is_active(
@@ -2310,6 +2311,17 @@ class WorldService:
                             drop.auto_pick_up == 'All'
                             and str(drop.item.template_id).casefold()
                             in _DTU_SUPERCHEST_AUTO_PICKUP_TEMPLATES
+                        )
+                        # Event collectibles can be TrashLoot, which is not in
+                        # the ordinary AutoPickUp category set. Accept the
+                        # item's authored AutoPickUp=All when the event catalog
+                        # recognizes it so progress works for every item type.
+                        or (
+                            drop.auto_pick_up == 'All'
+                            and event_catalog is not None
+                            and event_catalog.is_event_collectible(
+                                str(drop.item.template_id)
+                            )
                         )
                         or drop.item.template_id == REALM_FRAGMENT_ITEM_TEMPLATE
                         # Premium and Deluxe members automatically collect

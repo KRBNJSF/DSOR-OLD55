@@ -487,6 +487,12 @@ class LootPresenceService:
             rank_guaranteed_drops=full_loot_config.get(
                 "rank_guaranteed_drops", {}
             ),
+            template_guaranteed_drops=full_loot_config.get(
+                "template_guaranteed_drops", {}
+            ),
+            template_chance_drops=full_loot_config.get(
+                "template_chance_drops", {}
+            ),
             map_id=str(
                 getattr(encounter, "map_id", None)
                 or getattr(session, "gameplay_map", None)
