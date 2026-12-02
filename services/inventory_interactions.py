@@ -25,6 +25,7 @@ from dso_server.protocol.glyph_removal_protocol import (
     decode_glyph_removal_request,
 )
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
+from dso_server.protocol.membership_protocol import session_membership_is_active
 from dso_server.protocol.player_init_protocol import SKILL_BOOK_INFO_COMMAND
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
 from dso_server.gameplay.crafting_outputs import resolve_crafting_outputs
@@ -114,6 +115,7 @@ class InventoryInteractionService:
                             item,
                             static_database_path=self.static_database_path,
                             price_kind=price_kind,
+                            premium_member=session_membership_is_active(s),
                         )
                     total_refund += glyphs_spent
                     item.item_level = baseline

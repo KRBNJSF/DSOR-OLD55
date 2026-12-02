@@ -112,14 +112,17 @@ def _andermant_glyph_conversion_factor(static_database_path) -> float:
 
 
 def _andermant_cost_for_glyphs(glyphs: int, factor: float) -> int:
-    """Andermant needed for ``glyphs`` when one Andermant buys ``factor``."""
+    """Andermant the client charges for ``glyphs`` at ``factor``.
 
-    cost = int(glyphs / factor)
-    while cost * factor < glyphs:
-        cost += 1
-    while cost > 1 and (cost - 1) * factor >= glyphs:
-        cost -= 1
-    return max(1, cost)
+    Delegates to the item-upgrade quote so the workbench panel, the bulk
+    Buy Now conversion and the upgrade shortfall all round identically.
+    """
+
+    from dso_server.protocol.item_upgrade_protocol import (
+        _andermant_cost_for_glyphs as quote_andermant_cost,
+    )
+
+    return quote_andermant_cost(glyphs, factor)
 
 
 class CommerceService:

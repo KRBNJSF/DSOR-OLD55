@@ -78,6 +78,22 @@ def membership_is_active(
     return expiry > current
 
 
+def session_membership_is_active(session, *, now: datetime | None = None) -> bool:
+    """Whether a gameplay session's paid tier is live right now.
+
+    The upgrade panel quotes the 25% member Glyph price only while Premium or
+    Deluxe is both paid and unexpired, so callers read the same three fields
+    through this helper instead of trusting the stored boolean.
+    """
+
+    return membership_is_active(
+        int(getattr(session, "gameplay_membership_type", 0) or 0),
+        bool(getattr(session, "gameplay_membership_active", False)),
+        str(getattr(session, "gameplay_membership_expires_at", "") or ""),
+        now=now,
+    )
+
+
 @dataclass(frozen=True)
 class CalendarTime:
     """Nebula CalendarTime's eight in-memory integer fields."""

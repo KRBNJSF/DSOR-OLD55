@@ -139,14 +139,78 @@ at `0x16`. Gem insertion continues to use operation `0x11` with the destination
 item and socket index. The R225 server action constants now match those
 operations. R225 socket extension is routed through the existing
 database-backed `unlock_gem_socket` mutation; its wire path still needs a
-live-client confirmation. Item upgrade operation `0x14` applies the static
-database's Smith/Enchanter rows to calculate the Glyphs of Power cost. The
+live-client confirmation. Item upgrade operation `0x14` prices Glyphs of Power
+from the static database's `_Template_ItemUpgradePriceEnchanter` rows. The
 server consumes available Glyphs first and converts only any shortfall from
-Andermant using `_Globals.AndermantGCConversionFactor`, then publishes the
-upgraded item and currency snapshot. The client request carries the upgrade
-count but no workbench kind, so the server selects Enchanter only when the
-current NPC shop id identifies one, otherwise Smith. This transaction still
-needs a live R225 interaction confirmation.
+Andermant at the target level's `PriceFactor`, then publishes the upgraded
+item and currency snapshot. The client request carries the upgrade count but
+no workbench kind, and it does not matter which NPC opened the panel: the
+Enchanter factors are exactly the Smith ones times 1/0.75 (amulet 0.75 vs
+0.25, two-handed 3.0 vs 1.0, ring/belt/torso/every armour slot 0.75 vs 0.25),
+so the Enchanter table is the *member* price and the Smith table is a
+different, legacy scale. Pricing a 55 -> 56 amulet at Smith rates charged
+908,784 Glyphs where the panel quoted 2,726,351, and a 55 -> 60 two-handed
+staff at Smith rates charged 25,080,868 where the panel quoted 75,242,608.
+`smith_hub_a0200` is the only upgrade workbench in the R225 data — the jeweller
+sells gems only — so every panel in play is a Smith panel that prices from the
+Enchanter table.
+
+Because the whole price comes from one table, every column must come from it
+too. The item's price **rarity** is `ItemUpgradePriceEnchanter`, not the
+per-workbench column: 26 templates carry `Epic` at the Smith and `Rare` at the
+Enchanter, and reading the Smith column charged those at five times the panel
+price (2,726,351 instead of 547,315 for a 55 -> 56 set helmet). The seven
+Smith-only tutorial templates leave the Enchanter rarity empty and fall back to
+their own value. `price_kind` now only selects the eligibility flag; it never
+chooses a price table.
+
+Premium and Deluxe members pay 25% less for upgrades and the panel shows a
+`-25%` badge with the list price struck through beside the member price
+(`75242608 | 100323472 75242608` for the staff). The Enchanter rows already
+carry that discount, so a session without a live paid tier is billed the table
+total divided by 0.75 — 100,323,472 for the staff above, 25,080,868 for the
+55 -> 60 amulet. The Andermant quote is truncated exactly as the client
+computes it, so a 2,726,351-glyph conversion at `PriceFactor` 10 costs 272,635
+and not 272,636; rounding the quote up rejected every Buy Now whose wallet
+held exactly the price the panel had displayed.
+
+A selection charges the panel's own total: the conversion records the Glyphs it
+bought plus the balance the player already held, and the next multi-level `0x14`
+spends exactly that figure (a 55 -> 60 amulet at 18,810,652 Glyphs settles at
+18,810,652). The table walk alone would charge 15,368,696. Two client
+behaviours produce the panel figure.
+
+First, any step that lands on the client's maximum item level bills the final
+price row a second time, **including a single-level step**: 15,368,695.5 +
+3,441,955.5 = 18,810,651 exact for the amulet, and 59 -> 60 alone costs the
+level-60 row twice (27,535,644 for the staff). Charging the cap step only on
+multi-level upgrades left a player who raised a staff one level at a time at
+61,474,782 Glyphs for a 55 -> 60 that the panel priced at 75,242,608.
+
+Second, the client rounds half up by adding 0.5 and truncating, but the sum
+lives in a **single-precision float**, so the addition itself is rounded to
+float32 first. That single detail reproduces every captured digit, including
+the ones no other rounding rule can: the staff's exact 10,905,405 shows as
+10,905,406 and its 75,242,604 as 75,242,608, while the amulet's 18,810,651
+shows as 18,810,652 and its 8,679,612 stays 8,679,612. Summing first and
+rounding afterwards, or rounding each row, matches only part of the set. The
+struck list price is that same total divided by 0.75 and rounded the same way,
+so 75,242,608 is struck through as 100,323,472.
+
+Stepping one level at a time therefore totals 75,242,606 against the bulk
+75,242,608: the client rounds each step and the bulk total independently, so
+the two paths can differ by the float32 unit but never by a whole step. A
+wallet that cannot cover the doubled total still upgrades at the plain row sum
+instead of being refused.
+
+`tests/test_item_upgrade_price_sweep.py` holds the rule in place for the whole
+database rather than for the items that were reported: it rebuilds the panel
+price from raw SQL — slot to factor column, Enchanter rarity to price column,
+row sum, level-cap step, float32 rounding — and compares it with the server for
+all 4,223 upgradeable templates at levels 55..59, for members and non-members,
+plus a bulk 55 -> 60 and a low-level sample. A single wrong table, column or
+slot mapping fails it immediately, which is how the 26 mispriced rarities were
+found.
 
 ## R225 socket modifier categories
 

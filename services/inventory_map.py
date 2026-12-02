@@ -7,6 +7,7 @@ import time
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
+from dso_server.protocol.membership_protocol import session_membership_is_active
 
 
 class InventoryMapService:
@@ -438,6 +439,7 @@ class InventoryMapService:
                     next_item_id=next_item_id,
                     price_kind=price_kind,
                     glyph_cost_override=pending_glyph_quote,
+                    premium_member=session_membership_is_active(s),
                 )
                 packet, packet_bits = encode_server_command_batch(
                     (
