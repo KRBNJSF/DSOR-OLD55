@@ -2110,6 +2110,87 @@ def _boss_currency_instance_count(profile: MonsterLootProfile) -> int:
     return 3 if profile.rank_kind in {"worldboss", "boss"} else 1
 
 
+# Loot is laid out on a golden-angle (sunflower) spiral: every drop steps
+# ~137.5 degrees around the corpse, so no two share a row or a column and the
+# pile reads as a circle instead of a checkerboard.
+_GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
+# Ground distance between two neighbouring drops. Wide enough that two weapon
+# models lying side by side do not intersect, tight enough that the pile still
+# reads as loot at the corpse's feet.
+_DROP_GAP = 1.15
+_DROP_MIN_GAP = 0.85
+# A big boss pile may grow, but it must stay a pile rather than cover the room.
+_DROP_DISC_MAX_RADIUS = 3.0
+# A sunflower spiral's nearest-neighbour distance is ~1.55x its radial step
+# (measured on 3..60 point spirals), so the step is derived from the gap we
+# actually want on the ground.
+_SPIRAL_STEP_PER_GAP = 1.546
+# Outward nudges a point gets when the ground projection folds it onto an
+# already occupied spot (a ledge, a doorway, the far side of a hole).
+_DROP_PLACEMENT_ATTEMPTS = 4
+_DROP_OUTWARD_STEP = 0.24
+# A fresh drop never lands on loot that is already lying there. This is the
+# clearance it keeps from every older item; the same figure the kill layout
+# uses between two drops, so the pile simply grows outward.
+GROUND_LOOT_CLEARANCE = 0.95
+# How far a point may be pushed, in steps, before the last position is kept.
+_GROUND_LOOT_PUSH_ATTEMPTS = 6
+# Two points placed by the same call only have to stay off each other; the
+# older-loot clearance is not applied between them, or an authored 0.66 m
+# chest cell layout would be spread out.
+_AUTHORED_BATCH_CLEARANCE = 0.5
+# Spiral cells a drop may skip over when the near ones are taken by older
+# loot: each extra step continues the same arm one turn further out.
+_DROP_SPIRAL_STEPS = 6
+
+
+def _drop_spacing(count: int) -> float:
+    """Radial step that keeps a pile inside the disc as the count grows."""
+
+    widest = _DROP_GAP / _SPIRAL_STEP_PER_GAP
+    narrowest = _DROP_MIN_GAP / _SPIRAL_STEP_PER_GAP
+    if count <= 1:
+        return widest
+    ideal = _DROP_DISC_MAX_RADIUS / math.sqrt(count - 0.5)
+    return min(widest, max(narrowest, ideal))
+
+
+def _spiral_offset(
+    index: int, spacing: float, phase: float = 0.0
+) -> tuple[float, float]:
+    """Point ``index`` of a sunflower spiral, in metres from the centre."""
+
+    radius = spacing * math.sqrt(index + 0.5)
+    angle = phase + index * _GOLDEN_ANGLE
+    return radius * math.cos(angle), radius * math.sin(angle)
+
+
+def _far_enough(
+    candidate: tuple[float, float, float],
+    positions: list[tuple[float, float, float]],
+    minimum_separation: float,
+) -> bool:
+    return all(
+        math.hypot(candidate[0] - existing[0], candidate[2] - existing[2])
+        >= minimum_separation
+        for existing in positions
+    )
+
+
+def _far_enough_2d(
+    candidate: tuple[float, float, float],
+    blockers: list[tuple[float, float]],
+    clearance: float,
+) -> bool:
+    """Cheap horizontal test against plain ``(x, z)`` points."""
+
+    return all(
+        math.hypot(candidate[0] - blocker[0], candidate[2] - blocker[1])
+        >= clearance
+        for blocker in blockers
+    )
+
+
 def _scatter_positions(
     origin: tuple[float, float, float],
     count: int,
@@ -2121,83 +2202,201 @@ def _scatter_positions(
         ]
         | None
     ) = None,
+    occupied: tuple[tuple[float, float, float], ...] = (),
 ) -> tuple[tuple[float, float, float], ...]:
-    """Arrange one mob's drops in a compact, evenly spaced ground grid.
+    """Arrange one mob's drops in a compact circle around its corpse.
 
-    If navigation projection collapses a cell onto an occupied point, try
-    nearby unused cells before falling back to the original grid.
+    A square grid lined the drops up in rows; once the ground projection
+    tilted the cells the pile read as a checkerboard and neighbouring cells
+    could end up on top of each other. A sunflower spiral keeps the spacing
+    even in every direction, so the layout is circular and no drop sits on
+    the one next to it.
+
+    ``occupied`` is the loot already lying on the ground. A spiral cell that
+    would land on an older item is skipped and the same arm is tried further
+    out, so a kill on top of an old pile grows the pile instead of dropping a
+    second sword on the first one.
+
+    Positions stay deterministic: the RNG argument belongs to the shared
+    loot-generation signature and is not used here.
     """
 
     if count <= 0:
         return ()
-    # Keep the RNG parameter for the shared loot-generation signature; grid
-    # positions are intentionally stable rather than randomized.
     del rng
-    spacing = 0.9
-    minimum_separation = 0.68
-    columns = math.ceil(math.sqrt(count))
-    rows = math.ceil(count / columns)
-    center_x = (columns - 1) / 2.0
-    center_z = (rows - 1) / 2.0
-    base_cells = [
-        (column - center_x, row - center_z)
-        for row in range(rows)
-        for column in range(columns)
-    ][:count]
-    base_cell_set = set(base_cells)
-
-    # Projection can move an invalid cell back onto the monster. If that
-    # happens, try additional points on the same grid around the main layout.
-    cell_limit = math.ceil(4.0 / spacing) + max(columns, rows)
-    extra_cells = (
-        [
-            (column - center_x, row - center_z)
-            for row in range(-cell_limit, rows + cell_limit)
-            for column in range(-cell_limit, columns + cell_limit)
-            if (
-                (column - center_x, row - center_z) not in base_cell_set
-                and math.hypot(
-                    (column - center_x) * spacing,
-                    (row - center_z) * spacing,
-                ) <= 4.0
-            )
-        ]
-        if position_projector is not None else []
+    spacing = _drop_spacing(count)
+    minimum_separation = max(
+        0.55, spacing * _SPIRAL_STEP_PER_GAP * 0.8
     )
-    extra_cells.sort(
-        key=lambda cell: (cell[0] ** 2 + cell[1] ** 2, cell[1], cell[0])
-    )
+    # Stable per-corps rotation so two mobs dying on top of each other do not
+    # stamp the identical pinwheel twice.
+    phase = (
+        float(origin[0]) * _GOLDEN_ANGLE
+        + float(origin[2]) * (1.0 + math.sqrt(5.0)) / 2.0
+    ) % math.tau
+    blockers = [
+        (float(point[0]), float(point[2])) for point in occupied or ()
+    ]
+    clearance = GROUND_LOOT_CLEARANCE
 
-    positions = []
-    projected_candidates = []
-    for cell_x, cell_z in (*base_cells, *extra_cells):
-        candidate = (
-            float(origin[0]) + cell_x * spacing,
-            float(origin[1]),
-            float(origin[2]) + cell_z * spacing,
-        )
-        if position_projector is not None:
-            candidate = tuple(
-                float(value) for value in position_projector(candidate)
+    positions: list[tuple[float, float, float]] = []
+    for index in range(count):
+        placed = False
+        for step in range(_DROP_SPIRAL_STEPS):
+            offset_x, offset_z = _spiral_offset(
+                index + step * count, spacing, phase
             )
-        projected_candidates.append(candidate)
-        if any(
-            math.hypot(
-                candidate[0] - existing[0],
-                candidate[2] - existing[2],
-            ) < minimum_separation
-            for existing in positions
-        ):
-            continue
-        positions.append(candidate)
-        if len(positions) == count:
-            return tuple(positions)
+            for attempt in range(_DROP_PLACEMENT_ATTEMPTS):
+                # Push outward along the same arm before giving up on a point
+                # the navigation projection folded onto an occupied one.
+                scale = 1.0 + _DROP_OUTWARD_STEP * attempt
+                raw = (
+                    float(origin[0]) + offset_x * scale,
+                    float(origin[1]),
+                    float(origin[2]) + offset_z * scale,
+                )
+                # Reject a cell that sits on older loot before paying for the
+                # ground projection; the projection only ever moves a point a
+                # little, so this is the cheap half of the test.
+                if blockers and not _far_enough_2d(raw, blockers, clearance):
+                    continue
+                candidate = raw
+                if position_projector is not None:
+                    candidate = tuple(
+                        float(value) for value in position_projector(candidate)
+                    )
+                if not _far_enough(candidate, positions, minimum_separation):
+                    continue
+                if blockers and not _far_enough_2d(
+                    candidate, blockers, clearance * 0.9
+                ):
+                    continue
+                positions.append(candidate)
+                placed = True
+                break
+            if placed:
+                break
 
-    # Preserve all awarded loot even when a cramped navigation island has no
-    # further unique cells to use.
     if len(positions) < count:
-        positions.extend(projected_candidates[:count - len(positions)])
+        # The projection collapsed the disc onto a single walkable point.
+        # Every awarded drop still has to exist, so continue the spiral
+        # around the point that did land instead of stacking the rest there.
+        anchor = positions[0] if positions else (
+            float(origin[0]), float(origin[1]), float(origin[2])
+        )
+        for index in range(len(positions), count):
+            offset_x, offset_z = _spiral_offset(index, spacing, phase)
+            candidate = anchor
+            for attempt in range(_DROP_PLACEMENT_ATTEMPTS):
+                scale = 1.0 + _DROP_OUTWARD_STEP * attempt
+                candidate = (
+                    anchor[0] + offset_x * scale,
+                    anchor[1],
+                    anchor[2] + offset_z * scale,
+                )
+                if _far_enough(
+                    candidate, positions, minimum_separation * 0.8
+                ):
+                    break
+            positions.append(candidate)
     return tuple(positions[:count])
+
+
+def nearby_ground_loot_positions(
+    loot, origin: tuple[float, float, float], *, radius: float = 6.0,
+) -> tuple[tuple[float, float, float], ...]:
+    """Positions of ground loot close enough to matter for one drop layout.
+
+    ``loot`` is the session's world-loot mapping or any iterable of drops.
+    """
+
+    if isinstance(loot, Mapping):
+        loot = tuple(loot.values())
+    limit = float(radius) ** 2
+    origin_x = float(origin[0])
+    origin_z = float(origin[2])
+    positions = []
+    for drop in loot or ():
+        position = getattr(getattr(drop, "item", drop), "field_100", None)
+        if position is None or len(position) < 3:
+            continue
+        offset_x = float(position[0]) - origin_x
+        offset_z = float(position[2]) - origin_z
+        if offset_x * offset_x + offset_z * offset_z > limit:
+            continue
+        positions.append((
+            float(position[0]), float(position[1]), float(position[2]),
+        ))
+    return tuple(positions)
+
+
+def separate_from_ground_loot(
+    positions,
+    occupied,
+    *,
+    clearance: float = GROUND_LOOT_CLEARANCE,
+    position_projector: (
+        Callable[[tuple[float, float, float]], tuple[float, float, float]]
+        | None
+    ) = None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Push new drop points off the loot that is already lying there.
+
+    Each point is moved directly away from the nearest older item until it
+    clears it, so a chest opened on a full floor spreads its rewards around
+    the pile instead of putting a sword on top of a sword. Points already
+    placed by this call only have to stay off each other, not to honour the
+    older-loot clearance, so an authored cell layout keeps its own spacing.
+    """
+
+    batch_clearance = min(clearance, _AUTHORED_BATCH_CLEARANCE)
+    blockers = [
+        (float(point[0]), float(point[2]), clearance)
+        for point in occupied or ()
+    ]
+    placed = []
+    for index, position in enumerate(positions):
+        candidate = (
+            float(position[0]), float(position[1]), float(position[2]),
+        )
+        for _attempt in range(_GROUND_LOOT_PUSH_ATTEMPTS):
+            nearest = None
+            nearest_distance = 0.0
+            nearest_limit = clearance
+            for blocker_x, blocker_z, blocker_clearance in blockers:
+                distance = math.hypot(
+                    candidate[0] - blocker_x, candidate[2] - blocker_z,
+                )
+                if distance >= blocker_clearance:
+                    continue
+                if nearest is None or distance < nearest_distance:
+                    nearest = (blocker_x, blocker_z)
+                    nearest_distance = distance
+                    nearest_limit = blocker_clearance
+            if nearest is None:
+                break
+            if nearest_distance <= 1e-4:
+                # Dead centre on an older drop: pick a stable direction rather
+                # than dividing by zero.
+                angle = (index + len(placed)) * _GOLDEN_ANGLE
+                direction_x = math.cos(angle)
+                direction_z = math.sin(angle)
+            else:
+                direction_x = (candidate[0] - nearest[0]) / nearest_distance
+                direction_z = (candidate[2] - nearest[1]) / nearest_distance
+            push = nearest_limit - nearest_distance + 0.05
+            candidate = (
+                candidate[0] + direction_x * push,
+                candidate[1],
+                candidate[2] + direction_z * push,
+            )
+            if position_projector is not None:
+                candidate = tuple(
+                    float(value) for value in position_projector(candidate)
+                )
+        blockers.append((candidate[0], candidate[2], batch_clearance))
+        placed.append(candidate)
+    return tuple(placed)
 
 
 def _gem_rank_for_map_difficulty(map_difficulty: int) -> str:
@@ -2339,6 +2538,7 @@ def generate_monster_loot(
     elite_min_gems: int = 1,
     elite_max_gems: int = 4,
     boss_drop_settings: dict | None = None,
+    occupied_positions: tuple[tuple[float, float, float], ...] = (),
 ) -> WorldLootGeneration:
     """Generate editable NewItem state for one lethal monster transition.
 
@@ -3217,6 +3417,7 @@ def generate_monster_loot(
             len(specifications),
             generator,
             position_projector,
+            occupied_positions,
         )
         now = datetime.now(timezone.utc)
         drops = []

@@ -10,6 +10,9 @@ from dso_server.gameplay.status_modifier_runtime import (
     snapshot_active_status_entries,
 )
 from dso_server.runtime.transport import Session
+from dso_server.protocol.world_loot_protocol import (
+    nearby_ground_loot_positions,
+)
 from dso_server.gameplay.event_system import _map_key, _tokens
 from dso_server.gameplay.mortis_arena import (
     MAP_ID as MORTIS_MAP, UNBOUND as MORTIS_FINAL_FORM, FINAL_GEM_REWARDS,
@@ -417,6 +420,13 @@ class LootPresenceService:
                 f"{wolf_slayer_item or 'no set item'} "
                 f"(class={class_name}, chance=10%)"
             )
+        # Loot already lying around this corpse must not be landed on again.
+        # Snapshotted before the roll so the layout can steer around it.
+        with session.flow_lock:
+            ground_loot = tuple(
+                getattr(session, "gameplay_world_loot", {}).values()
+            )
+        occupied_positions = nearby_ground_loot_positions(ground_loot, position)
         generation = generate_monster_loot(
             encounter.static_database_path,
             monster.template_id,
@@ -464,6 +474,7 @@ class LootPresenceService:
             ),
             item_find_bonus_percent=float(loot_settings["item_find_bonus_percent"]),
             currency_stack_multiplier=loot_settings["currency_stack_multiplier"],
+            occupied_positions=occupied_positions,
         )
         if is_vargulf:
             claw_count = sum(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 from dso_server.runtime.context import *
+from dso_server.protocol.world_loot_protocol import nearby_ground_loot_positions
 from dso_server.runtime.transport import Session
 
 class PlayerProjectileService:
@@ -463,6 +464,11 @@ class PlayerProjectileService:
                                     s, "gameplay_membership_type", 0
                                 ) or 0) in (1, 2)
                             )
+                            # Loot already lying on the floor: the new drops
+                            # have to be laid out around it, not on top of it.
+                            ground_loot = tuple(
+                                s.gameplay_world_loot.values()
+                            )
                         from dso_server.gameplay.monster_loot_settings import (
                             FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX,
                             FULL_MOON_VARGULF_CLAW_ITEM_ID,
@@ -593,6 +599,9 @@ class PlayerProjectileService:
                                     candidate,
                                     max_horizontal_snap=4.0,
                                 )
+                            ),
+                            occupied_positions=nearby_ground_loot_positions(
+                                ground_loot, resolution.position,
                             ),
                         )
                         loot_generation = apply_socket_drop_amounts(

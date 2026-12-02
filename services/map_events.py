@@ -160,7 +160,11 @@ from dso_server.protocol.commerce_protocol import (
     _new_item,
     load_purchase_item_definition,
 )
-from dso_server.protocol.world_loot_protocol import WorldLootDrop
+from dso_server.protocol.world_loot_protocol import (
+    WorldLootDrop,
+    nearby_ground_loot_positions,
+    separate_from_ground_loot,
+)
 from dso_server.gameplay.prop_loot import (
     chest_drop_positions,
     load_prop_loot_catalog,
@@ -3487,16 +3491,27 @@ class MapEventService:
         positions = chest_drop_positions(
             origin, len(specifications) + len(equipment_rolls),
         )
+        ground_projector = None
         if (
             geometry is not None
             and loot_list_id != "e_chr_big_present_01"
         ):
-            positions = tuple(
-                ground_world_loot_position(
-                    geometry, origin, position, fallback_position=chest_position,
-                )
-                for position in positions
+            ground_projector = lambda position: ground_world_loot_position(
+                geometry, origin, position, fallback_position=chest_position,
             )
+            positions = tuple(map(ground_projector, positions))
+        # A chest opened on top of an old pile used to place its rewards on the
+        # same coordinates as the items already lying there. The retail cell
+        # layout is kept (0.66 m); only cells that collide with older loot are
+        # pushed clear, and the push is re-projected onto the walkable floor.
+        with s.flow_lock:
+            ground_loot = tuple(s.gameplay_world_loot.values())
+        positions = separate_from_ground_loot(
+            positions,
+            nearby_ground_loot_positions(ground_loot, origin),
+            clearance=0.55,
+            position_projector=ground_projector,
+        )
         try:
             drops = []
             for (template_id, amount), position in zip(
