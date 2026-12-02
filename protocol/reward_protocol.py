@@ -14,6 +14,7 @@ import sqlite3
 
 from dso_server.gameplay.moon_attire import (
     FULL_MOON_ATTIRE, MOON_ATTIRE_BY_PRODUCT, NEW_MOON_ATTIRE,
+    WINTER_ATTIRE,
 )
 from dso_server.protocol.character_selection import BitReader, BitWriter, CLASS_NAMES
 from dso_server.protocol.commerce_protocol import (
@@ -756,6 +757,7 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(180_296, 1.00, False, "€", "6_deluxe_1.0000_12_MONTHS", "", ""),
     OCPOffer(180_201, 1.00, False, "€", FULL_MOON_ATTIRE.product_key, "", ""),
     OCPOffer(180_202, 1.00, False, "€", NEW_MOON_ATTIRE.product_key, "", ""),
+    OCPOffer(180_203, 1.00, False, "€", WINTER_ATTIRE.product_key, "", ""),
 )
 
 LOCAL_OCP_METHODS = (

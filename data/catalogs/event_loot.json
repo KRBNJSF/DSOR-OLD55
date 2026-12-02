@@ -3,6 +3,70 @@
   "loot_lists": {
     "e_chr_2012_loot_gen_minions": [
       {
+        "item": "e_chr_progress_box_uncommon_Diff_{difficulty:02d}",
+        "comment": "Winter Summit gift boxes from Christmas-region monsters; the box follows map difficulty.",
+        "regions": ["e_chr"],
+        "chance": {
+          "monster": 0.08,
+          "elite": 0.15,
+          "boss": 0.25
+        },
+        "amount": {
+          "monster": 1,
+          "elite": 1,
+          "boss": 1
+        },
+        "item_category": "LootBox"
+      },
+      {
+        "item": "e_chr_progress_box_magic_Diff_{difficulty:02d}",
+        "comment": "Blue Winter Summit gift boxes; the box follows map difficulty.",
+        "regions": ["e_chr"],
+        "chance": {
+          "monster": 0.04,
+          "elite": 0.08,
+          "boss": 0.15
+        },
+        "amount": {
+          "monster": 1,
+          "elite": 1,
+          "boss": 1
+        },
+        "item_category": "LootBox"
+      },
+      {
+        "item": "e_chr_progress_box_rare_Diff_{difficulty:02d}",
+        "comment": "Purple Winter Summit gift boxes; the box follows map difficulty.",
+        "regions": ["e_chr"],
+        "chance": {
+          "monster": 0.015,
+          "elite": 0.04,
+          "boss": 0.08
+        },
+        "amount": {
+          "monster": 1,
+          "elite": 1,
+          "boss": 1
+        },
+        "item_category": "LootBox"
+      },
+      {
+        "item": "e_chr_progress_box_epic_{difficulty:02d}",
+        "comment": "Orange Winter Summit gift boxes; the box follows map difficulty.",
+        "regions": ["e_chr"],
+        "chance": {
+          "monster": 0.002,
+          "elite": 0.01,
+          "boss": 0.02
+        },
+        "amount": {
+          "monster": 1,
+          "elite": 1,
+          "boss": 1
+        },
+        "item_category": "LootBox"
+      },
+      {
         "item": "e_chr_2012_dungeon_key_normal",
         "comment": "Sugar beets: 10-40 open the Winter Summit, snowmen take one each, the farm quests want 50/100/150.",
         "chance": {
@@ -54,6 +118,104 @@
     "shooting_star_generic_drop"
   ],
   "map_loot": {
+    "e_b1205_dun_chr_2012_02": [
+      {
+        "comment": "Big Paws alone can drop the Winter Festival Bag; one independent 10% roll per kill.",
+        "monsters": ["e_chr_boss_big_paws"],
+        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_backitem_christmas_bag"],
+          "mage": ["mage_unique_backitem_christmas_bag"],
+          "ranger": ["ranger_unique_backitem_christmas_bag"],
+          "dwarf": ["dwarf_unique_backitem_christmas_bag"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Big Paws' Frosty Scepter set weapon has an independent 10% chance; ordinary mobs cannot drop it.",
+        "monsters": ["e_chr_boss_big_paws"],
+        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_2h_mace_christmas_bear_set"],
+          "mage": ["mage_unique_2h_staff_christmas_bear_set"],
+          "ranger": ["ranger_unique_2h_bow_christmas_bear_set"],
+          "dwarf": ["dwarf_unique_2h_rifle_christmas_bear_set"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      },
+      {
+        "comment": "Big Paws' matching back item has an independent 10% chance.",
+        "monsters": ["e_chr_boss_big_paws"],
+        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_backitem_christmas_bear_set"],
+          "mage": ["mage_unique_backitem_christmas_bear_set"],
+          "ranger": ["ranger_unique_backitem_christmas_bear_set"],
+          "dwarf": ["dwarf_unique_backitem_christmas_bear_set"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
+    "e_chr_challenge_dun_01": [
+      {
+        "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
+        "monsters": ["e_chr_2015_boss_krampus_challenge_01"],
+        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
+          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
+          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
+          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
+    "e_chr_challenge_dun_02": [
+      {
+        "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
+        "monsters": ["e_chr_2015_boss_krampus_challenge_02"],
+        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
+          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
+          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
+          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
+    "e_chr_challenge_dun_03": [
+      {
+        "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
+        "monsters": ["e_chr_2015_boss_krampus_challenge_03"],
+        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
+        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
+        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "item_options_by_class": {
+          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
+          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
+          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
+          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+        },
+        "require_class_option": true,
+        "scale_stack_amount_with_difficulty": false
+      }
+    ],
     "e_fullmoon_silvermine_dun": [
       {
         "comment": "Outside the Full Moon event, all Silvermine monsters guarantee Silver Essence for event preparation. Use the same normal and elite stack bands as Varholm, without difficulty scaling; this is map loot, not Full Moon progress.",

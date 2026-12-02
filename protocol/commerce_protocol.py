@@ -13,6 +13,7 @@ from dso_server.runtime import resident_content
 from dso_server.protocol.command_ids import command_id
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 import sqlite3
 
@@ -147,6 +148,7 @@ def _open_read_only(path: Path) -> sqlite3.Connection:
     return database
 
 
+@lru_cache(maxsize=8192)
 def load_purchase_item_definition(
     static_database_path: str | Path, template_id: str
 ) -> PurchaseItemDefinition:

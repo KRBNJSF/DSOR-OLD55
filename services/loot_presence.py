@@ -333,7 +333,10 @@ class LootPresenceService:
         max_gem_rank = gem_cfg.get("max_gem_rank", "e")
         elite_min_gems = gem_cfg.get("elite_min_count", 1)
         elite_max_gems = gem_cfg.get("elite_max_count", 4)
-        monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+        monster_rank_val = (
+            getattr(monster, "rank_id", None)
+            or getattr(monster, "rank", None)
+        )
         is_vargulf = (
             str(monster.template_id).casefold()
             in FULL_MOON_VARGULF_TEMPLATE_IDS

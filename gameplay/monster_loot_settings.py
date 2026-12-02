@@ -102,6 +102,23 @@ FULL_MOON_VARGULF_TEMPLATE_IDS = frozenset({
 })
 FULL_MOON_VARGULF_CLAW_ITEM_ID = "e_ful_02_vargulf_claw_01"
 FULL_MOON_VARGULF_WOLF_SLAYER_CHANCE = 0.10
+CHRISTMAS_BIG_PAWS_EXCLUSIVE_SUFFIXES = (
+    "_unique_backitem_christmas_bag",
+    "_unique_2h_mace_christmas_bear_set",
+    "_unique_2h_staff_christmas_bear_set",
+    "_unique_2h_bow_christmas_bear_set",
+    "_unique_2h_rifle_christmas_bear_set",
+    "_unique_backitem_christmas_bear_set",
+    "_unique_amulet_christmas_set",
+    "_unique_lh_wrench_christmas_set",
+    "_unique_lh_book_christmas_set",
+    "_unique_lh_offensequiver_christmas_set",
+    "_unique_lh_shield_christmas_set",
+    "_unique_rh_pistol_christmas_set",
+    "_unique_rh_staff_christmas_set",
+    "_unique_rh_longbow_christmas_set",
+    "_unique_rh_mace_christmas_set",
+)
 FULL_MOON_BLOOD_MAGE_TEMPLATE_PREFIX = (
     "e_ful_02_varholm_bloodmoon_"
 )
@@ -519,6 +536,12 @@ def configured_boss_drops(static_database_path: str | Path, map_id: str,
     eligible = []
     for entry in entries:
         if not entry.get("enabled", True):
+            continue
+        # Christmas boss pieces use their dedicated rolls in event_loot.
+        # The generic boss pool can force a unique when every roll misses.
+        if str(entry.get("template_id", "")).casefold().endswith(
+            CHRISTMAS_BIG_PAWS_EXCLUSIVE_SUFFIXES
+        ):
             continue
         item = by_id.get(str(entry.get("template_id", "")))
         if item is None:

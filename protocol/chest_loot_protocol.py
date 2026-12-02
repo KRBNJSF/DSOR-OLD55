@@ -67,6 +67,10 @@ _RARITY_HINT = re.compile(
 _ITEM_TIER_HINT = re.compile(r"\(\s*tier\s+(\d+)\s*\)\s*$", re.IGNORECASE)
 _LEVEL_SUFFIX = re.compile(r"(?:^|_)Lv(\d+)$", re.IGNORECASE)
 _ADVENTURER_CHEST_LEVEL = re.compile(r"^levelchest_lvl_?(\d+)$", re.IGNORECASE)
+_CHRISTMAS_PRESENT_DIFFICULTY = re.compile(
+    r"^e_chr_progress_box_(?:uncommon|magic|rare|epic)_(?:Diff_)?(\d{2})$",
+    re.IGNORECASE,
+)
 _RARITY_NAMES = {
     "common": "Common",
     "uncommon": "Uncommon",
@@ -1228,6 +1232,16 @@ def roll_chest_contents(
         )
     rewards_list: list[ChestReward] = []
     ordinary_selected: list[_MappedReward] = []
+    present_difficulty = _CHRISTMAS_PRESENT_DIFFICULTY.fullmatch(box_template_id)
+    present_tier = None
+    if present_difficulty is not None:
+        from dso_server.protocol.world_loot_protocol import (
+            _roll_item_tier, prime_world_loot_cache,
+        )
+        present_tier = _roll_item_tier(
+            prime_world_loot_cache(static_database_path),
+            int(present_difficulty.group(1)), rng,
+        )
     for entry in selected:
         if entry.equipment_rarity:
             roll = roll_equipment_reward(
@@ -1245,6 +1259,7 @@ def roll_chest_contents(
                 item_level=roll.item_level,
                 rarity=roll.rarity,
                 appearance=roll.appearance,
+                item_tier=present_tier,
             ))
         else:
             ordinary_selected.append(entry)

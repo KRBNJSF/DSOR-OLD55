@@ -289,7 +289,13 @@ def event_area_spawn_rows(
             continue
         override = overrides.get(area.row_id)
         quest_pool = quest_pools.get(area.row_id)
-        if override:
+        if metadata:
+            # Active MonstersEliminated scripts are the authoritative pool
+            # for their current wave. A map's ordinary density-list repair
+            # must not replace scripted adds/children with ambient mobs.
+            pool = tuple(metadata)
+            override = None
+        elif override:
             if (
                 map_key(runtime.map_id) == "pw212_elysium_dun"
                 and int(area.event_set_row) == 4182

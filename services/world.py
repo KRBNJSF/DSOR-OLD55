@@ -1711,6 +1711,13 @@ class WorldService:
         with s.flow_lock:
             drop = s.gameplay_world_loot.get(int(item_id))
             template_id = str(getattr(getattr(drop, "item", None), "template_id", ""))
+            drop_amount = max(1, int(getattr(getattr(drop, "item", None), "amount", 1)))
+            event_catalog = s.gameplay_event_catalog
+        event_collectible = bool(
+            drop is not None
+            and event_catalog is not None
+            and event_catalog.is_event_collectible(template_id)
+        )
         with CharacterService._world_loot_lock_section(
             s, label=f"world-loot-pickup:{int(item_id)}",
             wait_seconds=WORLD_LOOT_LOCK_WAIT_SECONDS,
@@ -1727,6 +1734,22 @@ class WorldService:
             )
         if not picked:
             return False
+        event_progressed = False
+        if event_collectible:
+            # Event progress may save achievement state and publish several
+            # packets. Keep that work outside the world-loot serialization
+            # lock, which is also needed by movement and other pickups.
+            with s.flow_lock:
+                progress_callback = s.gameplay_event_progress_callback
+            if progress_callback is not None:
+                event_progressed = bool(progress_callback(
+                    s, template_id, drop_amount,
+                ))
+        if event_collectible:
+            # A credited collectible is consumed by the event callback, which
+            # persists its progress. Save it as an inventory pickup only when
+            # no active event accepted it.
+            save_pickup = not event_progressed
         # Persistence and presence publication are not ItemManager writes.
         # They run after the lock so a slow database commit cannot hold the
         # serialization point the movement path needs.
@@ -2155,16 +2178,6 @@ class WorldService:
                     )
                 else:
                     heal_transition = None
-        event_progressed = False
-        if event_collectible:
-            with s.flow_lock:
-                progress_callback = s.gameplay_event_progress_callback
-            if progress_callback is not None:
-                event_progressed = bool(progress_callback(
-                    s,
-                    drop.item.template_id,
-                    max(1, int(drop.item.amount)),
-                ))
         if health_globe and healed is not None:
             # Publish the direct stats first, then the Hit carrying the final
             # current/max pair. The R225 HUD refreshes its health bar from Hit.
@@ -2243,14 +2256,9 @@ class WorldService:
                 else ""
             )
         )
-        if (
-            (not automatic or wisdom_pickup or event_collectible
-             or direct_game_currency_pickup)
-            and not event_progressed
-        ):
-            save_pickup = True
-        else:
-            save_pickup = False
+        save_pickup = bool(
+            not automatic or wisdom_pickup or direct_game_currency_pickup
+        )
         # Persistence and presence publication are not ItemManager writes and
         # can take seconds on a busy database. The caller runs them after the
         # world-item lock is released so a pickup never holds the serialization

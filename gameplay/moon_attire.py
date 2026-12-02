@@ -18,6 +18,8 @@ class MoonAttire:
 
     @property
     def event_id(self) -> str:
+        if self.moon == "xmas":
+            return "christmas_2012"
         return f"{self.moon}_event_02"
 
     @property
@@ -32,8 +34,11 @@ class MoonAttire:
 
 FULL_MOON_ATTIRE = MoonAttire("fullmoon")
 NEW_MOON_ATTIRE = MoonAttire("newmoon")
+WINTER_ATTIRE = MoonAttire("xmas")
 MOON_ATTIRE_BY_PRODUCT = {
-    attire.product_key: attire for attire in (FULL_MOON_ATTIRE, NEW_MOON_ATTIRE)
+    attire.product_key: attire for attire in (
+        FULL_MOON_ATTIRE, NEW_MOON_ATTIRE, WINTER_ATTIRE,
+    )
 }
 MOON_ATTIRE_BY_ITEM = {
     attire.item_for_class(class_name): (attire, class_name)

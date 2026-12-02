@@ -4126,6 +4126,40 @@ class CombatResolutionService:
             CharacterService._apply_player_status_resource(
                 s, (entry,), phase="done",
             )
+            combat = getattr(s, "gameplay_combat_state", None)
+            effect_name = str(getattr(combat, "_status_effect_names", {}).get(
+                int(entry.effect_id), "",
+            )).casefold() if combat is not None else ""
+            if effect_name == "e_chr_challenge_freeze_debuff_effect":
+                actor_id = _player_world_actor_id(s)
+                with s.flow_lock:
+                    inventory = s.gameplay_inventory
+                with combat.lock:
+                    health = combat.player_health.get(int(actor_id))
+                    if health is not None and int(health[0]) > 0:
+                        maximum = max(1, int(health[1]))
+                        health[0] = 0
+                        combat.player_current_health = 0
+                        killed_by_debuff = True
+                    else:
+                        maximum = int(health[1]) if health is not None else 1
+                        killed_by_debuff = False
+                if killed_by_debuff:
+                    with s.flow_lock:
+                        if inventory is not None:
+                            inventory.health_points = 0.0
+                            current_resource = float(inventory.secondary_resource)
+                        else:
+                            current_resource = 0.0
+                    packet = encode_actor_stats_update_batch(
+                        ActorStatsUpdate(0, current_resource),
+                        actor_id=actor_id,
+                    )
+                    s.send_reliable_ordered(
+                        packet, track=True,
+                        label="christmas-challenge-debuff-death",
+                    )
+                    CharacterService._notify_player_death(s)
 
     @staticmethod
     def _schedule_player_status_ticks(

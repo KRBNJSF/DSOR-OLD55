@@ -51,9 +51,11 @@ class PropLootEntry:
     amount: tuple[int, int]
     per_level: tuple[float, float] | None
     stacks: int
+    amount_by_difficulty: tuple[int, ...] = ()
     map_difficulty_multiplier: bool = False
     map_id: str = ""
     item_options_by_class: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    item_options: tuple[str, ...] = ()
     active_event_id: str = ""
     map_difficulty_tier: bool = False
 
@@ -85,6 +87,11 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
     event_progress = bool(entry.get("event_progress"))
     item_id = str(entry.get("item") or "").strip()
     raw_class_options = dict(entry.get("item_options_by_class") or {})
+    item_options = tuple(
+        str(value).strip()
+        for value in entry.get("item_options", ())
+        if str(value).strip()
+    )
     class_options = {}
     for class_name, values in raw_class_options.items():
         options = tuple(str(value) for value in values if str(value))
@@ -95,6 +102,8 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
         class_options[str(class_name).casefold()] = options
     if not item_id and class_options:
         item_id = next(iter(class_options.values()))[0]
+    if not item_id and item_options:
+        item_id = item_options[0]
     if event_progress == bool(item_id):
         raise ValueError(
             f"prop loot list {list_id!r}: an entry names exactly one of "
@@ -104,6 +113,10 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
     if "per_level" in entry:
         per_level = _range(entry["per_level"], "per_level", minimum=0.0)
     low, high = _range(entry.get("amount", 1), "amount", minimum=1)
+    amount_by_difficulty = tuple(
+        max(1, int(value))
+        for value in entry.get("amount_by_difficulty", ())
+    )
     return PropLootEntry(
         item_id=item_id,
         event_progress=event_progress,
@@ -112,11 +125,13 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
         amount=(int(low), int(high)),
         per_level=per_level,
         stacks=max(1, int(entry.get("stacks", 1))),
+        amount_by_difficulty=amount_by_difficulty,
         map_difficulty_multiplier=bool(
             entry.get("map_difficulty_multiplier", False)
         ),
         map_id=str(entry.get("map") or "").strip().casefold(),
         item_options_by_class=MappingProxyType(class_options),
+        item_options=item_options,
         active_event_id=str(entry.get("active_event") or "").strip().casefold(),
         map_difficulty_tier=bool(entry.get("map_difficulty_tier", False)),
     )
@@ -202,14 +217,24 @@ def roll_prop_loot(
         if entry.chance < 1.0 and rng.random() >= entry.chance:
             continue
         if entry.event_progress:
-            items = tuple(
-                item_id
-                for collectibles in event_collectibles.values()
-                for item_id in collectibles
-            )
+            if entry.event_id:
+                items = tuple(event_collectibles.get(entry.event_id, ()))
+            else:
+                items = tuple(
+                    item_id
+                    for collectibles in event_collectibles.values()
+                    for item_id in collectibles
+                )
         else:
-            class_options = entry.item_options_by_class
-            if class_options:
+            if entry.item_options:
+                item_id = rng.choice(entry.item_options)
+                if "{difficulty" in item_id:
+                    item_id = item_id.format(
+                        difficulty=max(0, min(10, int(map_difficulty)))
+                    )
+                items = (item_id,)
+            elif entry.item_options_by_class:
+                class_options = entry.item_options_by_class
                 options = class_options.get(str(class_name).casefold(), ())
                 if not options:
                     continue
@@ -218,7 +243,16 @@ def roll_prop_loot(
                 items = (entry.item_id,)
         for item_id in items:
             for _stack in range(entry.stacks):
-                if entry.per_level is not None:
+                if entry.amount_by_difficulty:
+                    difficulty_index = max(
+                        0,
+                        min(
+                            len(entry.amount_by_difficulty) - 1,
+                            int(map_difficulty),
+                        ),
+                    )
+                    amount = entry.amount_by_difficulty[difficulty_index]
+                elif entry.per_level is not None:
                     amount = max(1, round(level * rng.uniform(*entry.per_level)))
                 else:
                     amount = rng.randint(*entry.amount)

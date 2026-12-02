@@ -162,6 +162,15 @@ LOCAL_MONSTER_ACTOR_BASE = 0x00030000
 # stay free so the local player's movement echo cannot move a monster.
 LOCAL_PLAYER_RESERVED_MONSTER_ID = LOCAL_MONSTER_ACTOR_BASE + LOCAL_PLAYER_ACTOR_ID
 _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
+    "e_chr_challenge_dun_01",
+    "e_chr_challenge_dun_02",
+    "e_chr_challenge_dun_03",
+    # Winter Summit has more than six hundred authored SpawnPoint rows,
+    # including the root minions' five fixed anchors. The client registers
+    # those scene actors in the ordinary monster range; keep the server's
+    # density population in the secondary range so neither side masks the
+    # other's roots or ordinary mobs.
+    "e_b1205_dun_chr_2012_02",
     # Tutorial monsters at 0x30000 and 0x30001 reuse the client slots
     # occupied by the first scene NPC and the local player (low 16 bits).
     "a0001_start_tutorial_dun",
@@ -515,6 +524,78 @@ PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
 # other maps use their map-scoped normal monster templates as a deterministic
 # fallback.
 _SPAWN_LIST_TEMPLATE_OVERRIDES = {
+    # Krampus' fixed SpawnPoints include guardians and a world boss. Their
+    # server-owned density lists are absent from DB4, so use the matching
+    # ordinary 2015 monsters at the authored SpawnArea positions.
+    "e_chr_challenge_dun_01": {
+        "normal_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+        "way_back_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+    },
+    "e_chr_challenge_dun_02": {
+        "normal_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+        "way_back_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+    },
+    "e_chr_challenge_dun_03": {
+        "normal_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+        "way_back_spawn": (
+            "e_chr_2015_normal_andermight_minion",
+            "e_chr_2015_normal_anderworld_creature",
+            "e_chr_2015_normal_chimera",
+        ),
+    },
+    # The Summit DB retains all 24 density volumes and their list IDs, but
+    # the server-owned list membership is absent. The fixed SpawnPoints place
+    # the named elites; density volumes must draw ordinary winter enemies.
+    "e_b1205_dun_chr_2012_02": {
+        "spawnlist_chr_lane_00": ("e_chr_b1205_normal_norsegnome_01",),
+        "spawnlist_chr_lane_01": (
+            "e_chr_b1205_normal_norsegnome_01",
+            "e_chr_b1205_normal_beast_hound_01",
+        ),
+        "spawnlist_chr_lane_02": (
+            "e_chr_b1205_normal_norsegnome_01",
+            "e_chr_b1205_normal_troll_01",
+        ),
+        "spawnlist_chr_lane_03": (
+            "e_chr_b1205_normal_beast_hound_01",
+            "e_chr_b1205_normal_thing_roots_01",
+        ),
+        "spawnlist_chr_lane_04": (
+            "e_chr_b1205_normal_meanie_rascal_01",
+            "e_chr_b1205_normal_ice_minion_01",
+        ),
+        "spawnlist_chr_lane_05_A": ("e_chr_b1205_normal_ice_minion_01",),
+        "spawnlist_chr_lane_05_B": (
+            "e_chr_b1205_normal_ice_minion_01",
+            "e_chr_b1205_normal_meanie_rascal_01",
+        ),
+        "spawnlist_chr_lane_05_C": (
+            "e_chr_b1205_normal_ice_minion_01",
+            "e_chr_b1205_normal_beast_hound_01",
+        ),
+        "spawnlist_chr_spot_01": ("e_chr_b1205_normal_norsegnome_01",),
+        "spawnlist_chr_spot_02": ("e_chr_b1205_normal_norsegnome_01",),
+    },
     # Bloodmoon over Varholm's map ID is ``e_fullmoon_varholm_blood_dun``,
     # while its authored actors use the event's ``e_ful_02_varholm_bloodmoon``
     # prefix. The generic map-prefix lookup therefore misses all normal mobs
@@ -3399,6 +3480,22 @@ def _area_template_pool(
 # ``e_new_02_*`` actor, so the champion has to be named per map. City and
 # Queen-realm champion volumes use the stone-golem champion.
 _SPAWN_AREA_CHAMPION_TEMPLATES = {
+    "e_chr_challenge_dun_01": {
+        "normal_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+        "way_back_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+    },
+    "e_chr_challenge_dun_02": {
+        "normal_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+        "way_back_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+    },
+    "e_chr_challenge_dun_03": {
+        "normal_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+        "way_back_spawn": "e_chr_2015_champion_andermight_minion_krampus_add",
+    },
+    "e_b1205_dun_chr_2012_02": {
+        "spawnlist_chr_spot_01": "e_chr_b1205_champion_norsegnome_01",
+        "spawnlist_chr_lane_05_C": "e_chr_b1205_champion_ice_minion_01",
+    },
     "e_fullmoon_varholm_blood_dun": {
         "main": (
             "e_ful_02_varholm_bloodmoon_champion_beast_hound_01",
@@ -4252,6 +4349,9 @@ def _load_dynamic_monster_encounter(
             and _is_elite_rank(monster.rank)
             and not is_boss_spawn_template(static_database_path, template_id)
             and not _authored_event_elite(monster.rank_id)
+            and not _authored_event_elite(
+                _load_monster_template_values(static_database_path, template_id)[7]
+            )
         ):
             # Normal difficulty has no Guardian/Champion/Leader ranks. Keep
             # authored quest actors and their positions, but register them as

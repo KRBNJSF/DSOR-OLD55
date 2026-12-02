@@ -580,6 +580,17 @@ def effective_event_set_declarations(
     when the player enters the high hall.
     """
 
+    if str(map_id).casefold() == KINGSCITY_MAP_ID and int(row_id) == 87:
+        # EventSet 87 puts the Kingshill sewers and silver-mine exits behind
+        # the authored local ``kingshill_sewers_01`` flag. That flag can be
+        # restored from old map discovery even though the scheduled event is
+        # stopped, so gate the row on the live event flag instead.
+        return "event_kingshill_sewers_01=True;"
+    if str(map_id).casefold() == "e_time_01_main_hub" and int(row_id) == 1310:
+        # Retail authors the Silver Mine portal as a negative gate, which
+        # makes it visible before its portal event has started. Require the
+        # positive flag, matching the hub's other time-rift portals.
+        return "e_time_01_main_portal_silver=True;"
     if str(map_id).casefold() == "pw008_kingscrypt_01_dun" and int(row_id) == 3465:
         # Retail authors the Heredur portal behind a negative event flag,
         # making the scene entity visible at entry unless we require the
@@ -1703,6 +1714,20 @@ def filter_parallel_world_exits_for_access(
             0 if source_difficulty is None else source_difficulty
         ),
     )
+    # The Kramparus death EventSet exposes two elemental-lair exits at the
+    # same authored position. The winter event has one secret-room gate: keep
+    # its Ice lair route and suppress the overlapping Andermagic duplicate.
+    if str(map_id).casefold() in {
+        "e_chr_challenge_dun_01",
+        "e_chr_challenge_dun_02",
+        "e_chr_challenge_dun_03",
+    }:
+        exits = tuple(
+            definition for definition in exits
+            if not definition.destination_map_id.casefold().startswith(
+                "i0002_andermagic_big_dun_event_kramparus_diff_"
+            )
+        )
     target_groups = _TIERED_MAP_EXIT_TARGET_GROUPS.get(
         str(map_id).casefold()
     )

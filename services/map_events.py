@@ -15,6 +15,7 @@ import math
 import random
 import re
 import sqlite3
+from datetime import datetime, timezone
 from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
 import struct
 import time
@@ -650,6 +651,81 @@ _BLOOD_CHEST_GEM_TEMPLATES = (
 _BLOOD_CHEST_LOOT_LIST = "chest_lootlist_bloodshed"
 
 
+_CHRISTMAS_CHALLENGE_MAPS = frozenset({
+    "e_chr_challenge_dun_01",
+    "e_chr_challenge_dun_02",
+    "e_chr_challenge_dun_03",
+})
+_CHRISTMAS_CHALLENGE_FREEZE_EFFECT = "e_chr_challenge_freeze_debuff_effect"
+
+
+@lru_cache(maxsize=3)
+def _christmas_challenge_effect_volumes(database_path: str, map_id: str):
+    """DB4 oriented boxes for the Kranparus freeze and cleanse auras."""
+
+    map_path = map_database_path(database_path, map_id)
+    if not map_path.is_file():
+        return (), ()
+    with sqlite3.connect(f"file:{map_path.as_posix()}?mode=ro", uri=True) as database:
+        rows = database.execute(
+            "SELECT EventSetRow, Transform, StatusEffectId "
+            "FROM _Instance_LocationEffect "
+            "WHERE StatusEffectId IN (?, ?) AND Transform IS NOT NULL",
+            (
+                "e_chr_challenge_freeze_debuff_aura",
+                "e_chr_challenge_freeze_debuff_clean_aura",
+            ),
+        ).fetchall()
+        safe_rows = database.execute(
+            "SELECT EventSetRow, Transform, 'safe', rowid "
+            "FROM _Instance_StateObject "
+            "WHERE Id='e_chr_save_spot' AND Transform IS NOT NULL "
+            "AND TRIM(COALESCE(LocationStatusEffects,''))<>''",
+        ).fetchall()
+
+    def decode(rows, default_effect=""):
+        result = []
+        for event_set, raw_transform, *rest in rows:
+            try:
+                matrix = tuple(float(value) for value in struct.unpack(
+                    "<16f", bytes(raw_transform),
+                ))
+            except (TypeError, ValueError, struct.error):
+                continue
+            decoded = (
+                int(event_set if event_set is not None else -1),
+                matrix,
+                default_effect or (str(rest[0]) if rest else ""),
+            )
+            if len(rest) > 1:
+                decoded = (*decoded, int(rest[1]))
+            result.append(decoded)
+        return tuple(result)
+
+    return decode(rows), decode(safe_rows, "safe")
+
+
+def _inside_authored_box(position, matrix, *, radius=0.0) -> bool:
+    dx = float(position[0]) - matrix[12]
+    dy = float(position[1]) - matrix[13]
+    dz = float(position[2]) - matrix[14]
+    if radius > 0.0:
+        return dx * dx + dz * dz <= radius * radius
+    delta = (dx, dy, dz)
+    for axis in (
+        (matrix[0], matrix[1], matrix[2]),
+        (matrix[4], matrix[5], matrix[6]),
+        (matrix[8], matrix[9], matrix[10]),
+    ):
+        length_sq = sum(value * value for value in axis)
+        if length_sq <= 1e-8:
+            return False
+        local = sum(delta[index] * axis[index] for index in range(3)) / length_sq
+        if abs(local) > 1.0:
+            return False
+    return True
+
+
 def _log(message: str) -> None:
     print(f"{MAP_EVENT_LOG_PREFIX} {message}")
 
@@ -732,6 +808,12 @@ def _prop_state_for_viewer(viewer: Session, state: PropRuntimeState) -> PropRunt
     definition = state.definition
     if not definition.individual_usage:
         return state
+    claim_key = _winter_present_claim_key(viewer, definition)
+    if claim_key:
+        if getattr(viewer, "gameplay_timed_offer_purchases", {}).get(
+            claim_key, 0,
+        ):
+            return PropRuntimeState(definition, PROP_STATE_USED)
     runtime = getattr(viewer, "gameplay_map_event_runtime", None)
     if runtime is None:
         return state
@@ -758,6 +840,35 @@ def _individual_prop_player_id(viewer: Session) -> int:
     if character_id:
         return int(character_id)
     return id(viewer)
+
+
+def _active_winter_event(viewer: Session):
+    """Return the currently active Christmas 2012 schedule row, if any."""
+    catalog = getattr(viewer, "gameplay_event_catalog", None)
+    if catalog is None:
+        return None
+    now = datetime.now(timezone.utc)
+    return next((
+        scheduled for scheduled in catalog.events
+        if scheduled.template.resource_id.casefold() == "christmas_2012"
+        and scheduled.active_at(now)
+    ), None)
+
+
+def _winter_present_claim_key(viewer: Session, definition) -> str:
+    """Stable claim key for this character's one present per event run."""
+
+    if str(definition.instance_id).casefold() != "e_chr_big_present_01":
+        return ""
+    event = _active_winter_event(viewer)
+    if event is None:
+        return ""
+    run_id = (
+        event.starts_at.isoformat()
+        if event.starts_at is not None
+        else f"event-{int(event.event_id)}"
+    )
+    return f"event-prop:christmas_2012:{run_id}:e_chr_big_present_01"
 
 
 def _send_prop_info_entries(viewer: Session, pairs, *, label: str) -> None:
@@ -3040,6 +3151,7 @@ class MapEventService:
 
         loot_list_id = str(definition.loot_list_id or definition.chest_id).casefold()
         equipment_rolls = []
+        event_progress_reward = None
         map_difficulty_tier_item_ids = set()
         is_a_mighty_sentinel_chest = (
             "sentinel_lootchest_" in (
@@ -3154,6 +3266,65 @@ class MapEventService:
             # ten demon herbs. The client export has the loot-list reference
             # but omits its server-side contents, so award two per prop.
             specifications = [("demon_herb", 2)]
+        elif loot_list_id in {
+            "chest_e_chr_vending_machine_progress",
+            "chest_e_chr_vending_machine_random",
+        }:
+            # Honey Cookies are the Christmas event's progress collectible,
+            # not the separate e_chr_2012_food_03 Pepper Cake consumable.
+            # Award the event bar amount directly; the three collectible
+            # templates in this release all advance the same bar, so apply
+            # only one of the rolled entries.
+            entries = load_prop_loot_catalog().entries(loot_list_id)
+            if entries is None:
+                _log(f"no local loot table for winter event vending machine {loot_list_id!r}")
+                return 0
+            progress_entries = tuple(entry for entry in entries if entry.event_progress)
+            item_entries = tuple(entry for entry in entries if not entry.event_progress)
+            if progress_entries:
+                progress_rolls = self._roll_map_chest_loot(s, progress_entries)
+                if progress_rolls:
+                    event_progress_reward = progress_rolls[0]
+            specifications = (
+                list(self._roll_map_chest_loot(s, item_entries))
+                if item_entries else []
+            )
+            if not specifications and event_progress_reward is None:
+                _log(f"winter event vending machine {loot_list_id!r} rolled no reward")
+                return 0
+        elif loot_list_id == "e_chr_big_present_01":
+            # Kingshill's event present grants three actual Legendary items;
+            # LootGenItem templates cannot stand in for equipment on the
+            # ground, so roll each item for the opening character's class and
+            # level, while its fixed rewards come from the prop-loot catalog.
+            from dso_server.protocol.world_loot_protocol import (
+                roll_equipment_reward,
+            )
+
+            entries = load_prop_loot_catalog().entries(loot_list_id)
+            if entries is None:
+                _log("no local loot table for the Kingshill Winter Solstice present")
+                return 0
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            rng = random.SystemRandom()
+            with s.flow_lock:
+                character = s.gameplay_character
+                class_name = CLASS_NAMES[
+                    int(getattr(character, "class_id", 0))
+                ].lower()
+                player_level = max(
+                    1, int(getattr(character, "level", 1) or 1),
+                )
+            equipment_rolls = [
+                roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=player_level,
+                    rarity="Epic",
+                    rng=rng,
+                )
+                for _ in range(3)
+            ]
         elif loot_list_id == _BLOOD_CHEST_LOOT_LIST:
             specifications = [
                 ("money_rc", 10),
@@ -3258,6 +3429,7 @@ class MapEventService:
                         for options in entry.item_options_by_class.values()
                         for item_id in options
                     ),
+                    *entry.item_options,
                 )
                 if item_id
             }
@@ -3291,10 +3463,34 @@ class MapEventService:
             origin = geometry.coordinate_frame.wire_to_world(
                 last_move.relative_position
             )
+        item_rows = prime_world_loot_cache(self.static_database_path).items_by_id
+        # A map chest can grant much larger stacks than the item's authored
+        # MaxStackSize (for example, 10,000 Winter Solstice cookies). World
+        # ItemInfo and pickup both represent one stack, so materialize the
+        # reward as legal stacks before placing the drops in the world.
+        split_specifications = []
+        for template_id, amount in specifications:
+            row = item_rows.get(str(template_id), {})
+            remaining = max(0, int(amount))
+            if str(row.get("ItemCategory") or "").casefold() == "currency":
+                # Currency drops credit the wallet by their amount; the DB's
+                # MaxStackSize=1 describes inventory slots, not ground drops.
+                if remaining > 0:
+                    split_specifications.append((template_id, remaining))
+                continue
+            max_stack = max(1, int(row.get("MaxStackSize") or 1))
+            while remaining > 0:
+                stack_amount = min(remaining, max_stack)
+                split_specifications.append((template_id, stack_amount))
+                remaining -= stack_amount
+        specifications = split_specifications
         positions = chest_drop_positions(
             origin, len(specifications) + len(equipment_rolls),
         )
-        if geometry is not None:
+        if (
+            geometry is not None
+            and loot_list_id != "e_chr_big_present_01"
+        ):
             positions = tuple(
                 ground_world_loot_position(
                     geometry, origin, position, fallback_position=chest_position,
@@ -3302,7 +3498,6 @@ class MapEventService:
                 for position in positions
             )
         try:
-            item_rows = prime_world_loot_cache(self.static_database_path).items_by_id
             drops = []
             for (template_id, amount), position in zip(
                 specifications, positions[:len(specifications)],
@@ -3350,14 +3545,18 @@ class MapEventService:
                 # treat as an unconditional pickup. A Mighty Threat chest keys
                 # should go straight into the bag once the chest is opened.
                 auto_pick_up = (
-                    "All"
-                    if template_id.casefold() == "scaling_dungeon_boss_key_01"
-                    else str(
-                        item_rows.get(template_id, {}).get("AutoPickUp")
-                        or (
-                            "All"
-                            if item_definition.item_category == "Currency"
-                            else "None"
+                    "None"
+                    if loot_list_id == "e_chr_big_present_01"
+                    else (
+                        "All"
+                        if template_id.casefold() == "scaling_dungeon_boss_key_01"
+                        else str(
+                            item_rows.get(template_id, {}).get("AutoPickUp")
+                            or (
+                                "All"
+                                if item_definition.item_category == "Currency"
+                                else "None"
+                            )
                         )
                     )
                 )
@@ -3417,9 +3616,13 @@ class MapEventService:
                     drops.append(WorldLootDrop(
                         item,
                         item_definition.item_category,
-                        str(
-                            item_rows.get(roll.template_id, {}).get("AutoPickUp")
-                            or "None"
+                        (
+                            "None"
+                            if loot_list_id == "e_chr_big_present_01"
+                            else str(
+                                item_rows.get(roll.template_id, {}).get("AutoPickUp")
+                                or "None"
+                            )
                         ),
                     ))
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -3454,17 +3657,40 @@ class MapEventService:
         CharacterService._reconcile_world_loot_visibility(
             s, label="map-chest-loot",
         )
-        if last_move is not None:
-            CharacterService._pickup_nearby_auto_loot(s, last_move.relative_position)
-        elif encounter is not None and origin is not None:
-            CharacterService._pickup_nearby_auto_loot(
-                s, encounter.coordinate_frame.world_to_wire(origin),
+        if loot_list_id != "e_chr_big_present_01":
+            if last_move is not None:
+                CharacterService._pickup_nearby_auto_loot(
+                    s, last_move.relative_position,
+                )
+            elif encounter is not None and origin is not None:
+                CharacterService._pickup_nearby_auto_loot(
+                    s, encounter.coordinate_frame.world_to_wire(origin),
+                )
+        progress_credited = False
+        if event_progress_reward is not None:
+            collectible_id, amount = event_progress_reward
+            progress_credited = CharacterService._advance_event_progress(
+                self,
+                s,
+                collectible_id=collectible_id,
+                amount=amount,
             )
-        _log(
-            f"spawned {len(drops)} reward item(s) from "
-            f"{definition.instance_id!r} for player session"
-        )
-        return len(drops)
+            if progress_credited:
+                _log(
+                    f"credited {amount} christmas_2012 event progress from "
+                    f"{definition.instance_id!r}"
+                )
+            else:
+                _log(
+                    f"could not credit christmas_2012 event progress from "
+                    f"{definition.instance_id!r}"
+                )
+        if drops:
+            _log(
+                f"spawned {len(drops)} reward item(s) from "
+                f"{definition.instance_id!r} for player session"
+            )
+        return len(drops) if drops else int(progress_credited)
 
     def _roll_ingredient_loot(self, s: Session, definition) -> list[tuple[str, int]]:
         """Roll ingredient items (ores/herbs) scaled by map difficulty."""
@@ -3657,12 +3883,13 @@ class MapEventService:
         return True
 
     @staticmethod
-    def _restore_prop_for_viewer(s: Session, definition, *, label: str) -> None:
-        """Put a prop the client already opened back to its active state."""
-
+    def _publish_prop_state_for_viewer(
+        s: Session, definition, state: int, *, label: str,
+    ) -> None:
+        """Send an individual PropUpdate and refreshed PropInfo."""
         update = PropUpdate(
             prop_id=definition.prop_id,
-            state=PROP_STATE_ACTIVE,
+            state=int(state),
             actor_id=LOCAL_PLAYER_ACTOR_ID,
             counter=_session_game_tick(s),
             state_changed=True,
@@ -3673,8 +3900,15 @@ class MapEventService:
         packet, packet_bits = encode_prop_update_batch((update,), actor_id=0)
         s.send_reliable_ordered((packet, packet_bits), track=True, label=label)
         _send_prop_info(
-            s, (PropRuntimeState(definition, PROP_STATE_ACTIVE),),
+            s, (PropRuntimeState(definition, int(state)),),
             label=f"{label}-info",
+        )
+
+    @staticmethod
+    def _restore_prop_for_viewer(s: Session, definition, *, label: str) -> None:
+        """Put a prop the client already opened back to its active state."""
+        CharacterService._publish_prop_state_for_viewer(
+            s, definition, PROP_STATE_ACTIVE, label=label,
         )
 
     def _handle_staging_signal(self, s: Session, payload: bytes) -> None:
@@ -3732,6 +3966,7 @@ class MapEventService:
                 return
             frame = combat.encounter.coordinate_frame
         world = frame.wire_to_world(wire_position)
+        CharacterService._check_christmas_challenge_freeze(s, world)
         if not runtime.content.trigger_volumes:
             return
         with runtime.lock:
@@ -3774,6 +4009,100 @@ class MapEventService:
         callback = getattr(s, "gameplay_presence_callback", None)
         if callback is not None:
             callback(s, ("map_signal", "PlayerHitTrigger", trigger_ids))
+
+    @staticmethod
+    def _check_christmas_challenge_freeze(s: Session, world_position) -> None:
+        """Apply DB4 freeze volumes and clear their timer in authored safe spots."""
+
+        map_id = map_key(getattr(s, "gameplay_map", ""))
+        if map_id not in _CHRISTMAS_CHALLENGE_MAPS:
+            return
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is None:
+            return
+        database_path = str(getattr(s, "gameplay_static_database_path", "") or "")
+        if not database_path:
+            combat = getattr(s, "gameplay_combat_state", None)
+            database_path = str(getattr(
+                getattr(combat, "encounter", None), "static_database_path", "",
+            ) or "")
+        if not database_path:
+            return
+        debuff_volumes, safe_volumes = _christmas_challenge_effect_volumes(
+            database_path, map_id,
+        )
+        with runtime.lock:
+            enabled = frozenset(runtime.enabled_event_sets)
+            lit_save_spot_rows = frozenset(
+                int(state.definition.row_id)
+                for state in runtime.props.values()
+                if state.state == PROP_STATE_USED
+                and state.definition.instance_id.casefold() == "e_chr_save_spot"
+            )
+        def active(row):
+            event_set = int(row[0])
+            return event_set < 0 or event_set in enabled
+
+        unsafe = any(
+            active(row)
+            and "debuff_aura" in str(row[2]).casefold()
+            and _inside_authored_box(world_position, row[1])
+            for row in debuff_volumes
+        )
+        safe = any(
+            active(row) and len(row) > 3
+            and int(row[3]) in lit_save_spot_rows
+            and _inside_authored_box(
+                world_position, row[1], radius=5.0,
+            )
+            for row in safe_volumes
+        ) or any(
+            active(row)
+            and "clean_aura" in str(row[2]).casefold()
+            and _inside_authored_box(world_position, row[1])
+            for row in debuff_volumes
+        )
+        from dso_server.gameplay.local_combat_state import LocalCombatState
+        combat = getattr(s, "gameplay_combat_state", None)
+        if combat is None:
+            return
+        effect_id = next((
+            int(effect_id)
+            for effect_id, resource_id in getattr(combat, "_status_effect_names", {}).items()
+            if str(resource_id).casefold() == _CHRISTMAS_CHALLENGE_FREEZE_EFFECT
+        ), None)
+        if effect_id is None:
+            return
+        with s.flow_lock:
+            has_debuff = any(
+                int(entry.effect_id) == effect_id
+                for entry, expiry in s.gameplay_runtime_status_effects.values()
+                if expiry is None or float(expiry) > time.perf_counter()
+            )
+        if safe and has_debuff:
+            from dso_server.services.player_resources import PlayerResourceService
+            PlayerResourceService._end_player_runtime_effects(
+                s,
+                lambda entry: int(entry.effect_id) == effect_id,
+                label="christmas-challenge-safe-zone-cleanse",
+            )
+            return
+        if not unsafe or safe or has_debuff:
+            return
+        with closing(sqlite3.connect(
+            f"file:{Path(database_path).resolve().as_posix()}?mode=ro", uri=True,
+        )) as database:
+            definitions = LocalCombatState._load_victim_status_effects(
+                database,
+                f"{_CHRISTMAS_CHALLENGE_FREEZE_EFFECT},C:1.0,D:20.0",
+            )
+        if definitions:
+            CharacterService._send_player_skill_status_effects(
+                s,
+                definitions,
+                server_tick=_session_game_tick(s),
+                label="christmas-challenge-freeze-debuff",
+            )
 
     def _handle_prop_interaction(self, s: Session, payload: bytes) -> None:
         request = decode_prop_interaction(
@@ -3848,6 +4177,42 @@ class MapEventService:
                     ) not in runtime.individual_prop_usage
                 )
             )
+        claim_key = (
+            _winter_present_claim_key(s, keyed.definition)
+            if keyed is not None else ""
+        )
+        if (
+            keyed is not None
+            and keyed.state == PROP_STATE_ACTIVE
+            and keyed.definition.instance_id.casefold()
+            == "e_chr_big_present_01"
+            and not claim_key
+        ):
+            self._restore_prop_for_viewer(
+                s, keyed.definition, label="winter-present-event-inactive",
+            )
+            _log("rejected Winter Solstice present use while christmas_2012 is inactive")
+            return
+        if claim_key:
+            with s.flow_lock:
+                already_claimed = bool(
+                    s.gameplay_timed_offer_purchases.get(claim_key, 0)
+                )
+            if already_claimed:
+                with runtime.lock:
+                    runtime.individual_prop_usage.add((
+                        _individual_prop_player_id(s),
+                        int(keyed.definition.prop_id),
+                    ))
+                self._publish_prop_state_for_viewer(
+                    s, keyed.definition, PROP_STATE_USED,
+                    label="winter-present-already-claimed",
+                )
+                _log(
+                    f"rejected repeat Winter Solstice present use by "
+                    f"character {_individual_prop_player_id(s)}"
+                )
+                return
         if keyed_first_use:
             missing = self._prop_keys_missing(s, keyed.definition)
             if missing:
@@ -4022,7 +4387,16 @@ class MapEventService:
                 (packet, packet_bits), track=True, label="prop-update"
             )
         if flipped and (definition.loot_list_id or definition.chest_id or is_ingredient_prop(definition)):
-            self._spawn_map_chest_loot(s, definition)
+            spawned = self._spawn_map_chest_loot(s, definition)
+            claim_key = _winter_present_claim_key(s, definition)
+            if spawned and claim_key:
+                with s.flow_lock:
+                    claims = dict(s.gameplay_timed_offer_purchases)
+                    claims[claim_key] = 1
+                    s.gameplay_timed_offer_purchases = claims
+                CharacterService._request_account_save(
+                    s, "Winter Solstice present claimed", flush=True,
+                )
         if state.state == PROP_STATE_ACTIVE or flipped:
             self._grant_prop_ammunition_buff(s, runtime, definition)
             CharacterService._quest_on_prop_interacted(

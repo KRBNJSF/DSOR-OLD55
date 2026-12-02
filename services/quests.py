@@ -416,8 +416,34 @@ class QuestService:
     ) -> frozenset[str]:
         """Apply the per-character progression gates for seasonal portals."""
 
+        filtered_flags = {str(value).casefold() for value in flags}
+        target_map = map_key(map_id or getattr(s, "gameplay_map", ""))
+        try:
+            active_ids = self._event_catalog().active_template_ids()
+        except Exception:
+            active_ids = frozenset()
+        if target_map == "a0200_kingscity":
+            # The quest's map-local signal can remain true after the scheduled
+            # Time Travel event ends. Do not publish its Kingshill entrance.
+            if "timetravel_01" not in active_ids:
+                filtered_flags.discard("e_time_01_main_start_exit_present")
+        if target_map in {
+            "a0200_kingscity", "e_time_01_main_present_dun",
+            "e_time_01_main_hub",
+        } and not any(
+            str(event_id).casefold().startswith("event_kingshill_sewers_01")
+            for event_id in active_ids
+        ):
+            # The Kingshill Sewers event owns the sewer, cave, crypt, boss, and
+            # silver-mine gates. Character/map state can retain their authored
+            # flags after the schedule stops, so publish only the live flags.
+            filtered_flags.difference_update({
+                "kingshill_sewers_01",
+                "event_kingshill_sewers_01",
+                "e_ks_challenge_dungeon_entry_unlock",
+            })
         filtered = self._quest_filter_newmoon_portal_flags(
-            s, flags, map_id=map_id,
+            s, filtered_flags, map_id=map_id,
         )
         return self._quest_filter_fullmoon_bloodmoon_portal_flags(
             s, filtered, map_id=map_id,
@@ -549,15 +575,38 @@ class QuestService:
             # not replay the portal event on a fresh Varholm instance.
             exit_destinations.pop("e_ful_02_bloodmoon_portal", None)
 
-        def has_quest_task_gate(event) -> bool:
+        if normalized_map in {
+            "a0200_kingscity", "e_time_01_main_present_dun",
+            "e_time_01_main_hub",
+        } and not any(
+            str(flag).casefold().startswith("event_kingshill_sewers_01")
+            for flag in running
+        ):
+            # The scheduled Kingshill Sewers event owns these gates. A
+            # discovered destination only records that the character once
+            # reached the map (or that an operator granted all maps); it does
+            # not prove the event is running now. Drop the authored local
+            # flags so the sewer/silver-mine portals stay closed out of
+            # season. The event catalog contributes its live flag itself.
+            for flag in (
+                "kingshill_sewers_01",
+                "event_kingshill_sewers_01",
+                "e_ks_challenge_dungeon_entry_unlock",
+            ):
+                exit_destinations.pop(flag, None)
+
+        def has_quest_progress_gate(event) -> bool:
             # Discovering the destination is not enough to restore an exit
-            # whose authored signal requires quest task progress. The map
-            # may have been reached through admin travel or while an earlier
-            # bad exit state was active; treating that visit as proof would
-            # make the gated exit permanently available on later entries.
+            # whose authored signal requires durable quest progress (a
+            # completed task or a solved quest). The map may have been
+            # reached through admin travel or while an earlier bad exit
+            # state was active; treating that visit as proof would make the
+            # gated exit permanently available on later entries.
             for signal_id in event.start_signals:
                 rule = signals.rule(signal_id)
-                if rule is not None and rule.quest_task_done:
+                if rule is not None and (
+                    rule.quest_task_done or rule.quest_solved
+                ):
                     return True
             return False
 
@@ -580,7 +629,7 @@ class QuestService:
             # Kingshill, yet the Winter Summit's exit there waits for Big Paws.
             if destinations & discovered_maps and not (
                 event is not None and (
-                    has_quest_task_gate(event)
+                    has_quest_progress_gate(event)
                     or _started_only_by_combat(event, signals)
                 )
             ):

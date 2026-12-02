@@ -306,6 +306,13 @@ class MapLootDrop:
     scale_stack_amount_with_difficulty: bool
 
 
+_KRAMPARUS_CHALLENGE_PROGRESS_MAPS = MappingProxyType({
+    "e_chr_2015_challenge_01": "e_chr_challenge_dun_01",
+    "e_chr_2015_challenge_02": "e_chr_challenge_dun_02",
+    "e_chr_2015_challenge_03": "e_chr_challenge_dun_03",
+})
+
+
 def _rank_class(rank_kind: str) -> str:
     rank = str(rank_kind).casefold()
     if rank in {"boss", "worldboss"}:
@@ -444,6 +451,8 @@ class EventCatalog:
         return bool(definition.event_ids & active)
 
     def map_available(self, map_id: str, now: datetime | None = None) -> bool:
+        if _map_key(map_id) == "e_time_01_main_present_dun":
+            return "timetravel_01" in self.active_template_ids(now)
         requirements = self.event_map_requirements.get(_map_key(map_id))
         if not requirements:
             return True
@@ -631,6 +640,14 @@ class EventCatalog:
         map, for global kill events.
         """
 
+        kranparus_map = _KRAMPARUS_CHALLENGE_PROGRESS_MAPS.get(
+            event.template.resource_id.casefold(),
+        )
+        if kranparus_map:
+            # These mini-event collectibles reuse items whose static EventId
+            # points at christmas_2012. That parent-event ownership otherwise
+            # widens them to the Winter Summit; keep each bar in its own lair.
+            return kranparus_map in current_maps
         if event.collectible_maps:
             return bool(event.collectible_maps & current_maps)
         own = event.progress_maps

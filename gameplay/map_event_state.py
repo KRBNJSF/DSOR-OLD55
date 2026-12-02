@@ -700,9 +700,9 @@ class MapPropDefinition:
         """Whether one use costs ``key_amount`` x ``key_id``.
 
         Charged for catalog-backed loot chests, New Moon recall altars,
-        New Moon cauldrons, and Full Moon Vargulf call altars. Other keyed
-        StateObjects -- lockpick chests, Balor's chests, shrines, and quest
-        altars -- keep their existing interaction behavior.
+        New Moon cauldrons, Full Moon Vargulf call altars, and Kranparus
+        save-spot fires. Other keyed StateObjects -- lockpick chests, Balor's
+        chests, shrines, and quest altars -- keep their existing behavior.
         """
 
         return bool(
@@ -712,6 +712,7 @@ class MapPropDefinition:
                 or self.instance_id.casefold() in NEW_MOON_RECALL_ALTAR_IDS
                 or self.instance_id.casefold() in FULL_MOON_VARGULF_ALTAR_IDS
                 or self.template_id.casefold() in NEW_MOON_CAULDRON_TEMPLATE_IDS
+                or self.instance_id.casefold() == "e_chr_save_spot"
             )
         )
 
@@ -725,6 +726,10 @@ class MapPropDefinition:
         """
 
         if self.workbench or self.signal_referenced or self.quest_switch_id:
+            return True
+        if self.instance_id.casefold() == "e_chr_save_spot":
+            # The authored Kranparus save spots have no InteractOperation,
+            # but are one-shot campfires that consume their key/wood item.
             return True
         if _dungeon_resource_category(self):
             return True

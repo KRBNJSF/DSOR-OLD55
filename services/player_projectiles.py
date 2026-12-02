@@ -473,7 +473,10 @@ class PlayerProjectileService:
                             roll_fullmoon_vargulf_wolf_slayer_drop,
                         )
                         monster_loot_config = read_monster_loot_config()
-                        monster_rank_val = getattr(monster, "rank_id", getattr(monster, "rank", None))
+                        monster_rank_val = (
+                            getattr(monster, "rank_id", None)
+                            or getattr(monster, "rank", None)
+                        )
                         drop_rng = random.Random()
                         is_vargulf = (
                             str(monster.template_id).casefold()

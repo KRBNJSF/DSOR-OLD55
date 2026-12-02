@@ -214,6 +214,95 @@
           ]
         }
       ]
+    },
+    "e_chr_big_present_01": {
+      "comment": "Kingshill's Winter Solstice present rewards; the map prop already charges 1500 Phestos coins and allows one use per character while Christmas 2012 is active. The service adds three class- and level-appropriate Legendary equipment rolls.",
+      "entries": [
+        {"item": "unique_gem_faster_run_02", "amount": [1, 1]},
+        {"item": "unique_gem_armor_02", "amount": [1, 1]},
+        {"item": "e_ide_02_crafting_gem", "amount": [1, 1]},
+        {"item": "unique_gem_crafting", "amount": [1, 1]},
+        {"item": "lootbox_gems_f", "amount": [4, 4]},
+        {"item": "lootbox_gems_i", "amount": [1, 1]},
+        {"item": "gilded_clover", "amount": [100, 100]},
+        {"item": "money_rc", "amount": [10000, 10000]},
+        {"item": "e_chr_2012_event_currency", "amount": [2500, 2500]}
+      ]
+    },
+    "CHEST_e_chr_vending_machine_nye_attire": {
+      "comment": "Phestos' Wonder-o-mat #1: Rocketman chest (the release's NYE attire reward box).",
+      "entries": [
+        {"item": "lootbox_event_xmas_nye_attire", "amount": [1, 1]}
+      ]
+    },
+    "CHEST_e_chr_vending_machine_progress": {
+      "comment": "Phestos' Wonder-o-mat #2: directly grants 10,000 Christmas 2012 event progress, not the e_chr_2012_food_03 consumable.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "christmas_2012",
+          "amount": [10000, 10000]
+        }
+      ]
+    },
+    "CHEST_e_chr_vending_machine_key": {
+      "comment": "Phestos' Wonder-o-mat #3: Sugar Beets.",
+      "entries": [
+        {"item": "e_chr_2012_dungeon_key_normal", "amount": [200, 200]}
+      ]
+    },
+    "CHEST_e_chr_vending_machine_ammunition": {
+      "comment": "Phestos' Wonder-o-mat #4: Snow Essence.",
+      "entries": [
+        {"item": "e_chr_2012_snow_ammunition", "amount": [9999, 9999]}
+      ]
+    },
+    "CHEST_e_chr_vending_machine_random": {
+      "comment": "Phestos' Special-o-mat: 95% chance to grant Christmas 2012 event progress equal to Big Paws' Honey Cookie amount at the selected difficulty, plus one random winter reward. It is individually usable once per run.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "christmas_2012",
+          "chance": 0.95,
+          "amount": [100, 550],
+          "amount_by_difficulty": [100, 125, 150, 175, 300, 400, 550]
+        },
+        {
+          "item_options": [
+            "e_chr_progress_box_uncommon_Diff_{difficulty:02d}",
+            "e_chr_progress_box_magic_Diff_{difficulty:02d}",
+            "e_chr_progress_box_rare_Diff_{difficulty:02d}",
+            "e_chr_progress_box_epic_{difficulty:02d}",
+            "lootbox_event_xmas_nye_attire",
+            "e_chr_2012_suprisebox",
+            "e_chr_2012_misc_gem_bag"
+          ],
+          "amount": [1, 1]
+        }
+      ]
+    },
+    "CHEST_e_chr_child_cage": {
+      "comment": "Each opened child cage awards one collectible for the Kramparus mini-event that owns its map.",
+      "entries": [
+        {
+          "event_progress": true,
+          "event": "e_chr_2015_challenge_01",
+          "map": "e_chr_challenge_dun_01",
+          "amount": [1, 1]
+        },
+        {
+          "event_progress": true,
+          "event": "e_chr_2015_challenge_02",
+          "map": "e_chr_challenge_dun_02",
+          "amount": [1, 1]
+        },
+        {
+          "event_progress": true,
+          "event": "e_chr_2015_challenge_03",
+          "map": "e_chr_challenge_dun_03",
+          "amount": [1, 1]
+        }
+      ]
     }
   },
   "aliases": {
@@ -309,13 +398,7 @@
     "chest_e_chr_calendar_present_23",
     "chest_e_chr_calendar_present_24",
     "chest_e_chr_calendar_present_25",
-    "chest_e_chr_child_cage",
     "chest_e_chr_pig",
-    "chest_e_chr_vending_machine_ammunition",
-    "chest_e_chr_vending_machine_key",
-    "chest_e_chr_vending_machine_nye_attire",
-    "chest_e_chr_vending_machine_progress",
-    "chest_e_chr_vending_machine_random",
     "chest_e_easter_egg_gold",
     "chest_e_easter_egg_normal",
     "chest_e_easter_egg_normal_pw",
@@ -374,7 +457,6 @@
     "e_chr_2012_loot_stateobject",
     "e_chr_2013_eventchest_main",
     "e_chr_2013_pig",
-    "e_chr_big_present_01",
     "e_chr_present_01",
     "e_chr_present_02",
     "e_chr_present_03",
