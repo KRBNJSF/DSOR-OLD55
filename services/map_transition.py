@@ -1769,9 +1769,14 @@ class MapTransitionService:
                     r"_diff_\d+$", "", requested_access.access_group_id,
                     flags=re.IGNORECASE,
                 ).casefold()
+                same_physical_map = (
+                    expected_access.physical_map_id.casefold()
+                    == requested_access.physical_map_id.casefold()
+                )
                 if (
                     expected_target_norm != requested_target_norm
                     and expected_group_norm != requested_group_norm
+                    and not same_physical_map
                 ):
                     print(
                         f"[{GAMEPLAY_SERVICE_NAME}] rejected TravelItem "
