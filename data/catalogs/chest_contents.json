@@ -14610,10 +14610,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_duria",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_duria",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_norselands_00",
@@ -14623,10 +14651,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_norselands",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_norselands",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_atlantis_00",
@@ -14636,10 +14692,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_atlantis",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_atlantis",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_myrdosch_00",
@@ -14649,10 +14733,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_myrdosch",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_myrdosch",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_lortac_00",
@@ -14662,10 +14774,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_lortac",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_lortac",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_qaizah_00",
@@ -14675,10 +14815,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_qaizah",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_qaizah",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_helios_00",
@@ -14688,10 +14856,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_helios",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_helios",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_dragan_00",
@@ -14701,10 +14897,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_dragan",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_dragan",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_halloween_00",
@@ -14714,10 +14938,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_halloween",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_halloween",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "e_anniversary_progress_chest_xmas_00",
@@ -14727,10 +14979,38 @@
       "obsolete": false,
       "required_level": 1,
       "loot_list": "LOOTCHEST_e_anniversary_xmas",
-      "yields": [],
+      "yields": [
+        {
+          "item": "e_anniversary_main_progress_xmas",
+          "amount": 30,
+          "mode": "guaranteed",
+          "item_name": "Progress Anniversary Event",
+          "item_category": "InstantConsumable",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 3,
+          "mode": "chance",
+          "chance_percent": 10,
+          "item_name": "CoT",
+          "item_category": "ItemCurrency",
+          "known_template": true
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 1,
+          "mode": "chance",
+          "chance_percent": 1,
+          "item_name": "Pinata Truncheon",
+          "item_category": "Key",
+          "known_template": true
+        }
+      ],
       "transitive_yields": [],
       "blocked_by_loot_lists": [],
-      "resolved": false
+      "resolved": true,
+      "mapping_note": "The wiki guarantees 30 progress, describes a small Crystal of Truth drop, and estimates one ordinary truncheon per 100 chests. Balanced model: 10% for 3 CoT and 1% for 1 truncheon."
     },
     {
       "container": "dailylogin_lootbox_day_01",
@@ -37773,8 +38053,8 @@
   ],
   "summary": {
     "total_containers": 1316,
-    "resolved_containers": 266,
-    "total_edges": 289,
+    "resolved_containers": 276,
+    "total_edges": 299,
     "transitive_edges": 184,
     "containers_with_nesting": 11,
     "distinct_server_side_loot_lists": 386,
@@ -37786,8 +38066,8 @@
       },
       "_Template_Item.Loot": {
         "containers": 1312,
-        "resolved": 262,
-        "edges": 270
+        "resolved": 272,
+        "edges": 280
       }
     }
   },
@@ -38135,16 +38415,6 @@
     "LOOTBOX_sca_dun_01_gorilla",
     "LOOTBOX_sca_dun_01_item_refiner",
     "LOOTBOX_sca_dun_01_walrus",
-    "LOOTCHEST_e_anniversary_atlantis",
-    "LOOTCHEST_e_anniversary_dragan",
-    "LOOTCHEST_e_anniversary_duria",
-    "LOOTCHEST_e_anniversary_halloween",
-    "LOOTCHEST_e_anniversary_helios",
-    "LOOTCHEST_e_anniversary_lortac",
-    "LOOTCHEST_e_anniversary_myrdosch",
-    "LOOTCHEST_e_anniversary_norselands",
-    "LOOTCHEST_e_anniversary_qaizah",
-    "LOOTCHEST_e_anniversary_xmas",
     "SUB_all_armor_epic",
     "SUB_all_armor_magic",
     "SUB_all_armor_rare",

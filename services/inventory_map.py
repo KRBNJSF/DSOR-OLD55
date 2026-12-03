@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -1591,6 +1592,8 @@ class InventoryMapService:
             )
             return
 
+        anniversary_progress_rewards = ()
+        anniversary_progress_callback = None
         try:
             if inventory is None or currency is None:
                 raise ValueError("player inventory is not initialized")
@@ -1652,6 +1655,49 @@ class InventoryMapService:
                         else ""
                 ),
             )
+                with s.flow_lock:
+                    event_catalog = s.gameplay_event_catalog
+                    anniversary_progress_callback = (
+                        s.gameplay_event_progress_callback
+                    )
+                if event_catalog is not None and callable(
+                    anniversary_progress_callback
+                ):
+                    inventory_rewards = []
+                    progress_rewards = []
+                    for reward in contents.rewards:
+                        collectible_id = str(
+                            reward.definition.template_id or ""
+                        ).casefold()
+                        owner = (
+                            event_catalog.event_for_collectible(
+                                collectible_id,
+                            )
+                            if collectible_id.startswith(
+                                "e_anniversary_main_progress_"
+                            )
+                            else None
+                        )
+                        if (
+                            owner is not None
+                            and owner[0].template.resource_id.casefold()
+                            == "anniversary_event"
+                        ):
+                            progress_rewards.append(reward)
+                        else:
+                            inventory_rewards.append(reward)
+                    if progress_rewards:
+                        # Forfeit chest progress is applied to the matching
+                        # Anniversary bar page when the chest opens. If that
+                        # page is not unlocked yet, the wiki's rule is to lose
+                        # the progress rather than keep it as a bag item.
+                        anniversary_progress_rewards = tuple(
+                            progress_rewards
+                        )
+                        contents = replace(
+                            contents,
+                            rewards=tuple(inventory_rewards),
+                        )
                 mutation = open_mapped_chest(
                     inventory,
                     currency,
@@ -1818,6 +1864,26 @@ class InventoryMapService:
             CharacterService._send_world_loot_state_batch(
                 s, achievement_packet, achievement_bits, label=achievement_label
             )
+        for reward in anniversary_progress_rewards:
+            collectible_id = str(reward.definition.template_id)
+            amount = max(1, int(reward.amount))
+            try:
+                credited = bool(anniversary_progress_callback(
+                    s, collectible_id, amount,
+                ))
+            except Exception as exc:
+                credited = False
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] could not credit "
+                    f"Anniversary chest progress {collectible_id!r}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+            if not credited:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] Anniversary chest progress "
+                    f"{collectible_id!r} x{amount} was not accepted; "
+                    "the chest was already consumed"
+                )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] opened {route_name} "
             f"{route_id!r} from item {action.item_id}; delivered "

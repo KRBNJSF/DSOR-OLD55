@@ -160,6 +160,15 @@ class EventProgressBarDefinition:
             return min(ahead)
         return max((reward.tier for reward in rewards), default=0)
 
+    def page_end(self, tier: int) -> int:
+        """Return the last progress threshold belonging to one bar page."""
+
+        return max((
+            reward.threshold
+            for reward in (*self.item_rewards, *self.currency_rewards)
+            if reward.tier == int(tier)
+        ), default=0)
+
     def collectible_for_difficulty(
         self, difficulty: int,
     ) -> EventCollectible | None:
@@ -334,9 +343,8 @@ class EventLootEntry:
     Rank classes are ``monster``, ``elite`` (guardian, champion, leader) and
     ``boss`` (boss, worldboss); a class without its own values uses
     ``monster``'s. The chance is further scaled by the monster's
-    ``_Template_Monster.EventDropChance``, unless the entry names
-    ``regions``: then it drops from every monster on maps of those regions
-    (or monsters of them), the event-map loot like christmas presents.
+    ``_Template_Monster.EventDropChance`` unless the entry explicitly names
+    monsters, ranks, or regions. Explicit scopes define eligibility directly.
     """
 
     item_id: str
@@ -346,6 +354,8 @@ class EventLootEntry:
     minimum_monster_level: int = 1
     maximum_monster_level: int = 0
     regions: frozenset[str] = frozenset()
+    monster_templates: frozenset[str] = frozenset()
+    monster_ranks: frozenset[str] = frozenset()
     # Per map difficulty (``..._Diff_{difficulty:02d}``); the last one serves
     # higher difficulties. Empty: always item_id.
     difficulty_items: tuple[str, ...] = ()
@@ -397,7 +407,10 @@ _KRAMPARUS_CHALLENGE_PROGRESS_MAPS = MappingProxyType({
 
 def _rank_class(rank_kind: str) -> str:
     rank = str(rank_kind).casefold()
-    if rank in {"boss", "worldboss"}:
+    # Static templates extend this base rank with event, PvP, and dungeon
+    # suffixes (for example ``worldboss_event_specialloot``). Keep those
+    # templates in the same loot rank class as unsuffixed world bosses.
+    if rank == "boss" or rank.startswith("worldboss"):
         return "boss"
     if rank in {"guardian", "champion", "leader"}:
         return "elite"
@@ -807,9 +820,9 @@ class EventCatalog:
 
         These are the "collect X from worthy opponents" drops (christmas
         sugar beets): any map the event does not exclude, from monsters whose
-        authored EventDropChance is above zero, so event-dungeon monsters,
-        adds and summons drop none. Entries with ``regions`` are the event
-        maps' own loot instead (christmas presents on the e_chr maps).
+        authored EventDropChance is above zero. Entries explicitly scoped by
+        monster template/rank or region use their authored chance directly,
+        which also supports named boss drops without EventDropChance.
         """
 
         worthiness = self.monster_event_drop_chances.get(
@@ -825,6 +838,7 @@ class EventCatalog:
             self.monster_regions.get(str(monster_template_id).casefold(), ()),
         )
         rank = _rank_class(monster_rank)
+        monster_id = str(monster_template_id).casefold()
         result = []
         for event in self.active_events(now):
             template = event.template
@@ -847,9 +861,17 @@ class EventCatalog:
                     and monster_level > entry.maximum_monster_level
                 ):
                     continue
+                if entry.monster_templates and monster_id not in entry.monster_templates:
+                    continue
+                if entry.monster_ranks and rank not in entry.monster_ranks:
+                    continue
                 if entry.regions:
                     if not entry.regions & loot_scopes:
                         continue
+                    scale = 1.0
+                elif entry.monster_templates or entry.monster_ranks:
+                    # An explicitly named boss list already defines who is
+                    # eligible, even when its template has no EventDropChance.
                     scale = 1.0
                 elif worthiness <= 0.0:
                     continue
@@ -1137,8 +1159,15 @@ class EventCatalog:
         found = self.event_for_collectible(collectible_id, now=now)
         if found is None:
             return None
-        event, _any_bar = found
-        bar = event.template.progress_bar(player_level)
+        event, matching_bar = found
+        is_anniversary = (
+            event.template.resource_id.casefold() == "anniversary_event"
+        )
+        bar = (
+            matching_bar
+            if is_anniversary
+            else event.template.progress_bar(player_level)
+        )
         if bar is None:
             return None
         collectible = next(
@@ -1153,6 +1182,20 @@ class EventCatalog:
         key = str(event.event_id)
         old = dict(progress.get(key, {}))
         previous = max(0, int(old.get("amount", 0)))
+        anniversary_group = None
+        if (
+            is_anniversary
+            and str(collectible_id).casefold().startswith(
+                "e_anniversary_main_progress_"
+            )
+        ):
+            if collectible.tier is None:
+                return None
+            anniversary_group = max(0, int(collectible.tier))
+            current_page = bar.current_tier(previous)
+            page_end = bar.page_end(current_page)
+            if anniversary_group != current_page or previous >= page_end:
+                return None
         if (
             bar.difficulty_ladder
             and collectible.tier is not None
@@ -1162,10 +1205,18 @@ class EventCatalog:
             # in the bag, they just do not advance the bar (retail rule).
             return None
         current = min(UINT32_MAX, previous + max(0, int(amount)))
+        if anniversary_group is not None:
+            # The regional progress collectible belongs to one page only.
+            # Any amount beyond that page must not unlock the next region.
+            current = min(current, bar.page_end(anniversary_group))
         claimed = {str(value) for value in old.get("claimed", ())}
 
         def crossed(reward: EventReward) -> bool:
-            return previous < reward.threshold <= current and reward.key not in claimed
+            return (
+                (anniversary_group is None or reward.tier == anniversary_group)
+                and previous < reward.threshold <= current
+                and reward.key not in claimed
+            )
 
         item_rewards = tuple(
             reward for reward in bar.item_rewards
@@ -1200,6 +1251,8 @@ class EventCatalog:
             "group": 0,
             "claimed": sorted(claimed),
         }
+        if anniversary_group is not None:
+            state["progress_model"] = "sequential"
         return EventProgressAdvance(event, state, item_rewards, currency_rewards)
 
 
@@ -1524,6 +1577,12 @@ def _event_loot_lists(
                 maximum_monster_level=max(0, int(item.get("MaxDropLevel") or 0)),
                 regions=frozenset(
                     str(value).casefold() for value in entry.get("regions") or ()
+                ),
+                monster_templates=frozenset(
+                    str(value).casefold() for value in entry.get("monsters") or ()
+                ),
+                monster_ranks=frozenset(
+                    str(value).casefold() for value in entry.get("ranks") or ()
                 ),
                 difficulty_items=tuple(difficulty_items),
             ))

@@ -64,7 +64,14 @@ CURRENCY_CHANGED_COMMAND = command_id("Commands::CurrencyChangedCommand", 0x0080
 MESSAGE_COMMAND = command_id("Commands::MessageCommand", 0x0089)
 LOOT_RECEIVED_MESSAGE = 0x19
 
-GOLD_ITEM_TEMPLATES = frozenset(("money_vc", "money_vc_gold"))
+VIRTUAL_COIN_ITEM_VALUES = {
+    # PriceVC for these item templates: one coin is the wallet's base unit.
+    "money_vc": 1,
+    "money_vc_copper": 1,
+    "money_vc_silver": 100,
+    "money_vc_gold": 10_000,
+}
+GOLD_ITEM_TEMPLATES = frozenset(VIRTUAL_COIN_ITEM_VALUES)
 ANDERMANT_ITEM_TEMPLATE = "money_rc"
 WISDOM_ITEM_TEMPLATE = "money_gc"
 REALM_FRAGMENT_ITEM_TEMPLATE = "e_item_teleport_change_01"
@@ -348,6 +355,12 @@ class WorldLootDrop:
     # Server-only provenance: shared item templates must credit their own quest.
     quest_id: str = ""
     quest_collect_id: str = ""
+    # Some event containers auto-award every rolled result, regardless of the
+    # item's ordinary AutoPickUp metadata or category.
+    force_auto_pickup: bool = False
+    # Egg rewards should still announce themselves if the player clicks a
+    # reward that could not be auto-collected (for example, a full bag).
+    notify_pickup: bool = False
 
 
 def quest_item_template_id(item_id: str) -> str:
@@ -1402,6 +1415,7 @@ def roll_equipment_reward(
     slot_types: tuple[str, ...] = (),
     rng: random.Random | None = None,
     appearance_region: str = "",
+    drop_region: tuple[str, ...] = (),
 ) -> EquipmentRewardRoll:
     """Roll one authored equipment template for a chest or similar reward.
 
@@ -1414,6 +1428,9 @@ def roll_equipment_reward(
     templates whose appearance collection has a skin of that Region (the
     christmas ``*_christmas`` weapon skins are region ``e_chr``) are rolled,
     and the item wears that skin.
+
+    ``drop_region`` keeps ordinary equipment in its authored region pool and
+    selects one of that region's level- and rarity-eligible appearances.
     """
 
     if rarity not in EQUIPMENT_RARITIES:
@@ -1431,6 +1448,31 @@ def roll_equipment_reward(
             max(1, int(item_level)),
             rarity,
         )
+    drop_regions = frozenset(
+        str(value).strip().casefold()
+        for value in drop_region if str(value).strip()
+    )
+    regional_appearances = {}
+    if drop_regions:
+        regional_appearances = {
+            candidate.template_id: _drop_region_appearances(
+                database,
+                candidate.appearance_collection,
+                max(1, int(item_level)),
+                rarity,
+                drop_regions,
+            )
+            for candidate in candidates
+        }
+        regional_candidates = tuple(
+            candidate for candidate in candidates
+            if regional_appearances[candidate.template_id]
+        )
+        # Some old event item classes have no regional appearance rows. Keep
+        # their standard equipment roll alive, while using regional templates
+        # whenever the static database provides them.
+        if regional_candidates:
+            candidates = regional_candidates
     wanted_slots = {
         str(value).casefold() for value in slot_types if str(value)
     }
@@ -1472,6 +1514,10 @@ def roll_equipment_reward(
             max(1, int(item_level)), rarity, region,
         )
         appearance = generator.choice(skins)
+    elif drop_regions and regional_appearances.get(definition.template_id):
+        appearance = generator.choice(
+            regional_appearances[definition.template_id],
+        )
     else:
         appearance = _appearance(
             database,
@@ -1517,6 +1563,33 @@ def _region_appearances(
             token.strip().casefold()
             for token in str(row.get("Region") or "").split(";")
         }
+    ))
+
+
+def _drop_region_appearances(
+    database: StaticLootCache,
+    collection: str,
+    item_level: int,
+    rarity: str,
+    regions: frozenset[str],
+) -> tuple[str, ...]:
+    """Return level- and rarity-eligible visuals authored for these regions."""
+
+    if not collection or not regions:
+        return ()
+    return tuple(sorted(
+        str(row["Id"]) for row in database.appearance_rows
+        if str(row.get("AppearanceCollection") or "") == collection
+        and int(row.get("MinLevel") or 0) <= item_level
+        and int(row.get("MaxLevel") or 0) >= item_level
+        and (
+            not str(row.get("Rarity") or "")
+            or rarity in str(row.get("Rarity") or "")
+        )
+        and regions.intersection(
+            token.strip().casefold()
+            for token in str(row.get("Region") or "").split(";")
+        )
     ))
 
 
@@ -4032,6 +4105,8 @@ def decode_pickup_item(payload: bytes, bit_length: int | None = None) -> int:
 def credit_currency_drop(
     state: CurrencyChanged, drop: WorldLootDrop
 ) -> CurrencyChanged:
+    """Credit a ground currency item using its denomination value."""
+
     amount = max(0, int(drop.item.amount))
     if drop.item.template_id == ANDERMANT_ITEM_TEMPLATE:
         value = int(state.currency_type) + amount
@@ -4041,8 +4116,9 @@ def credit_currency_drop(
             value, state.amount, state.values, state.delta, True,
             wallet_base=state.wallet_base,
         )
-    if drop.item.template_id in GOLD_ITEM_TEMPLATES:
-        value = int(state.amount) + amount
+    coin_value = VIRTUAL_COIN_ITEM_VALUES.get(drop.item.template_id)
+    if coin_value is not None:
+        value = int(state.amount) + amount * coin_value
         if value > 0xFFFFFFFFFFFFFFFF:
             raise ValueError("gold balance overflows uint64")
         return CurrencyChanged(

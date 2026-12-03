@@ -1978,7 +1978,7 @@ class WorldService:
                 drop.item.template_id == WISDOM_ITEM_TEMPLATE
             )
             auto_loot_text_type = None
-            if automatic and not health_globe:
+            if (automatic or drop.notify_pickup) and not health_globe:
                 auto_loot_text_type = inventory_loot_text_type(
                     drop.item_category
                 )
@@ -2298,12 +2298,19 @@ class WorldService:
                 if (
                     (
                         (
-                            drop.auto_pick_up == 'All'
-                            and drop.item_category in {
-                                'Currency', 'InstantConsumable', 'Key',
-                                'NoAutoUseCurrency', 'IngredientItem',
-                                'ItemCurrency',
-                            }
+                            drop.force_auto_pickup
+                            # Anniversary egg openers are event keys but are
+                            # authored with AutoPickUp=None in static data.
+                            or str(drop.item.template_id).casefold()
+                            == "e_anniversary_egg_opener"
+                            or (
+                                drop.auto_pick_up == 'All'
+                                and drop.item_category in {
+                                    'Currency', 'InstantConsumable', 'Key',
+                                    'NoAutoUseCurrency', 'IngredientItem',
+                                    'ItemCurrency',
+                                }
+                            )
                         )
                         # Heroic Chest of the Fearless jewels and Premium
                         # teaser use their explicit inventory pickup path.

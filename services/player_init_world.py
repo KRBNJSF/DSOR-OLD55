@@ -29,7 +29,9 @@ from dso_server.protocol.world_loot_protocol import (
     build_map_item_spawnpoint_drops,
 )
 from dso_server.protocol.reward_protocol import (
+    ANNIVERSARY_OCP_PRODUCT_KEYS,
     daily_login_offers,
+    resolve_ocp_booking_reward,
     storage_extension_offers,
 )
 from dso_server.protocol.gem_protocol import encode_item_info_response
@@ -1050,6 +1052,16 @@ class PlayerInitializationWorldService:
             if attire is not None and attire.item_for_class(class_name) is not None:
                 reward = resolve_ocp_booking_reward(
                     offer_id, "external", class_id=character.class_id,
+                )
+                pending_attire_notices.append(
+                    CharacterService._ocp_booking_notification(guid, reward)
+                )
+            elif offer_id in ANNIVERSARY_OCP_PRODUCT_KEYS:
+                reward = resolve_ocp_booking_reward(
+                    offer_id,
+                    "external",
+                    class_id=character.class_id,
+                    static_database_path=self.static_database_path,
                 )
                 pending_attire_notices.append(
                     CharacterService._ocp_booking_notification(guid, reward)

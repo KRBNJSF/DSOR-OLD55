@@ -118,6 +118,27 @@ DTU_EVENT_ONLY_OCP_PRODUCT_KEYS = frozenset({
     DTU_GREATER_HONOR_RUSH_PRODUCT_KEY,
 })
 
+ANNIVERSARY_OCP_BUNDLE_GROUPS = {
+    "8_anniversary_bundle_small_1.0000_0_NONE": "anniversary_bundle_small",
+    "8_anniversary_bundle_med_1.0000_0_NONE": "anniversary_bundle_med",
+    "8_anniversary_bundle_big_1.0000_0_NONE": "anniversary_bundle_big",
+    "8_anniversary_bundle_duria_1.0000_0_NONE": "anniversary_bundle_duria",
+    "8_anniversary_bundle_norselands_1.0000_0_NONE": "anniversary_bundle_norselands",
+    "8_anniversary_bundle_atlantis_1.0000_0_NONE": "anniversary_bundle_atlantis",
+    "8_anniversary_bundle_myrdosch_1.0000_0_NONE": "anniversary_bundle_myrdosch",
+    "8_anniversary_bundle_lortac_1.0000_0_NONE": "anniversary_bundle_lortac",
+    "8_anniversary_bundle_qaizah_1.0000_0_NONE": "anniversary_bundle_qaizah",
+    "8_anniversary_bundle_helios_1.0000_0_NONE": "anniversary_bundle_helios",
+    "8_anniversary_bundle_halloween_1.0000_0_NONE": "anniversary_bundle_halloween",
+    "8_anniversary_bundle_dragan_1.0000_0_NONE": "anniversary_bundle_dragan",
+    "8_anniversary_bundle_xmas_1.0000_0_NONE": "anniversary_bundle_xmas",
+}
+ANNIVERSARY_EVENT_PASS_PRODUCT_KEY = "8_event_pass_anniversary_1.0000_0_NONE"
+ANNIVERSARY_OCP_PRODUCT_KEYS = frozenset((
+    *ANNIVERSARY_OCP_BUNDLE_GROUPS,
+    ANNIVERSARY_EVENT_PASS_PRODUCT_KEY,
+))
+
 # Exact offer-group contents from the release-225 payment package data. The
 # client notification includes every item so its receipt and inventory grant
 # stay in sync.
@@ -302,6 +323,7 @@ def decode_redeem_voucher_response(
 def resolve_ocp_booking_reward(
     offer_id: str, payment_method: str, *, class_id: int | None = None,
     legacy_membership_receipt: bool = False,
+    static_database_path: str | Path | None = None,
 ) -> OCPBookingReward:
     offer_id = str(offer_id)
     payment_method = str(payment_method)
@@ -339,6 +361,43 @@ def resolve_ocp_booking_reward(
         return OCPBookingReward(
             offer_id, first_item, first_amount, first_rarity,
             package_grants,
+        )
+    anniversary_group = ANNIVERSARY_OCP_BUNDLE_GROUPS.get(offer_id)
+    if offer_id == ANNIVERSARY_EVENT_PASS_PRODUCT_KEY:
+        anniversary_group = "event_pass_anniversary"
+    if anniversary_group is not None:
+        if static_database_path is None:
+            raise ValueError(
+                "Anniversary OCP bundles require the static database"
+            )
+        definitions = load_offer_group_rewards(
+            static_database_path, anniversary_group
+        )
+        grants = tuple(
+            (entry.item_id, entry.amount, entry.rarity)
+            for entry in definitions
+        )
+        if offer_id == ANNIVERSARY_EVENT_PASS_PRODUCT_KEY:
+            class_name = CLASS_NAMES.get(class_id, "").casefold()
+            if class_name not in {"warrior", "mage", "ranger", "dwarf"}:
+                raise ValueError(
+                    "Anniversary event pass requires a supported character"
+                )
+            grants = tuple(
+                grant for grant in grants
+                if grant[0].casefold().endswith("_" + class_name)
+            )
+            if len(grants) != 1:
+                raise ValueError(
+                    "Anniversary event pass has no class reward"
+                )
+        if not grants:
+            raise ValueError(
+                f"Anniversary package {anniversary_group!r} has no rewards"
+            )
+        first_item, first_amount, first_rarity = grants[0]
+        return OCPBookingReward(
+            offer_id, first_item, first_amount, first_rarity, grants,
         )
     match = re.fullmatch(
         r'1_realCurrency_(\d+)(?:\.\d+)?_0_NONE', offer_id
@@ -441,6 +500,7 @@ class RewardDefinition:
     item_id: str
     amount: int
     rc_needed: int = 0
+    rarity: str = "None"
 
 
 def load_spender_rewards(
@@ -516,7 +576,7 @@ def load_offer_group_rewards(
         for offer_id in offer_ids:
             offer = database.execute(
                 """
-                SELECT "Item", "Amount"
+                SELECT "Item", "Amount", "Rarity"
                 FROM "_Template_Offer"
                 WHERE "Id" = ?
                 """,
@@ -532,7 +592,9 @@ def load_offer_group_rewards(
             if not item_id or amount <= 0:
                 raise ValueError(f"invalid reward offer {offer_id!r}")
             load_purchase_item_definition(database_path, item_id)
-            definitions.append(RewardDefinition(offer_id, item_id, amount))
+            definitions.append(RewardDefinition(
+                offer_id, item_id, amount, rarity=str(offer["Rarity"] or "None"),
+            ))
         return tuple(definitions)
     finally:
         database.close()
@@ -833,6 +895,22 @@ LOCAL_OCP_OFFERS = (
     OCPOffer(180_206, 1.00, False, "€", DTU_ROAD_TO_TRIUMPH_PRODUCT_KEY, "", ""),
     OCPOffer(180_207, 1.00, False, "€", DTU_KEY_OF_DEFEAT_PRODUCT_KEY, "", ""),
     OCPOffer(180_208, 1.00, False, "€", DTU_GREATER_HONOR_RUSH_PRODUCT_KEY, "", ""),
+    # Anniversary 2019 packages use their static payment keys and offer-group
+    # contents, exposed as one-euro OCP offers while the event is active.
+    OCPOffer(181_001, 1.00, False, "€", "8_anniversary_bundle_small_1.0000_0_NONE", "", ""),
+    OCPOffer(181_002, 1.00, False, "€", "8_anniversary_bundle_med_1.0000_0_NONE", "", ""),
+    OCPOffer(181_003, 1.00, False, "€", "8_anniversary_bundle_big_1.0000_0_NONE", "", ""),
+    OCPOffer(181_004, 1.00, False, "€", "8_anniversary_bundle_duria_1.0000_0_NONE", "", ""),
+    OCPOffer(181_005, 1.00, False, "€", "8_anniversary_bundle_norselands_1.0000_0_NONE", "", ""),
+    OCPOffer(181_006, 1.00, False, "€", "8_anniversary_bundle_atlantis_1.0000_0_NONE", "", ""),
+    OCPOffer(181_007, 1.00, False, "€", "8_anniversary_bundle_myrdosch_1.0000_0_NONE", "", ""),
+    OCPOffer(181_008, 1.00, False, "€", "8_anniversary_bundle_lortac_1.0000_0_NONE", "", ""),
+    OCPOffer(181_009, 1.00, False, "€", "8_anniversary_bundle_qaizah_1.0000_0_NONE", "", ""),
+    OCPOffer(181_010, 1.00, False, "€", "8_anniversary_bundle_helios_1.0000_0_NONE", "", ""),
+    OCPOffer(181_011, 1.00, False, "€", "8_anniversary_bundle_halloween_1.0000_0_NONE", "", ""),
+    OCPOffer(181_012, 1.00, False, "€", "8_anniversary_bundle_dragan_1.0000_0_NONE", "", ""),
+    OCPOffer(181_013, 1.00, False, "€", "8_anniversary_bundle_xmas_1.0000_0_NONE", "", ""),
+    OCPOffer(181_014, 1.00, False, "€", ANNIVERSARY_EVENT_PASS_PRODUCT_KEY, "", ""),
 )
 
 LOCAL_OCP_METHODS = (

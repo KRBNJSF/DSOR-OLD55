@@ -2059,6 +2059,11 @@ class MapEventRuntime:
     # Keep players inside a completed run, but stop new group members from
     # joining it. Their next entry should create a fresh map instance.
     run_completed: bool = False
+    # The Anniversary arena map template is shared by the normal arena and
+    # every regional arena. Keep the requested variant on the map instance so
+    # its entry signals, final chest, and random Sentinel all agree.
+    anniversary_arena_region: str = ""
+    anniversary_arena_selected_sentinel: tuple[int, str] | None = None
     # Elemental lairs place their kill-all chest in one of the rooms the
     # character already cleared. Record kill positions and the choice so a
     # repeated kill callback cannot publish a second chest.

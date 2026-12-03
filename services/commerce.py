@@ -9,6 +9,8 @@ import time
 
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.protocol.reward_protocol import (
+    ANNIVERSARY_OCP_PRODUCT_KEYS,
+    ANNIVERSARY_EVENT_PASS_PRODUCT_KEY,
     CHARACTER_ALTERATION_PRODUCT_KEY,
     DTU_EVENT_ONLY_OCP_PRODUCT_KEYS,
     DTU_OCP_PRODUCT_KEYS,
@@ -572,6 +574,14 @@ class CommerceService:
                 or 'boss_bonus_event_02' in active_events
             )
             and (
+                offer.product_key not in ANNIVERSARY_OCP_PRODUCT_KEYS
+                or 'anniversary_event' in active_events
+            )
+            and (
+                offer.product_key != ANNIVERSARY_EVENT_PASS_PRODUCT_KEY
+                or class_name in {'warrior', 'mage', 'ranger', 'dwarf'}
+            )
+            and (
                 (attire := MOON_ATTIRE_BY_PRODUCT.get(offer.product_key)) is None
                 or (
                     attire.event_id in active_events
@@ -633,6 +643,7 @@ class CommerceService:
         request = decode_ocp_booking_request(payload)
         attire = MOON_ATTIRE_BY_PRODUCT.get(request.offer_id)
         dtu_offer = request.offer_id in DTU_OCP_PRODUCT_KEYS
+        anniversary_offer = request.offer_id in ANNIVERSARY_OCP_PRODUCT_KEYS
         active_events = CharacterService._event_catalog(
             self
         ).active_template_ids()
@@ -641,6 +652,8 @@ class CommerceService:
             and 'boss_bonus_event_02' not in active_events
         ):
             raise ValueError("Defeat the Undefeatable offer is no longer active")
+        if anniversary_offer and 'anniversary_event' not in active_events:
+            raise ValueError("Anniversary offer is no longer active")
         if attire is not None and attire.event_id not in (
             active_events
         ):
@@ -656,9 +669,10 @@ class CommerceService:
             reward = resolve_ocp_booking_reward(
                 request.offer_id, request.payment_method,
                 class_id=getattr(character, "class_id", None),
+                static_database_path=self.static_database_path,
             )
             membership = membership_package_days(reward.offer_id) is not None
-            if (membership or dtu_offer) and (
+            if (membership or dtu_offer or anniversary_offer) and (
                 character is None or s.gameplay_inventory is None
             ):
                 raise ValueError('OCP purchase requires an initialized character')
@@ -666,7 +680,8 @@ class CommerceService:
             pending_key = ocp_booking_pending_key(instance_guid, reward.offer_id)
             claims = dict(s.gameplay_timed_offer_purchases)
             claims[pending_key] = (
-                int(character.character_id) if attire or dtu_offer else 1
+                int(character.character_id)
+                if attire or dtu_offer or anniversary_offer else 1
             )
             s.gameplay_timed_offer_purchases = claims
         if membership:
@@ -800,6 +815,11 @@ class CommerceService:
                 or claims[pending_key] != int(s.gameplay_character.character_id)
             ):
                 raise ValueError("Defeat the Undefeatable booking belongs to another character")
+            if reward.offer_id in ANNIVERSARY_OCP_PRODUCT_KEYS and (
+                s.gameplay_character is None
+                or claims[pending_key] != int(s.gameplay_character.character_id)
+            ):
+                raise ValueError("Anniversary booking belongs to another character")
             inventory = copy.deepcopy(s.gameplay_inventory)
             currency = s.gameplay_currency_state
             next_item_id = int(s.gameplay_next_item_id)
@@ -1239,10 +1259,16 @@ class CommerceService:
                 or claims[pending_key] != int(character.character_id)
             ):
                 raise ValueError("Defeat the Undefeatable booking belongs to another character")
+            if offer_id in ANNIVERSARY_OCP_PRODUCT_KEYS and (
+                character is None
+                or claims[pending_key] != int(character.character_id)
+            ):
+                raise ValueError("Anniversary booking belongs to another character")
             # Pending membership bookings predate settlement on purchase.
             reward = resolve_ocp_booking_reward(
                 offer_id, 'external', class_id=getattr(character, "class_id", None),
                 legacy_membership_receipt=True,
+                static_database_path=self.static_database_path,
             )
             expected_payload = ocp_booking_notification_payload(
                 reward, action.instance_guid

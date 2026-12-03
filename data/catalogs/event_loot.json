@@ -1,11 +1,13 @@
 {
-  "note": "Contents of the loot lists named by _Template_Events.Loot. The retail server owned these lists and the client data only names them, so they are authored here. While an event runs, every kill of a monster whose _Template_Monster.EventDropChance is above zero rolls its event's list on maps the event does not exclude. Per rank class (monster; elite = guardian, champion, leader; boss = boss, worldboss) an entry gives a chance, scaled by EventDropChance, and an amount range [min, max]; a missing class uses monster's values. An entry with regions instead drops from every monster on maps of those regions (or monsters of them), unscaled: the event maps' own loot. Map-owned drops are scoped by map and monster template, region, or rank; amount_ranges_by_difficulty_by_rank gives the range for each rank class by difficulty. An item containing {difficulty:02d} drops the map difficulty's variant.",
+  "note": "Contents of the loot lists named by _Template_Events.Loot. The retail server owned these lists and the client data only names them, so they are authored here. While an event runs, every kill of a monster whose _Template_Monster.EventDropChance is above zero rolls its event's list on maps the event does not exclude. Per rank class (monster; elite = guardian, champion, leader; boss = boss, worldboss) an entry gives a chance, scaled by EventDropChance, and an amount range [min, max]; a missing class uses monster's values. Entries with regions drop on those regions and may also be restricted by rank. Explicit monster or rank scopes use their authored chance directly; unscoped entries are still scaled by EventDropChance. Map-owned drops are scoped by map and monster template, region, or rank; amount_ranges_by_difficulty_by_rank gives the range for each rank class by difficulty. An item containing {difficulty:02d} drops the map difficulty's variant.",
   "loot_lists": {
     "e_chr_2012_loot_gen_minions": [
       {
         "item": "e_chr_progress_box_uncommon_Diff_{difficulty:02d}",
         "comment": "Winter Summit gift boxes from Christmas-region monsters; the box follows map difficulty.",
-        "regions": ["e_chr"],
+        "regions": [
+          "e_chr"
+        ],
         "chance": {
           "monster": 0.08,
           "elite": 0.15,
@@ -21,7 +23,9 @@
       {
         "item": "e_chr_progress_box_magic_Diff_{difficulty:02d}",
         "comment": "Blue Winter Summit gift boxes; the box follows map difficulty.",
-        "regions": ["e_chr"],
+        "regions": [
+          "e_chr"
+        ],
         "chance": {
           "monster": 0.04,
           "elite": 0.08,
@@ -37,7 +41,9 @@
       {
         "item": "e_chr_progress_box_rare_Diff_{difficulty:02d}",
         "comment": "Purple Winter Summit gift boxes; the box follows map difficulty.",
-        "regions": ["e_chr"],
+        "regions": [
+          "e_chr"
+        ],
         "chance": {
           "monster": 0.015,
           "elite": 0.04,
@@ -53,7 +59,9 @@
       {
         "item": "e_chr_progress_box_epic_{difficulty:02d}",
         "comment": "Orange Winter Summit gift boxes; the box follows map difficulty.",
-        "regions": ["e_chr"],
+        "regions": [
+          "e_chr"
+        ],
         "chance": {
           "monster": 0.002,
           "elite": 0.01,
@@ -92,6 +100,268 @@
         "item_category": "Key",
         "known_template": true
       }
+    ],
+    "e_anniversary_egg_opener": [
+      {
+        "comment": "The wiki says worthy monsters can drop Phestos' Egg Openers but publishes no additional chance; EventDropChance supplies the rate.",
+        "item": "e_anniversary_egg_opener",
+        "chance": {
+          "monster": 1.0,
+          "elite": 1.0,
+          "boss": 1.0
+        },
+        "amount": {
+          "monster": 1,
+          "elite": 1,
+          "boss": 1
+        },
+        "item_category": "Key",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01",
+        "comment": "Generic Anniversary Arena Chip The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_duria",
+        "comment": "Duria chip: the listed Duria bosses and their Parallel World forms. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "heredur",
+          "pw_heredur",
+          "bearach",
+          "pw_bearach",
+          "arachna",
+          "pw_arachna",
+          "khalys",
+          "pw_khalys",
+          "herald",
+          "pw_herald",
+          "pw_grimmag"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_norselands",
+        "comment": "Norselands chip: Sigrismarr. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "sigrismarr",
+          "pw_sigrismarr"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_atlantis",
+        "comment": "Atlantis chip: M'Edusa and Gorga. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "medusa",
+          "pw_medusa",
+          "gorga"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_myrdosch",
+        "comment": "Myrdosch chip: Destructor. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "destructor"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_lortac",
+        "comment": "Lor'Tac chip: Nefertari and Balor. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "nefertari",
+          "e_bos_nefertari",
+          "balor"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_qaizah",
+        "comment": "Qaizah chip: Asar and Sharr Kharab. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "regions": [
+          "asar",
+          "e_bos_asar",
+          "sharr_kharab"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_helios",
+        "comment": "Helios Games chip: Magotina, Karabossa and Bloodmage. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "monsters": [
+          "e_bos_02_miniboss_magotina",
+          "e_new_02_miniboss_witch_black_01",
+          "e_bos_02_miniboss_karabossa",
+          "e_new_02_miniboss_witch_white_01",
+          "e_bos_02_miniboss_bloodmage",
+          "e_ful_02_varholm_bloodmoon_00_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_01_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_02_leader_mage_01"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_halloween",
+        "comment": "Ghost Festival chip: Magotina, Karabossa, Bloodmage and Mortis. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "monsters": [
+          "e_bos_02_miniboss_magotina",
+          "e_new_02_miniboss_witch_black_01",
+          "e_bos_02_miniboss_karabossa",
+          "e_new_02_miniboss_witch_white_01",
+          "e_bos_02_miniboss_bloodmage",
+          "e_ful_02_varholm_bloodmoon_00_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_01_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_02_leader_mage_01",
+          "boss_mortis_phase2",
+          "pw102_01_boss_mortis_phase2",
+          "pw102_02_boss_mortis_phase2",
+          "pw102_03_boss_mortis_phase2"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_dragan",
+        "comment": "Dragan chip: Magotina, Karabossa and Bloodmage. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "monsters": [
+          "e_bos_02_miniboss_magotina",
+          "e_new_02_miniboss_witch_black_01",
+          "e_bos_02_miniboss_karabossa",
+          "e_new_02_miniboss_witch_white_01",
+          "e_bos_02_miniboss_bloodmage",
+          "e_ful_02_varholm_bloodmoon_00_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_01_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_02_leader_mage_01"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      },
+      {
+        "item": "e_anniversary_arena_key_01_xmas",
+        "comment": "Winter Solstice chip: Magotina, Karabossa and Bloodmage. The wiki does not give a rate; balanced chance is 5% per eligible boss.",
+        "chance": {
+          "boss": 0.05
+        },
+        "amount": {
+          "boss": 1
+        },
+        "monsters": [
+          "e_bos_02_miniboss_magotina",
+          "e_new_02_miniboss_witch_black_01",
+          "e_bos_02_miniboss_karabossa",
+          "e_new_02_miniboss_witch_white_01",
+          "e_bos_02_miniboss_bloodmage",
+          "e_ful_02_varholm_bloodmoon_00_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_01_leader_mage_01",
+          "e_ful_02_varholm_bloodmoon_02_leader_mage_01"
+        ],
+        "ranks": [
+          "boss"
+        ],
+        "item_category": "TravelItem",
+        "known_template": true
+      }
     ]
   },
   "target_release": "release225_13",
@@ -100,7 +370,6 @@
     "EVENT_valentine_day",
     "GLOBAL_event_SEWERS_key",
     "GLOBAL_event_SEWERS_key_prefarming",
-    "e_anniversary_egg_opener",
     "e_ide_02_generic_drop",
     "e_par_01_chuesok_shiver_drop",
     "e_qaizah_starter_generic_lootlist",
@@ -121,45 +390,105 @@
     "e_b1205_dun_chr_2012_02": [
       {
         "comment": "Big Paws alone can drop the Winter Festival Bag; one independent 10% roll per kill.",
-        "monsters": ["e_chr_boss_big_paws"],
-        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_boss_big_paws"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_backitem_christmas_bag"],
-          "mage": ["mage_unique_backitem_christmas_bag"],
-          "ranger": ["ranger_unique_backitem_christmas_bag"],
-          "dwarf": ["dwarf_unique_backitem_christmas_bag"]
+          "warrior": [
+            "warrior_unique_backitem_christmas_bag"
+          ],
+          "mage": [
+            "mage_unique_backitem_christmas_bag"
+          ],
+          "ranger": [
+            "ranger_unique_backitem_christmas_bag"
+          ],
+          "dwarf": [
+            "dwarf_unique_backitem_christmas_bag"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
       },
       {
         "comment": "Big Paws' Frosty Scepter set weapon has an independent 10% chance; ordinary mobs cannot drop it.",
-        "monsters": ["e_chr_boss_big_paws"],
-        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_boss_big_paws"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_2h_mace_christmas_bear_set"],
-          "mage": ["mage_unique_2h_staff_christmas_bear_set"],
-          "ranger": ["ranger_unique_2h_bow_christmas_bear_set"],
-          "dwarf": ["dwarf_unique_2h_rifle_christmas_bear_set"]
+          "warrior": [
+            "warrior_unique_2h_mace_christmas_bear_set"
+          ],
+          "mage": [
+            "mage_unique_2h_staff_christmas_bear_set"
+          ],
+          "ranger": [
+            "ranger_unique_2h_bow_christmas_bear_set"
+          ],
+          "dwarf": [
+            "dwarf_unique_2h_rifle_christmas_bear_set"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
       },
       {
         "comment": "Big Paws' matching back item has an independent 10% chance.",
-        "monsters": ["e_chr_boss_big_paws"],
-        "ranks": ["boss", "worldboss", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_boss_big_paws"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_backitem_christmas_bear_set"],
-          "mage": ["mage_unique_backitem_christmas_bear_set"],
-          "ranger": ["ranger_unique_backitem_christmas_bear_set"],
-          "dwarf": ["dwarf_unique_backitem_christmas_bear_set"]
+          "warrior": [
+            "warrior_unique_backitem_christmas_bear_set"
+          ],
+          "mage": [
+            "mage_unique_backitem_christmas_bear_set"
+          ],
+          "ranger": [
+            "ranger_unique_backitem_christmas_bear_set"
+          ],
+          "dwarf": [
+            "dwarf_unique_backitem_christmas_bear_set"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
@@ -168,15 +497,49 @@
     "e_chr_challenge_dun_01": [
       {
         "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
-        "monsters": ["e_chr_2015_boss_krampus_challenge_01"],
-        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_2015_boss_krampus_challenge_01"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event",
+          "worldboss_event_challenge",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event": 0.1,
+          "worldboss_event_challenge": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event": 1,
+          "worldboss_event_challenge": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
-          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
-          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
-          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+          "warrior": [
+            "warrior_unique_amulet_christmas_set",
+            "warrior_unique_lh_shield_christmas_set",
+            "warrior_unique_rh_mace_christmas_set"
+          ],
+          "mage": [
+            "mage_unique_amulet_christmas_set",
+            "mage_unique_lh_book_christmas_set",
+            "mage_unique_rh_staff_christmas_set"
+          ],
+          "ranger": [
+            "ranger_unique_amulet_christmas_set",
+            "ranger_unique_lh_offensequiver_christmas_set",
+            "ranger_unique_rh_longbow_christmas_set"
+          ],
+          "dwarf": [
+            "dwarf_unique_amulet_christmas_set",
+            "dwarf_unique_lh_wrench_christmas_set",
+            "dwarf_unique_rh_pistol_christmas_set"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
@@ -185,15 +548,49 @@
     "e_chr_challenge_dun_02": [
       {
         "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
-        "monsters": ["e_chr_2015_boss_krampus_challenge_02"],
-        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_2015_boss_krampus_challenge_02"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event",
+          "worldboss_event_challenge",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event": 0.1,
+          "worldboss_event_challenge": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event": 1,
+          "worldboss_event_challenge": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
-          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
-          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
-          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+          "warrior": [
+            "warrior_unique_amulet_christmas_set",
+            "warrior_unique_lh_shield_christmas_set",
+            "warrior_unique_rh_mace_christmas_set"
+          ],
+          "mage": [
+            "mage_unique_amulet_christmas_set",
+            "mage_unique_lh_book_christmas_set",
+            "mage_unique_rh_staff_christmas_set"
+          ],
+          "ranger": [
+            "ranger_unique_amulet_christmas_set",
+            "ranger_unique_lh_offensequiver_christmas_set",
+            "ranger_unique_rh_longbow_christmas_set"
+          ],
+          "dwarf": [
+            "dwarf_unique_amulet_christmas_set",
+            "dwarf_unique_lh_wrench_christmas_set",
+            "dwarf_unique_rh_pistol_christmas_set"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
@@ -202,15 +599,49 @@
     "e_chr_challenge_dun_03": [
       {
         "comment": "Only Kramparus rolls one class-specific set piece at 10% per kill.",
-        "monsters": ["e_chr_2015_boss_krampus_challenge_03"],
-        "ranks": ["boss", "worldboss", "worldboss_event", "worldboss_event_challenge", "worldboss_event_specialloot"],
-        "chance": {"boss": 0.1, "worldboss_event": 0.1, "worldboss_event_challenge": 0.1, "worldboss_event_specialloot": 0.1},
-        "amount": {"boss": 1, "worldboss_event": 1, "worldboss_event_challenge": 1, "worldboss_event_specialloot": 1},
+        "monsters": [
+          "e_chr_2015_boss_krampus_challenge_03"
+        ],
+        "ranks": [
+          "boss",
+          "worldboss",
+          "worldboss_event",
+          "worldboss_event_challenge",
+          "worldboss_event_specialloot"
+        ],
+        "chance": {
+          "boss": 0.1,
+          "worldboss_event": 0.1,
+          "worldboss_event_challenge": 0.1,
+          "worldboss_event_specialloot": 0.1
+        },
+        "amount": {
+          "boss": 1,
+          "worldboss_event": 1,
+          "worldboss_event_challenge": 1,
+          "worldboss_event_specialloot": 1
+        },
         "item_options_by_class": {
-          "warrior": ["warrior_unique_amulet_christmas_set", "warrior_unique_lh_shield_christmas_set", "warrior_unique_rh_mace_christmas_set"],
-          "mage": ["mage_unique_amulet_christmas_set", "mage_unique_lh_book_christmas_set", "mage_unique_rh_staff_christmas_set"],
-          "ranger": ["ranger_unique_amulet_christmas_set", "ranger_unique_lh_offensequiver_christmas_set", "ranger_unique_rh_longbow_christmas_set"],
-          "dwarf": ["dwarf_unique_amulet_christmas_set", "dwarf_unique_lh_wrench_christmas_set", "dwarf_unique_rh_pistol_christmas_set"]
+          "warrior": [
+            "warrior_unique_amulet_christmas_set",
+            "warrior_unique_lh_shield_christmas_set",
+            "warrior_unique_rh_mace_christmas_set"
+          ],
+          "mage": [
+            "mage_unique_amulet_christmas_set",
+            "mage_unique_lh_book_christmas_set",
+            "mage_unique_rh_staff_christmas_set"
+          ],
+          "ranger": [
+            "ranger_unique_amulet_christmas_set",
+            "ranger_unique_lh_offensequiver_christmas_set",
+            "ranger_unique_rh_longbow_christmas_set"
+          ],
+          "dwarf": [
+            "dwarf_unique_amulet_christmas_set",
+            "dwarf_unique_lh_wrench_christmas_set",
+            "dwarf_unique_rh_pistol_christmas_set"
+          ]
         },
         "require_class_option": true,
         "scale_stack_amount_with_difficulty": false
@@ -229,14 +660,33 @@
           "e_ful_02_silvermine_leader_soulless_norseman_01",
           "e_ful_02_silvermine_leader_soulless_norseman_02"
         ],
-        "ranks": ["monster", "elite", "boss"],
-        "chance": {"monster": 1.0, "elite": 1.0, "boss": 1.0},
-        "amount": {
-          "monster": [2, 250],
-          "elite": [40, 300],
-          "boss": [40, 300]
+        "ranks": [
+          "monster",
+          "elite",
+          "boss"
+        ],
+        "chance": {
+          "monster": 1.0,
+          "elite": 1.0,
+          "boss": 1.0
         },
-        "require_inactive_events": ["fullmoon_event_02"],
+        "amount": {
+          "monster": [
+            2,
+            250
+          ],
+          "elite": [
+            40,
+            300
+          ],
+          "boss": [
+            40,
+            300
+          ]
+        },
+        "require_inactive_events": [
+          "fullmoon_event_02"
+        ],
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
       },
@@ -318,9 +768,18 @@
           "leader_event": 1.0
         },
         "amount": {
-          "boss": [1, 1],
-          "worldboss": [1, 1],
-          "leader_event": [1, 1]
+          "boss": [
+            1,
+            1
+          ],
+          "worldboss": [
+            1,
+            1
+          ],
+          "leader_event": [
+            1,
+            1
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -331,11 +790,57 @@
         "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["monster"],
-        "chance": {"monster": 1.0},
-        "amount": {"monster": [1, 2]},
+        "ranks": [
+          "monster"
+        ],
+        "chance": {
+          "monster": 1.0
+        },
+        "amount": {
+          "monster": [
+            1,
+            2
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+          "monster": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              10
+            ],
+            [
+              10,
+              15
+            ],
+            [
+              15,
+              20
+            ],
+            [
+              20,
+              30
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -344,11 +849,57 @@
         "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["elite"],
-        "chance": {"elite": 1.0},
-        "amount": {"elite": [3, 5]},
+        "ranks": [
+          "elite"
+        ],
+        "chance": {
+          "elite": 1.0
+        },
+        "amount": {
+          "elite": [
+            3,
+            5
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+          "elite": [
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              12
+            ],
+            [
+              12,
+              18
+            ],
+            [
+              18,
+              25
+            ],
+            [
+              25,
+              35
+            ],
+            [
+              35,
+              50
+            ],
+            [
+              50,
+              70
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -388,10 +939,23 @@
       {
         "comment": "Outside New Moon, only Blackborg's day/night tree-root monsters guarantee 2 Fairy Wood at every map difficulty.",
         "item": "e_new_01_quest_spritewood_01",
-        "monsters": ["e_new_02_day_thing_root_01", "e_new_02_night_thing_root_01"],
-        "ranks": ["normal", "monster"],
-        "chance": {"monster": 1.0},
-        "amount": {"monster": [2, 2]},
+        "monsters": [
+          "e_new_02_day_thing_root_01",
+          "e_new_02_night_thing_root_01"
+        ],
+        "ranks": [
+          "normal",
+          "monster"
+        ],
+        "chance": {
+          "monster": 1.0
+        },
+        "amount": {
+          "monster": [
+            2,
+            2
+          ]
+        },
         "require_inactive_events": [
           "newmoon_event_02"
         ],
@@ -404,11 +968,57 @@
         "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["monster"],
-        "chance": {"monster": 1.0},
-        "amount": {"monster": [1, 2]},
+        "ranks": [
+          "monster"
+        ],
+        "chance": {
+          "monster": 1.0
+        },
+        "amount": {
+          "monster": [
+            1,
+            2
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+          "monster": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              10
+            ],
+            [
+              10,
+              15
+            ],
+            [
+              15,
+              20
+            ],
+            [
+              20,
+              30
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -417,11 +1027,57 @@
         "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["elite"],
-        "chance": {"elite": 1.0},
-        "amount": {"elite": [3, 5]},
+        "ranks": [
+          "elite"
+        ],
+        "chance": {
+          "elite": 1.0
+        },
+        "amount": {
+          "elite": [
+            3,
+            5
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+          "elite": [
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              12
+            ],
+            [
+              12,
+              18
+            ],
+            [
+              18,
+              25
+            ],
+            [
+              25,
+              35
+            ],
+            [
+              35,
+              50
+            ],
+            [
+              50,
+              70
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -446,7 +1102,17 @@
             1
           ]
         },
-        "amount_by_difficulty": [225, 450, 675, 900, 1125, 1350, 1575, 1800, 2025],
+        "amount_by_difficulty": [
+          225,
+          450,
+          675,
+          900,
+          1125,
+          1350,
+          1575,
+          1800,
+          2025
+        ],
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
       },
@@ -519,11 +1185,57 @@
         "comment": "New Moon progress from standard mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["monster"],
-        "chance": {"monster": 1.0},
-        "amount": {"monster": [1, 2]},
+        "ranks": [
+          "monster"
+        ],
+        "chance": {
+          "monster": 1.0
+        },
+        "amount": {
+          "monster": [
+            1,
+            2
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "monster": [[1, 1], [1, 2], [2, 3], [3, 5], [5, 8], [8, 10], [10, 15], [15, 20], [20, 30]]
+          "monster": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              10
+            ],
+            [
+              10,
+              15
+            ],
+            [
+              15,
+              20
+            ],
+            [
+              20,
+              30
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -532,11 +1244,57 @@
         "comment": "New Moon progress from champions and other elite mobs. Painful through Infernal III use the supplied table; Normal, Infernal IV and Bloodshed are extrapolated to keep progress increasing by difficulty.",
         "item": "e_new_02_progress_item",
         "active_event": "newmoon_event_02",
-        "ranks": ["elite"],
-        "chance": {"elite": 1.0},
-        "amount": {"elite": [3, 5]},
+        "ranks": [
+          "elite"
+        ],
+        "chance": {
+          "elite": 1.0
+        },
+        "amount": {
+          "elite": [
+            3,
+            5
+          ]
+        },
         "amount_ranges_by_difficulty_by_rank": {
-          "elite": [[2, 3], [3, 5], [5, 8], [8, 12], [12, 18], [18, 25], [25, 35], [35, 50], [50, 70]]
+          "elite": [
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              5,
+              8
+            ],
+            [
+              8,
+              12
+            ],
+            [
+              12,
+              18
+            ],
+            [
+              18,
+              25
+            ],
+            [
+              25,
+              35
+            ],
+            [
+              35,
+              50
+            ],
+            [
+              50,
+              70
+            ]
+          ]
         },
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
@@ -561,7 +1319,17 @@
             1
           ]
         },
-        "amount_by_difficulty": [225, 450, 675, 900, 1125, 1350, 1575, 1800, 2025],
+        "amount_by_difficulty": [
+          225,
+          450,
+          675,
+          900,
+          1125,
+          1350,
+          1575,
+          1800,
+          2025
+        ],
         "scale_chance_with_difficulty": false,
         "scale_stack_amount_with_difficulty": false
       },

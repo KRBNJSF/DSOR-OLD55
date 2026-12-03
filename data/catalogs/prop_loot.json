@@ -1,5 +1,5 @@
 {
-  "note": "Contents of the loot lists named by map StateObjects (_Template_StateObject.LootListId / _Instance_StateObject.LootListId). The retail server owned these lists and the client data only names them, so they are authored here (gameplay/prop_loot.py). Each entry is one roll: 'item' with 'amount' [min, max], or 'per_level' [low, high] = player level times a uniform factor per stack; 'stacks' separate ground objects; 'chance' (default 1). 'map_difficulty_multiplier': true multiplies the rolled amount by map difficulty + 1 (Normal x1, Painful x2). 'event_progress': true drops the current page collectible of every event whose progress applies on the map, for this player. 'event' limits an entry to maps where that event's progress applies. Aliases map event-specific amphora lists onto the three generic tiers by key cost (1 key normal, 5 keys golden, free small).",
+  "note": "Contents of the loot lists named by map StateObjects (_Template_StateObject.LootListId / _Instance_StateObject.LootListId). The retail server owned these lists and the client data only names them, so they are authored here (gameplay/prop_loot.py). Each entry is one roll: 'item' with 'amount' [min, max], 'one_of' for a draw among reward bundles, with optional parallel 'one_of_weights' for relative odds; individual outcomes may also set 'minimum_player_level' and 'maximum_player_level', or 'per_level' [low, high] = player level times a uniform factor per stack; 'stacks' separate ground objects; 'chance' (default 1). 'map_difficulty_multiplier': true multiplies the rolled amount by map difficulty + 1 (Normal x1, Painful x2). 'event_progress': true drops the current page collectible of every event whose progress applies on the map, for this player. 'event' limits an entry to maps where that event's progress applies. Aliases map event-specific amphora lists onto the three generic tiers by key cost (1 key normal, 5 keys golden, free small).",
   "loot_lists": {
     "CHEST_e_bos_NORMAL": {
       "comment": "Defeat the Undefeatable: The Undefeatable Chest (1 Key of Defeat). Wiki 'Possible Rewards': gold, Draken, Andermant, gems, pets, costumes, mounts, emotes, essences, a difficulty-scaled Draken Core, the Relentlessness/Vanquisher runes, Gold-embroidered Silk Fabric (absent from the R225 item table) and equipment.",
@@ -404,9 +404,4011 @@
           "amount": [10, 10]
         }
       ]
+    },
+    "e_anniversary_egg": {
+      "comment": "Mysterious Anniversary Egg: guaranteed current progress plus one weighted loot outcome. The 2019 wiki lists the outcomes but gives no odds; chosen weights total 100.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 3
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 10
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_arena_key_01",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_ammunition_magic",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_ammunition_rare",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_ammunition_epic",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_red",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_blue",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_green",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_yellow",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_pink",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firework_battery_purple",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_fireworks_normal",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_firecracker",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "lootbox_gems_c",
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "lootbox_gems_a",
+                "amount": 1
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30,
+            10,
+            5,
+            5,
+            3,
+            2,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            3,
+            2
+          ]
+        },
+        {
+          "event_progress": true,
+          "event": "anniversary_event",
+          "amount": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_duria": {
+      "comment": "Golden Pinata in Duria: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_b",
+            "gem_cyanit_b",
+            "gem_diamond_b",
+            "gem_onyx_b",
+            "gem_ruby_b",
+            "gem_sapphire_b"
+          ],
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_ammunition_magic",
+          "amount": 2000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 8
+        },
+        {
+          "item": "respawn_soulguardian_2",
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_norselands": {
+      "comment": "Golden Pinata in Norselands: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_c",
+            "gem_cyanit_c",
+            "gem_diamond_c",
+            "gem_onyx_c",
+            "gem_ruby_c",
+            "gem_sapphire_c"
+          ],
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_ammunition_magic",
+          "amount": 3000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 8
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_ellonidos": {
+      "comment": "Golden Pinata in Ellonidos: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_d",
+            "gem_cyanit_d",
+            "gem_diamond_d",
+            "gem_onyx_d",
+            "gem_ruby_d",
+            "gem_sapphire_d"
+          ],
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_ammunition_rare",
+          "amount": 2000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 8
+        },
+        {
+          "item": "respawn_soulguardian_2",
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_myrdosch": {
+      "comment": "Golden Pinata in Myrdosch: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_e",
+            "gem_cyanit_e",
+            "gem_diamond_e",
+            "gem_onyx_e",
+            "gem_ruby_e",
+            "gem_sapphire_e"
+          ],
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_ammunition_rare",
+          "amount": 4000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 12
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_lortac": {
+      "comment": "Golden Pinata in Lortac: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_e",
+            "gem_cyanit_e",
+            "gem_diamond_e",
+            "gem_onyx_e",
+            "gem_ruby_e",
+            "gem_sapphire_e"
+          ],
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_ammunition_epic",
+          "amount": 2000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 16
+        },
+        {
+          "item": "respawn_soulguardian_2",
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_qaizah": {
+      "comment": "Golden Pinata in Qaizah: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_e",
+            "gem_cyanit_e",
+            "gem_diamond_e",
+            "gem_onyx_e",
+            "gem_ruby_e",
+            "gem_sapphire_e"
+          ],
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_ammunition_epic",
+          "amount": 4000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 18
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_golden_pinata_main_cardhun": {
+      "comment": "Golden Pinata in Cardhun: guaranteed regional rewards and a 10% jackpot roll. Jackpot weights are [5, 15, 10, 20, 10, 20, 20] per 100 rolls, tuned because the 2019 wiki gives no odds.",
+      "entries": [
+        {
+          "item_options": [
+            "gem_amethyst_e",
+            "gem_cyanit_e",
+            "gem_diamond_e",
+            "gem_onyx_e",
+            "gem_ruby_e",
+            "gem_sapphire_e"
+          ],
+          "amount": 10
+        },
+        {
+          "item": "e_anniversary_ammunition_epic",
+          "amount": 5000
+        },
+        {
+          "item": "e_anniversary_arena_key_01",
+          "amount": 5
+        },
+        {
+          "item": "e_anniversary_truncheon",
+          "amount": 20
+        },
+        {
+          "item": "e_anniversary_cot",
+          "amount": 250
+        },
+        {
+          "chance": 0.1,
+          "one_of": [
+            [
+              {
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_anniversary"
+                  ],
+                  "mage": [
+                    "mage_unique_shoulders_anniversary"
+                  ],
+                  "ranger": [
+                    "ranger_unique_shoulders_anniversary"
+                  ],
+                  "dwarf": [
+                    "dwarf_unique_shoulders_anniversary"
+                  ]
+                },
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "money_vc_gold",
+                "amount": 2000
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 1000
+              },
+              {
+                "item": "money_rc",
+                "amount": 2000
+              }
+            ],
+            [
+              {
+                "item": "pet_meanie_squire_02_uncommon",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item": "lootbox_runes_00",
+                "amount": 5
+              }
+            ],
+            [
+              {
+                "item": "costume_anniversary_dragon_blue_01",
+                "amount": 1
+              },
+              {
+                "item": "e_chr_2012_event_currency",
+                "amount": 500
+              }
+            ],
+            [
+              {
+                "item_options": [
+                  "gem_amethyst_g",
+                  "gem_cyanit_g",
+                  "gem_diamond_g",
+                  "gem_onyx_g",
+                  "gem_ruby_g",
+                  "gem_sapphire_g"
+                ],
+                "amount": 3
+              },
+              {
+                "item_options": [
+                  "gem_amethyst_h",
+                  "gem_cyanit_h",
+                  "gem_diamond_h",
+                  "gem_onyx_h",
+                  "gem_ruby_h",
+                  "gem_sapphire_h"
+                ],
+                "amount": 1
+              }
+            ],
+            [
+              {
+                "item": "e_anniversary_cot",
+                "amount": 777
+              }
+            ]
+          ],
+          "one_of_weights": [
+            5,
+            15,
+            10,
+            20,
+            10,
+            20,
+            20
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_alchemist_pinata_main": {
+      "comment": "Alchemist Pinata: one random item from the adjacent R225 alchemist_hub_duria merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_common"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_epic"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_magic"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_rare"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_health_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_health_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_health_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_resource_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_resource_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_large_resource_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_health_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_health_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_health_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_resource_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_resource_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "buff_small_resource_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_health_rarity_01",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_health_rarity_02",
+                "minimum_player_level": 40
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_health_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_resource_rarity_01",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_resource_rarity_02",
+                "minimum_player_level": 40
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_combined_resource_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_regeneration_rarity_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_regeneration_rarity_02",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_regeneration_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_restore_rarity_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_restore_rarity_02",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_health_restore_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_regeneration_rarity_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_regeneration_rarity_02",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_regeneration_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_restore_rarity_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_restore_rarity_02",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "potion_resource_restore_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_health_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_health_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_health_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_resource_increase_rarity_01",
+                "minimum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_resource_increase_rarity_02",
+                "minimum_player_level": 25
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "tonic_resource_increase_rarity_03",
+                "minimum_player_level": 50
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30.0,
+            4.0,
+            12.0,
+            8.0,
+            20.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_equipment_pinata_main": {
+      "comment": "Equipment Pinata: one random item from the adjacent R225 equip_hub_duria merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_boots_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_gloves_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_helmet_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_lh_absorber_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_rh_pistol_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_shoulders_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_torso_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "lockpick"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_boots_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_gloves_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_helmet_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_lh_orb_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_rh_staff_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_shoulders_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_torso_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "misc_resurrect_partymember_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_boots_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_gloves_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_helmet_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_lh_defensequiver_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_rh_longbow_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_shoulders_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_torso_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "respawn_soulguardian_1"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "respawn_soulguardian_2"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "sale_bundle_equipment_duria",
+                "maximum_player_level": 20
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "scaling_dungeon_boss_key_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_boots_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_gloves_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_helmet_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_lh_shield_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_rh_mace_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_region_duria_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_torso_region_duria_set"
+                  ]
+                }
+              }
+            ]
+          ],
+          "one_of_weights": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_essences_pinata_main": {
+      "comment": "Essences Pinata: one random item from the adjacent R225 essence_hub_all merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_common"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_epic"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_magic"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_rare"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "ammunition_damage_uncommon"
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30.0,
+            4.0,
+            12.0,
+            8.0,
+            20.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_gambler_pinata_main": {
+      "comment": "Gambler Pinata: one random item from the adjacent R225 gambler_trader_hub_all merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "all_class_all_equip_epic_01",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "all_class_all_equip_rare_01",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_jester_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_jester_02_bw"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_jester_03_pink"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_backitem_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_boots_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_gloves_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_helmet_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_shoulders_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_torso_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_coin_toss"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_coconut_mount_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_andermagic"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_fire"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_ice"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_lightning"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_physical"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_guardian_poison"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_meanie_carrier_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_backitem_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_boots_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_gloves_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_helmet_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_shoulders_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_torso_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "melt_tool_7d"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_chicken_aviation_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_dark_rabbit"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_goat_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_phoenix"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_backitem_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_boots_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_gloves_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_helmet_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_shoulders_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_torso_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_gem_crafting_i_magic_unlock_01",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_gem_crafting_i_uncommon_unlock_01",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_jewel_crafting",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_pet_melting",
+                "minimum_player_level": 15
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_armor_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_attackspeed_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_cooldown_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_faster_run_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "unique_item_upgrade_dwarf"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "unique_item_upgrade_mage"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "unique_item_upgrade_ranger"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "unique_item_upgrade_warrior"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_backitem_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_boots_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_gloves_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_helmet_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_legendary_king_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_torso_legendary_king_set"
+                  ]
+                }
+              }
+            ]
+          ],
+          "one_of_weights": [
+            4.0,
+            8.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            20.0,
+            20.0,
+            20.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_gem_pinata_main": {
+      "comment": "Garnet Pinata: one random gem from the jeweler stock. Relative weights by gem tier A-F are 48:26:14:7:3:1; this favors common gems while leaving top tiers possible.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_a"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_b"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_c"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_d",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_e",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_amethyst_f",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_a"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_b"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_c"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_d",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_e",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_cyanit_f",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_a"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_b"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_c"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_d",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_e",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_diamond_f",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_a"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_b"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_c"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_d",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_e",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_onyx_f",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_a"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_b"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_c"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_d",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_e",
+                "minimum_player_level": 30
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "gem_ruby_f",
+                "minimum_player_level": 30
+              }
+            ]
+          ],
+          "one_of_weights": [
+            48.0,
+            26.0,
+            14.0,
+            7.0,
+            3.0,
+            1.0,
+            48.0,
+            26.0,
+            14.0,
+            7.0,
+            3.0,
+            1.0,
+            48.0,
+            26.0,
+            14.0,
+            7.0,
+            3.0,
+            1.0,
+            48.0,
+            26.0,
+            14.0,
+            7.0,
+            3.0,
+            1.0,
+            48.0,
+            26.0,
+            14.0,
+            7.0,
+            3.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_gnob_pinata_main": {
+      "comment": "Gnob Pinata: one random item from Gnob's persistent merchant stock. The wiki says the adjacent merchant shop supplies its items; rarity is used as a relative weight and other event-only Gnob stock is omitted.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "all_unique_amulet_dragonsilver_set"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "all_unique_ring_01_dragonsilver_set"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "all_unique_ring_02_dragonsilver_set"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_matador_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_white_mage_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_boots_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_gloves_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_helmet_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_lh_absorber_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_rh_pistol_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_shoulders_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_torso_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_bos_01_epic_mount_dragon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_bos_02_taunt_emote_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_bos_02_unique_gem_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_hal_01_pet_skull_halloween"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_ide_01_mount_viscanium_horse_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_merchant_epicmount_pig_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_sar_01_unique_mount_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_sar_chest_key"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "elemental_dungeon_key"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_pig_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "event_identify_drop_mount_terror_horse_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_boots_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_gloves_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_helmet_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_lh_orb_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_rh_staff_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_shoulders_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_torso_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_viscanium_horse_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_prof_jullov_01_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_boots_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_gloves_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_helmet_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_lh_defensequiver_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_rh_longbow_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_shoulders_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_torso_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_jewel_crafting",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_blockstrength_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_crit_damage_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_damage_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_hitpoints_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_resistance_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "unique_item_upgrade_dwarf"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "unique_item_upgrade_mage"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "unique_item_upgrade_ranger"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "unique_item_upgrade_warrior"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_boots_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_gloves_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_helmet_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_lh_shield_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_rh_mace_gnob"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_dark_armor_set"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_torso_dark_armor_set"
+                  ]
+                }
+              }
+            ]
+          ],
+          "one_of_weights": [
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            20.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_tailor_pinata_main": {
+      "comment": "Tailor Pinata: one random item from the adjacent R225 tailor_hub_all merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "costume_american_native_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_female_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_polar_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_rabbit_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_recon_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_silver_viscanium_armor"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_skeleton_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_spaniard_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_turk_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_vampire_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_sar_01_costume_antonia_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_bow_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_handkiss_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_laughing_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_meanie_throw_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_wave_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "vanity_juggle_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "vanity_spit_fire_01"
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0
+          ]
+        }
+      ]
+    },
+    "chest_e_anniversary_tamer_pinata_main": {
+      "comment": "Tamer Pinata: one random item from the adjacent R225 mount_trader_hub_all merchant stock. The wiki names the merchant shop as the source but gives no odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "e_sar_04_mount_terror_horse_red"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_sar_pet_kraken"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "e_tow_01_mount_terror_horse_blue"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_alpaca_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_gorilla_grey"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_lizard_green"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_mantis_green"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_ostrich_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_ram_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_snake_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_steambike_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_toad_green"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_walrus_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_warthog_brown"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_zebra_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "event_merchant_mount_uncommon_horse_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_common_horse_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_common_horse_03"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_horse_communitymod_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_uncommon_horse_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "mount_uncommon_horse_03"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_bat_meanie"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_bomb"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_chicken_white"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_dragon_joygame"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_filbur"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_frogman"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_jindo_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_meanie"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_meanie_squire_02_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_pixie_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_rabbit"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_raptor_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_raven"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_redhair_harpy_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_turtle_uncommon"
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30.0,
+            20.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0,
+            20.0
+          ]
+        }
+      ]
+    },
+    "e_anniversary_premium_pinata": {
+      "comment": "Premium Pinata: one random item from the regular Privileged stock of the R225 Premium Trader. The wiki does not publish its odds; merchant rarity is used as a relative weight.",
+      "entries": [
+        {
+          "one_of": [
+            [
+              {
+                "amount": 1,
+                "item": "costume_skeleton_02"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "costume_skeleton_03"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_2h_rifle_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_lh_wrench_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "dwarf": [
+                    "dwarf_unique_shoulders_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "elemental_dungeon_key"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "emote_psy"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_indian_rhino_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "epicmount_scorpion_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_2h_staff_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_lh_book_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "mage": [
+                    "mage_unique_shoulders_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_fat_demon_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_fennec"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_raptor_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "pet_rooster_uncommon"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_2h_bow_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_lh_offensequiver_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "ranger": [
+                    "ranger_unique_shoulders_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "recipe_jewel_crafting",
+                "minimum_player_level": 55
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item": "unique_gem_wisdom_find_01"
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_2h_mace_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_lh_shield_premium_01"
+                  ]
+                }
+              }
+            ],
+            [
+              {
+                "amount": 1,
+                "item_options_by_class": {
+                  "warrior": [
+                    "warrior_unique_shoulders_premium_01"
+                  ]
+                }
+              }
+            ]
+          ],
+          "one_of_weights": [
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            20.0,
+            1.0,
+            20.0,
+            20.0,
+            1.0,
+            1.0,
+            1.0,
+            30.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_atlantis": {
+      "comment": "Anniversary Arena final chest for Atlantis: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_atlantis_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_dragan": {
+      "comment": "Anniversary Arena final chest for Dragan: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_dragan_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_duria": {
+      "comment": "Anniversary Arena final chest for Duria: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_duria_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_halloween": {
+      "comment": "Anniversary Arena final chest for Halloween: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_halloween_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_helios": {
+      "comment": "Anniversary Arena final chest for Helios: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_helios_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_lortac": {
+      "comment": "Anniversary Arena final chest for Lortac: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_lortac_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_myrdosch": {
+      "comment": "Anniversary Arena final chest for Myrdosch: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_myrdosch_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_norselands": {
+      "comment": "Anniversary Arena final chest for Norselands: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_norselands_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_qaizah": {
+      "comment": "Anniversary Arena final chest for Qaizah: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_qaizah_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_xmas": {
+      "comment": "Anniversary Arena final chest for Xmas: its Forfeit Chest count follows Normal through Infernal IV; each inventory chest grants 30 progress. The server guarantees regional raw material, Key of Prowess x1..4, Wisdom, Crystal of Truth, reduced Essence of Vigor, two direct Simple Gems, and difficulty-scaled copper/silver/gold and coin stacks. Forfeit Chest count is 1..8; exact retail odds are unpublished.",
+      "entries": [
+        {
+          "item": "e_anniversary_progress_chest_xmas_00",
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_random": {
+        "comment": "Generic Anniversary Arena final chest: choose one regional Forfeit Chest at random; count follows Normal through Infernal IV. The wiki says the non-generic arena chips have a minor chance to drop from chests in this arena version; modeled as a 1% roll for one of the 10 region/event chips, each equally likely.",
+      "entries": [
+          {
+            "item_options": [
+              "e_anniversary_arena_key_01_duria",
+              "e_anniversary_arena_key_01_norselands",
+              "e_anniversary_arena_key_01_atlantis",
+              "e_anniversary_arena_key_01_myrdosch",
+              "e_anniversary_arena_key_01_lortac",
+              "e_anniversary_arena_key_01_qaizah",
+              "e_anniversary_arena_key_01_helios",
+              "e_anniversary_arena_key_01_halloween",
+              "e_anniversary_arena_key_01_dragan",
+              "e_anniversary_arena_key_01_xmas"
+            ],
+            "chance": 0.01,
+            "amount": 1
+          },
+        {
+          "item_options": [
+            "e_anniversary_progress_chest_atlantis_00",
+            "e_anniversary_progress_chest_dragan_00",
+            "e_anniversary_progress_chest_duria_00",
+            "e_anniversary_progress_chest_halloween_00",
+            "e_anniversary_progress_chest_helios_00",
+            "e_anniversary_progress_chest_lortac_00",
+            "e_anniversary_progress_chest_myrdosch_00",
+            "e_anniversary_progress_chest_norselands_00",
+            "e_anniversary_progress_chest_qaizah_00",
+            "e_anniversary_progress_chest_xmas_00"
+          ],
+          "amount_by_difficulty": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        }
+      ]
+    },
+    "chest_lootlist_anniversary_main_guardian": {
+      "comment": "Anniversary Arena smaller chest. Two class/level-eligible Rare items with selected-region appearance, reduced Essence of Vigor, two direct Flawed Gems, copper/silver/gold and coin stacks; 20% regional material, 20% Wisdom, 10% Key of Prowess, and 25% Crystal of Truth rolls. Exact retail odds are unpublished.",
+      "entries": []
+    },
+    "chest_lootlist_anniversary_main_champion": {
+      "comment": "Anniversary Arena smaller chest. Two class/level-eligible Rare items with selected-region appearance, reduced Essence of Vigor, two direct Flawed Gems, copper/silver/gold and coin stacks; 20% regional material, 20% Wisdom, 10% Key of Prowess, and 25% Crystal of Truth rolls. Exact retail odds are unpublished.",
+      "entries": []
+    },
+    "chest_lootlist_anniversary_main_leader": {
+      "comment": "Anniversary Arena smaller chest. Two class/level-eligible Rare items with selected-region appearance, reduced Essence of Vigor, two direct Flawed Gems, copper/silver/gold and coin stacks; 20% regional material, 20% Wisdom, 10% Key of Prowess, and 25% Crystal of Truth rolls. Exact retail odds are unpublished.",
+      "entries": []
     }
   },
   "aliases": {
+    "e_anniversary_golden_pinata": "chest_e_anniversary_golden_pinata_main_duria",
     "CHEST_amphora_MAIN": "CHEST_amphora_normal_MAIN",
     "e_ful_01_event_chest": "CHEST_amphora_normal_MAIN",
     "e_new_01_event_chest_01_A": "CHEST_amphora_normal_MAIN",
@@ -457,21 +4459,6 @@
   "source_release": "release261 data catalog",
   "unmodeled_loot_lists": [
     "a0003_common_lootlist",
-    "chest_e_anniversary_alchemist_pinata_main",
-    "chest_e_anniversary_equipment_pinata_main",
-    "chest_e_anniversary_essences_pinata_main",
-    "chest_e_anniversary_gambler_pinata_main",
-    "chest_e_anniversary_gem_pinata_main",
-    "chest_e_anniversary_gnob_pinata_main",
-    "chest_e_anniversary_golden_pinata_main_cardhun",
-    "chest_e_anniversary_golden_pinata_main_duria",
-    "chest_e_anniversary_golden_pinata_main_ellonidos",
-    "chest_e_anniversary_golden_pinata_main_lortac",
-    "chest_e_anniversary_golden_pinata_main_myrdosch",
-    "chest_e_anniversary_golden_pinata_main_norselands",
-    "chest_e_anniversary_golden_pinata_main_qaizah",
-    "chest_e_anniversary_tailor_pinata_main",
-    "chest_e_anniversary_tamer_pinata_main",
     "chest_e_bos_golden",
     "chest_e_bos_normal",
     "chest_e_chr_calendar_present_01",
@@ -510,20 +4497,6 @@
     "chest_h0009_room_treasure_chest_golden",
     "chest_h0009_room_treasure_chest_normal",
     "chest_lootlist_amphora_ed",
-    "chest_lootlist_anniversary_main_atlantis",
-    "chest_lootlist_anniversary_main_champion",
-    "chest_lootlist_anniversary_main_dragan",
-    "chest_lootlist_anniversary_main_duria",
-    "chest_lootlist_anniversary_main_guardian",
-    "chest_lootlist_anniversary_main_halloween",
-    "chest_lootlist_anniversary_main_helios",
-    "chest_lootlist_anniversary_main_leader",
-    "chest_lootlist_anniversary_main_lortac",
-    "chest_lootlist_anniversary_main_myrdosch",
-    "chest_lootlist_anniversary_main_norselands",
-    "chest_lootlist_anniversary_main_qaizah",
-    "chest_lootlist_anniversary_main_random",
-    "chest_lootlist_anniversary_main_xmas",
     "chest_lootlist_clover",
     "chest_lootlist_clover_event",
     "chest_lootlist_clover_normal",
@@ -545,9 +4518,6 @@
     "chest_pw_run",
     "chest_pw_run_gold",
     "dest_i0000_main",
-    "e_anniversary_egg",
-    "e_anniversary_golden_pinata",
-    "e_anniversary_premium_pinata",
     "e_bos_02_golden_chest_main",
     "e_bos_02_normal_chest_main",
     "e_chr_2012_loot_stateobject",

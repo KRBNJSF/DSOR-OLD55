@@ -29,6 +29,19 @@ from dso_server.runtime import resident_content
 
 
 @dataclass(frozen=True)
+class PropLootChoice:
+    """One reward inside an alternative result bundle."""
+
+    item_id: str
+    item_options: tuple[str, ...]
+    item_options_by_class: Mapping[str, tuple[str, ...]]
+    amount: tuple[int, int]
+    stacks: int
+    minimum_player_level: int
+    maximum_player_level: int
+
+
+@dataclass(frozen=True)
 class PropLootEntry:
     """One roll of a chest loot list.
 
@@ -58,6 +71,8 @@ class PropLootEntry:
     item_options: tuple[str, ...] = ()
     active_event_id: str = ""
     map_difficulty_tier: bool = False
+    choice_options: tuple[tuple[PropLootChoice, ...], ...] = ()
+    choice_weights: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,14 +115,85 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
                 f"prop loot class options for {class_name!r} cannot be empty"
             )
         class_options[str(class_name).casefold()] = options
+    raw_choices = entry.get("one_of", ())
+    choice_options = []
+    for outcome in raw_choices:
+        if not isinstance(outcome, list) or not outcome:
+            raise ValueError(
+                f"prop loot one_of result in {list_id!r} must be a non-empty list"
+            )
+        rewards = []
+        for raw_reward in outcome:
+            if not isinstance(raw_reward, Mapping):
+                raise ValueError(
+                    f"prop loot one_of rewards in {list_id!r} must be objects"
+                )
+            reward_item = str(raw_reward.get("item") or "").strip()
+            reward_options = tuple(
+                str(value).strip()
+                for value in raw_reward.get("item_options", ())
+                if str(value).strip()
+            )
+            reward_class_options = {
+                str(name).casefold(): tuple(
+                    str(value).strip() for value in values if str(value).strip()
+                )
+                for name, values in dict(
+                    raw_reward.get("item_options_by_class") or {}
+                ).items()
+            }
+            if sum(bool(value) for value in (
+                reward_item, reward_options, reward_class_options,
+            )) != 1:
+                raise ValueError(
+                    f"prop loot one_of reward in {list_id!r} needs exactly one "
+                    "of item, item_options, or item_options_by_class"
+                )
+            reward_low, reward_high = _range(
+                raw_reward.get("amount", 1), "one_of amount", minimum=1,
+            )
+            minimum_player_level = max(
+                1, int(raw_reward.get("minimum_player_level", 1)),
+            )
+            maximum_player_level = max(
+                0, int(raw_reward.get("maximum_player_level", 60)),
+            )
+            if maximum_player_level and minimum_player_level > maximum_player_level:
+                raise ValueError(
+                    f"prop loot one_of level range in {list_id!r} is invalid"
+                )
+            rewards.append(PropLootChoice(
+                item_id=reward_item,
+                item_options=reward_options,
+                item_options_by_class=MappingProxyType(reward_class_options),
+                amount=(int(reward_low), int(reward_high)),
+                stacks=max(1, int(raw_reward.get("stacks", 1))),
+                minimum_player_level=minimum_player_level,
+                maximum_player_level=maximum_player_level,
+            ))
+        choice_options.append(tuple(rewards))
+    raw_choice_weights = entry.get("one_of_weights")
+    if raw_choice_weights is None:
+        choice_weights = (1.0,) * len(choice_options)
+    else:
+        choice_weights = tuple(float(value) for value in raw_choice_weights)
+        if len(choice_weights) != len(choice_options) or any(
+            not math.isfinite(value) or value <= 0.0
+            for value in choice_weights
+        ):
+            raise ValueError(
+                f"prop loot one_of_weights in {list_id!r} must contain one "
+                "positive finite weight per outcome"
+            )
     if not item_id and class_options:
         item_id = next(iter(class_options.values()))[0]
     if not item_id and item_options:
         item_id = item_options[0]
-    if event_progress == bool(item_id):
+    has_item_source = bool(item_id or class_options or item_options)
+    if sum((event_progress, has_item_source, bool(choice_options))) != 1:
         raise ValueError(
-            f"prop loot list {list_id!r}: an entry names exactly one of "
-            "'item' or 'event_progress'"
+            f"prop loot list {list_id!r}: an entry needs exactly one of "
+            "'item', 'event_progress', or 'one_of'"
         )
     per_level = None
     if "per_level" in entry:
@@ -134,6 +220,8 @@ def _parse_entry(list_id: str, entry: Mapping[str, object]) -> PropLootEntry:
         item_options=item_options,
         active_event_id=str(entry.get("active_event") or "").strip().casefold(),
         map_difficulty_tier=bool(entry.get("map_difficulty_tier", False)),
+        choice_options=tuple(choice_options),
+        choice_weights=choice_weights,
     )
 
 
@@ -225,6 +313,45 @@ def roll_prop_loot(
                     for collectibles in event_collectibles.values()
                     for item_id in collectibles
                 )
+        elif entry.choice_options:
+            eligible = [
+                (outcome, weight)
+                for outcome, weight in zip(
+                    entry.choice_options, entry.choice_weights,
+                )
+                if all(
+                    choice.minimum_player_level <= level
+                    and (
+                        not choice.maximum_player_level
+                        or level <= choice.maximum_player_level
+                    )
+                    and (
+                        not choice.item_options_by_class
+                        or str(class_name).casefold()
+                        in choice.item_options_by_class
+                    )
+                    for choice in outcome
+                )
+            ]
+            if not eligible:
+                continue
+            outcomes, weights = zip(*eligible)
+            outcome = rng.choices(outcomes, weights=weights, k=1)[0]
+            for choice in outcome:
+                if choice.item_options:
+                    item_id = rng.choice(choice.item_options)
+                elif choice.item_options_by_class:
+                    options = choice.item_options_by_class.get(
+                        str(class_name).casefold(), (),
+                    )
+                    if not options:
+                        continue
+                    item_id = rng.choice(options)
+                else:
+                    item_id = choice.item_id
+                for _stack in range(choice.stacks):
+                    result.append((item_id, rng.randint(*choice.amount)))
+            continue
         else:
             if entry.item_options:
                 item_id = rng.choice(entry.item_options)

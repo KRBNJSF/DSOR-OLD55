@@ -664,6 +664,165 @@ _DTU_SUPERCHEST_JEWELS = (
 _DTU_SUPERCHEST_JEWEL_IDS = frozenset(
     value.casefold() for value in _DTU_SUPERCHEST_JEWELS
 )
+_ANNIVERSARY_ARENA_EQUIPMENT_LOOT_LISTS = frozenset({
+    "chest_lootlist_anniversary_main_guardian",
+    "chest_lootlist_anniversary_main_champion",
+    "chest_lootlist_anniversary_main_leader",
+})
+_ANNIVERSARY_PROGRESS_REGIONS = (
+    "duria", "norselands", "atlantis", "myrdosch", "lortac",
+    "qaizah", "helios", "halloween", "dragan", "xmas",
+)
+_ANNIVERSARY_ARENA_MAP = "e_anniversary_arena_01"
+_ANNIVERSARY_ARENA_REGION_ALIASES = {
+    "duria": ("duria",),
+    "norselands": ("norselands",),
+    "atlantis": ("atlantis",),
+    "myrdosch": ("myrdosch", "myrdosh"),
+    "lortac": ("lortac",),
+    "qaizah": ("qaizah",),
+    "helios": ("helios",),
+    "halloween": ("halloween", "ghostfestival"),
+    "dragan": ("dragan",),
+    "xmas": ("xmas", "winter", "solstice"),
+}
+_ANNIVERSARY_ARENA_RAW_MATERIALS = {
+    "duria": "ore_duria",
+    "norselands": "ore_norselands",
+    "atlantis": "ore_atlantis",
+    "myrdosch": "ore_myrdosch",
+    "lortac": "ore_lortac",
+    "qaizah": "ore_qaizah",
+    "helios": "ore_atlantis",
+    "halloween": "pw_crafting_core_draken",
+    "dragan": "pw_crafting_core_draken",
+    "xmas": "pw_crafting_core_draken",
+}
+_ANNIVERSARY_ARENA_GEM_COLORS = (
+    "amethyst", "cyanit", "diamond", "onyx", "ruby", "sapphire",
+)
+_ANNIVERSARY_ARENA_EQUIPMENT_REGIONS = {
+    "duria": ("Duria", "Duria_01", "Duria_02"),
+    "norselands": ("Norselands",),
+    "atlantis": ("Atlantis", "Atlantis_Vulcano"),
+    "myrdosch": ("Myrdosch", "Myrdosh"),
+    "lortac": (
+        "lortac", "lortac_01", "lortac_fire", "lortac_ice",
+        "lortac_water",
+    ),
+    "qaizah": ("qaizah",),
+    "helios": (
+        "Schattenmeer", "NewmoonMagotina", "NewmoonKarabossa",
+        "FullmoonBloodmage",
+    ),
+    "halloween": ("Halloween", "HalloweenChallenge"),
+    "dragan": ("boss_dragan", "event_dragan"),
+    "xmas": ("e_chr", "boss_kranparus", "boss_wendigo"),
+}
+
+
+def _anniversary_arena_region_for_session(session, map_id: str) -> str:
+    if map_key(map_id) != _ANNIVERSARY_ARENA_MAP:
+        return ""
+    aliases = " ".join((
+        str(map_id or ""),
+        str(getattr(session, "gameplay_map_access_id", "") or ""),
+        str(getattr(session, "gameplay_map_access_group_id", "") or ""),
+    )).casefold()
+    normalized = re.sub(r"[^a-z0-9]", "", aliases)
+    for region in _ANNIVERSARY_PROGRESS_REGIONS:
+        if any(
+            re.sub(r"[^a-z0-9]", "", alias) in normalized
+            for alias in _ANNIVERSARY_ARENA_REGION_ALIASES[region]
+        ):
+            return region
+    return "random"
+
+
+def _anniversary_arena_signal_region(signal_id: str) -> str:
+    prefix = "e_anniversary_arena_"
+    value = str(signal_id or "").casefold()
+    if not value.startswith(prefix):
+        return ""
+    tail = value[len(prefix):]
+    for region in ("random", *_ANNIVERSARY_PROGRESS_REGIONS):
+        if (
+            tail == f"{region}_start_signal"
+            or tail.startswith(f"{region}_wave_")
+            or tail == f"{region}_reward_start_signal"
+        ):
+            return region
+    return ""
+
+
+def _anniversary_arena_banner_region(definition) -> str:
+    instance_id = str(getattr(definition, "instance_id", "") or "").casefold()
+    prefix = "e_anniversary_monsterwave_"
+    if not instance_id.startswith(prefix):
+        return ""
+    region = instance_id[len(prefix):]
+    return region if region in {"random", *_ANNIVERSARY_PROGRESS_REGIONS} else ""
+
+
+def _anniversary_arena_raw_material(region: str, difficulty: int) -> str:
+    item_id = _ANNIVERSARY_ARENA_RAW_MATERIALS.get(str(region).casefold(), "")
+    if item_id.startswith("ore_"):
+        difficulty = max(0, min(7, int(difficulty)))
+        tier = 1 if difficulty <= 1 else 2 if difficulty <= 3 else 3
+        return f"{item_id}_rarity_{tier:02d}"
+    return item_id
+
+
+def _anniversary_arena_bonus_rewards(
+        region: str, difficulty: int, *, main_chest: bool,
+) -> list[tuple[str, int]]:
+    """Build the region loot bundle; retail publishes no exact chest odds."""
+
+    rng = random.SystemRandom()
+    difficulty = max(0, min(7, int(difficulty)))
+    material_id = _anniversary_arena_raw_material(region, difficulty)
+    rewards = []
+    if main_chest:
+        # The Legendary chest guarantees its regional material, progress box,
+        # and a difficulty-scaled Key of Prowess. Keep essence modest while
+        # giving two actual gems instead of an unopened gem bag.
+        if material_id:
+            rewards.append((material_id, 1 + difficulty // 2))
+        rewards.extend((
+            ("scaling_dungeon_boss_key_01", 1 + difficulty // 2),
+            ("money_gc", rng.randint(500, 1_000) * (difficulty + 1)),
+            ("e_anniversary_cot", rng.randint(3, 8)),
+            ("e_anniversary_ammunition_magic", 250 + 50 * difficulty),
+            ("money_vc", rng.randint(1_500, 3_000) * (difficulty + 1)),
+            ("money_vc_gold", 1 + difficulty // 3),
+            ("money_vc_silver", 10 + 5 * difficulty),
+            ("money_vc_copper", 50 + 25 * difficulty),
+        ))
+        rewards.extend(
+            (f"gem_{color}_c", 1)
+            for color in rng.sample(_ANNIVERSARY_ARENA_GEM_COLORS, 2)
+        )
+    else:
+        if material_id and rng.random() < 0.20:
+            rewards.append((material_id, rng.randint(1, 2)))
+        if rng.random() < 0.20:
+            rewards.append(("money_gc", rng.randint(100, 300) * (difficulty + 1)))
+        if rng.random() < 0.10:
+            rewards.append(("scaling_dungeon_boss_key_01", 1))
+        if rng.random() < 0.25:
+            rewards.append(("e_anniversary_cot", rng.randint(1, 3)))
+        rewards.extend((
+            ("e_anniversary_ammunition_magic", rng.randint(50, 100) * (difficulty + 1)),
+            ("money_vc", rng.randint(250, 500) * (difficulty + 1)),
+            ("money_vc_gold", 1),
+            ("money_vc_silver", 2 + 2 * difficulty),
+            ("money_vc_copper", 10 + 10 * difficulty),
+        ))
+        rewards.extend(
+            (f"gem_{color}_a", 1)
+            for color in rng.sample(_ANNIVERSARY_ARENA_GEM_COLORS, 2)
+        )
+    return rewards
 
 
 _CHRISTMAS_CHALLENGE_MAPS = frozenset({
@@ -821,6 +980,13 @@ def _prop_state_for_viewer(viewer: Session, state: PropRuntimeState) -> PropRunt
     """Return this player's view of an individually used prop."""
 
     definition = state.definition
+    anniversary_claim_key = _anniversary_golden_pinata_claim_key(
+        viewer, definition,
+    )
+    if anniversary_claim_key and getattr(
+        viewer, "gameplay_timed_offer_purchases", {},
+    ).get(anniversary_claim_key, 0):
+        return PropRuntimeState(definition, PROP_STATE_USED)
     if not definition.individual_usage:
         return state
     claim_key = _winter_present_claim_key(viewer, definition)
@@ -884,6 +1050,125 @@ def _winter_present_claim_key(viewer: Session, definition) -> str:
         else f"event-{int(event.event_id)}"
     )
     return f"event-prop:christmas_2012:{run_id}:e_chr_big_present_01"
+
+
+_ANNIVERSARY_GOLDEN_JACKPOT_REWARD_KEYS = (
+    "pauldrons",
+    "gold_squire",
+    "celestial_dragon",
+)
+_ANNIVERSARY_GOLDEN_JACKPOT_SHOULDER_ITEMS = frozenset({
+    "warrior_unique_shoulders_anniversary",
+    "mage_unique_shoulders_anniversary",
+    "ranger_unique_shoulders_anniversary",
+    "dwarf_unique_shoulders_anniversary",
+})
+
+
+def _anniversary_event_claim_prefix(viewer: Session) -> str:
+    """Shared per-character key prefix for the active Anniversary run."""
+
+    catalog = getattr(viewer, "gameplay_event_catalog", None)
+    if catalog is None:
+        return ""
+    now = datetime.now(timezone.utc)
+    event = next((
+        scheduled for scheduled in catalog.events
+        if scheduled.template.resource_id.casefold() == "anniversary_event"
+        and scheduled.active_at(now)
+    ), None)
+    if event is None:
+        return ""
+    run_id = (
+        event.starts_at.isoformat()
+        if event.starts_at is not None
+        else f"event-{int(event.event_id)}"
+    )
+    return f"event-prop:anniversary_event:{run_id}:"
+
+
+def _anniversary_golden_pinata_claim_key(
+    viewer: Session, definition,
+) -> str:
+    """Per-character claim for one hub golden pinata during this run."""
+
+    instance_id = str(getattr(definition, "instance_id", "") or "").casefold()
+    template_id = str(getattr(definition, "template_id", "") or "").casefold()
+    if not any(
+        value.startswith("e_anniversary_golden_pinata")
+        for value in (instance_id, template_id)
+    ):
+        return ""
+    prefix = _anniversary_event_claim_prefix(viewer)
+    if not prefix:
+        return ""
+    map_id = map_key(getattr(viewer, "gameplay_map", ""))
+    return f"{prefix}{map_id}:{instance_id or template_id}"
+
+
+def _anniversary_golden_jackpot_reward_key(item_id: str) -> str:
+    """Map the three one-time Golden Piñata rewards to stable claim names."""
+
+    template_id = str(item_id or "").casefold()
+    if template_id in _ANNIVERSARY_GOLDEN_JACKPOT_SHOULDER_ITEMS:
+        return "pauldrons"
+    if template_id == "pet_meanie_squire_02_uncommon":
+        return "gold_squire"
+    if template_id == "costume_anniversary_dragon_blue_01":
+        return "celestial_dragon"
+    return ""
+
+
+def _anniversary_golden_jackpot_outcome_key(outcome) -> str:
+    """Find a one-time reward in a weighted jackpot outcome, if present."""
+
+    for choice in outcome:
+        item_ids = (
+            choice.item_id,
+            *choice.item_options,
+            *(
+                item_id
+                for options in choice.item_options_by_class.values()
+                for item_id in options
+            ),
+        )
+        for item_id in item_ids:
+            reward_key = _anniversary_golden_jackpot_reward_key(item_id)
+            if reward_key:
+                return reward_key
+    return ""
+
+
+def _anniversary_golden_jackpot_claim_key(
+    viewer: Session, reward_key: str,
+) -> str:
+    prefix = _anniversary_event_claim_prefix(viewer)
+    if not prefix or reward_key not in _ANNIVERSARY_GOLDEN_JACKPOT_REWARD_KEYS:
+        return ""
+    return f"{prefix}jackpot:{reward_key}"
+
+
+def _anniversary_golden_pinata_history(viewer: Session):
+    """Return this run's opened-hub count and already-earned jackpot trio."""
+
+    prefix = _anniversary_event_claim_prefix(viewer)
+    if not prefix:
+        return 0, frozenset()
+    with viewer.flow_lock:
+        claims = dict(viewer.gameplay_timed_offer_purchases)
+    opened_count = 0
+    earned = set()
+    for key, value in claims.items():
+        if not value or not str(key).startswith(prefix):
+            continue
+        suffix = str(key)[len(prefix):]
+        if suffix.startswith("jackpot:"):
+            reward_key = suffix[len("jackpot:"):]
+            if reward_key in _ANNIVERSARY_GOLDEN_JACKPOT_REWARD_KEYS:
+                earned.add(reward_key)
+        else:
+            opened_count += 1
+    return opened_count, frozenset(earned)
 
 
 def _send_prop_info_entries(viewer: Session, pairs, *, label: str) -> None:
@@ -1250,6 +1535,9 @@ class MapEventService:
                     catalog,
                     instance_key=key,
                     initial_flags=flags,
+                    anniversary_arena_region=(
+                        _anniversary_arena_region_for_session(s, map_id)
+                    ),
                     monster_level=monster_level,
                     scaling_difficulty=int(scaling_difficulty),
                     boss_player_count=max(
@@ -1521,6 +1809,30 @@ class MapEventService:
                 s, runtime, context.params,
             )
         rules = runtime.catalog.evaluate(kind, context)
+        if map_key(runtime.map_id) == _ANNIVERSARY_ARENA_MAP:
+            with runtime.lock:
+                selected_region = runtime.anniversary_arena_region or "random"
+                run_completed = runtime.run_completed
+            filtered_rules = tuple(
+                rule for rule in rules
+                if (
+                    not run_completed
+                    or not str(rule.signal_id).casefold().startswith(
+                        "e_anniversary_arena_",
+                    )
+                )
+                and (
+                    not (signal_region := _anniversary_arena_signal_region(
+                        rule.signal_id,
+                    )) or signal_region == selected_region
+                )
+            )
+            if len(filtered_rules) != len(rules):
+                _log(
+                    f"filtered Anniversary arena signals for variant "
+                    f"{selected_region!r} on {runtime.map_id}"
+                )
+            rules = filtered_rules
         if (
             kind == "playerkilledmonster"
             and map_key(runtime.map_id) in _PARALLEL_WORLD_BOSS_REWARD_CHESTS
@@ -3319,15 +3631,128 @@ class MapEventService:
         """
 
         loot_list_id = str(definition.loot_list_id or definition.chest_id).casefold()
+        arena_runtime = getattr(s, "gameplay_map_event_runtime", None)
+        arena_region = ""
+        if (
+            arena_runtime is not None
+            and map_key(arena_runtime.map_id) == _ANNIVERSARY_ARENA_MAP
+        ):
+            with arena_runtime.lock:
+                arena_region = arena_runtime.anniversary_arena_region or "random"
+            if (
+                arena_region in _ANNIVERSARY_PROGRESS_REGIONS
+                and loot_list_id.startswith(
+                    "chest_lootlist_anniversary_main_",
+                )
+                and loot_list_id.rsplit("_", 1)[-1]
+                in (*_ANNIVERSARY_PROGRESS_REGIONS, "random")
+            ):
+                # Shared map props can reference the generic/random loot list.
+                # Resolve them from the access variant selected for this run.
+                loot_list_id = f"chest_lootlist_anniversary_main_{arena_region}"
         equipment_rolls = []
         event_progress_reward = None
         map_difficulty_tier_item_ids = set()
+        anniversary_pinata_claim_key = _anniversary_golden_pinata_claim_key(
+            s, definition,
+        )
+        anniversary_golden_jackpot_reward_key = ""
         is_a_mighty_sentinel_chest = (
             "sentinel_lootchest_" in (
                 f"{definition.instance_id} {definition.template_id}"
             ).casefold()
         )
-        if is_a_mighty_sentinel_chest:
+        if anniversary_pinata_claim_key:
+            try:
+                entries = load_prop_loot_catalog().entries(loot_list_id)
+            except (OSError, ValueError) as exc:
+                _log(
+                    f"Anniversary golden pinata loot catalog unavailable: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                entries = None
+            if entries is None:
+                _log(
+                    f"no local loot table for Anniversary golden pinata "
+                    f"{definition.instance_id!r} ({loot_list_id!r})"
+                )
+                return 0
+            jackpot_entries = tuple(
+                entry for entry in entries if entry.choice_options
+            )
+            if len(jackpot_entries) != 1:
+                specifications = list(self._roll_map_chest_loot(s, entries))
+            else:
+                jackpot_entry = jackpot_entries[0]
+                opened_count, earned = _anniversary_golden_pinata_history(s)
+                missing = tuple(
+                    reward_key
+                    for reward_key in _ANNIVERSARY_GOLDEN_JACKPOT_REWARD_KEYS
+                    if reward_key not in earned
+                )
+                remaining_pinatas = max(1, 7 - opened_count)
+                # The 2019 event has seven hub pinatas. Guarantee the first
+                # exclusive item by opening three when none has dropped yet,
+                # then reserve enough future openings to finish the trio.
+                must_award_special = bool(missing) and (
+                    (opened_count >= 2 and not earned)
+                    or len(missing) >= remaining_pinatas
+                )
+                rng = random.SystemRandom()
+                if must_award_special:
+                    forced_key = rng.choice(missing)
+                    forced_outcomes = tuple(
+                        (outcome, weight)
+                        for outcome, weight in zip(
+                            jackpot_entry.choice_options,
+                            jackpot_entry.choice_weights,
+                        )
+                        if _anniversary_golden_jackpot_outcome_key(outcome)
+                        == forced_key
+                    )
+                    if forced_outcomes:
+                        forced_outcome, _ = rng.choice(forced_outcomes)
+                        jackpot_entry = replace(
+                            jackpot_entry,
+                            chance=1.0,
+                            choice_options=(forced_outcome,),
+                            choice_weights=(1.0,),
+                        )
+                else:
+                    available_outcomes = tuple(
+                        (outcome, weight)
+                        for outcome, weight in zip(
+                            jackpot_entry.choice_options,
+                            jackpot_entry.choice_weights,
+                        )
+                        if (
+                            _anniversary_golden_jackpot_outcome_key(outcome)
+                            not in earned
+                        )
+                    )
+                    if available_outcomes:
+                        jackpot_entry = replace(
+                            jackpot_entry,
+                            choice_options=tuple(
+                                outcome for outcome, _ in available_outcomes
+                            ),
+                            choice_weights=tuple(
+                                weight for _, weight in available_outcomes
+                            ),
+                        )
+                base_entries = tuple(
+                    entry for entry in entries if not entry.choice_options
+                )
+                specifications = list(self._roll_map_chest_loot(
+                    s, (*base_entries, jackpot_entry),
+                ))
+                anniversary_golden_jackpot_reward_key = next((
+                    reward_key
+                    for item_id, _amount in specifications
+                    if (reward_key :=
+                        _anniversary_golden_jackpot_reward_key(item_id))
+                ), "")
+        elif is_a_mighty_sentinel_chest:
             try:
                 difficulty = int(getattr(
                     s, "gameplay_map_difficulty", 0,
@@ -3540,6 +3965,72 @@ class MapEventService:
             # ten demon herbs. The client export has the loot-list reference
             # but omits its server-side contents, so award two per prop.
             specifications = [("demon_herb", 2)]
+        elif (
+            loot_list_id.startswith("chest_lootlist_anniversary_main_")
+            and loot_list_id.rsplit("_", 1)[-1]
+            in (*_ANNIVERSARY_PROGRESS_REGIONS, "random")
+        ):
+            # The main chest awards the regional Forfeit Chest. Opening that
+            # inventory chest is the one source of the matching progress.
+            region = loot_list_id.rsplit("_", 1)[-1]
+            rng = random.SystemRandom()
+            if arena_region in _ANNIVERSARY_PROGRESS_REGIONS:
+                region = arena_region
+            elif region == "random":
+                chest_names = " ".join(
+                    str(getattr(definition, field, "") or "").casefold()
+                    for field in (
+                        "instance_id", "template_id", "chest_id",
+                    )
+                )
+                region = next((
+                    candidate
+                    for candidate in _ANNIVERSARY_PROGRESS_REGIONS
+                    if f"e_anniversary_monsterwave_{candidate}" in chest_names
+                ), "") or rng.choice(_ANNIVERSARY_PROGRESS_REGIONS)
+            try:
+                entries = load_prop_loot_catalog().entries(loot_list_id)
+            except (OSError, ValueError) as exc:
+                _log(
+                    f"Anniversary arena loot catalog unavailable: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                entries = None
+            if entries is None:
+                _log(
+                    f"no local loot table for Anniversary arena chest "
+                    f"{definition.instance_id!r} ({loot_list_id!r})"
+                )
+                return 0
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            regional_chest_id = f"e_anniversary_progress_chest_{region}_00"
+            regional_chest_amount = 0
+            normalized = []
+            for item_id, amount in specifications:
+                item_id = str(item_id)
+                if item_id.casefold().startswith("e_anniversary_progress_chest_"):
+                    match = re.fullmatch(
+                        r"e_anniversary_progress_chest_([a-z0-9_]+)_00",
+                        item_id.casefold(),
+                    )
+                    if match and arena_region not in _ANNIVERSARY_PROGRESS_REGIONS:
+                        region = match.group(1)
+                        regional_chest_id = item_id
+                    regional_chest_amount += max(0, int(amount))
+                else:
+                    normalized.append((item_id, amount))
+            specifications = normalized
+            if regional_chest_amount <= 0:
+                # Regional tables guarantee this chest. Keep that guarantee
+                # even when a partial local catalog omits its amount row.
+                regional_chest_amount = 1
+            specifications.append((regional_chest_id, regional_chest_amount))
+            difficulty = max(
+                0, min(7, int(selected_map_difficulty(s) or 0)),
+            )
+            specifications.extend(_anniversary_arena_bonus_rewards(
+                region, difficulty, main_chest=True,
+            ))
         elif loot_list_id in {
             "chest_e_chr_vending_machine_progress",
             "chest_e_chr_vending_machine_random",
@@ -3680,6 +4171,48 @@ class MapEventService:
             )
             if andermant_reward:
                 specifications.append(("money_rc", andermant_reward))
+        elif loot_list_id in _ANNIVERSARY_ARENA_EQUIPMENT_LOOT_LISTS:
+            # The 2019 Anniversary page says the smaller arena chests drop
+            # regional equipment, but does not publish their server-side
+            # item tables or chances. Keep the props functional with two
+            # class/level-eligible Rare items per chest; map difficulty still
+            # controls the enchantment tier below.
+            from dso_server.protocol.world_loot_protocol import (
+                roll_equipment_reward,
+            )
+
+            rng = random.SystemRandom()
+            with s.flow_lock:
+                character = s.gameplay_character
+                class_name = CLASS_NAMES[
+                    int(getattr(character, "class_id", 0))
+                ].lower()
+                item_level = max(
+                    1, int(getattr(character, "level", 1) or 1),
+                )
+            specifications = []
+            if not arena_region:
+                arena_region = "random"
+            if arena_region == "random":
+                arena_region = rng.choice(_ANNIVERSARY_PROGRESS_REGIONS)
+            specifications.extend(_anniversary_arena_bonus_rewards(
+                arena_region,
+                selected_map_difficulty(s),
+                main_chest=False,
+            ))
+            equipment_rolls = [
+                roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=item_level,
+                    rarity="Rare",
+                    rng=rng,
+                    drop_region=_ANNIVERSARY_ARENA_EQUIPMENT_REGIONS.get(
+                        arena_region, (),
+                    ),
+                )
+                for _ in range(2)
+            ]
         else:
             try:
                 entries = load_prop_loot_catalog().entries(loot_list_id)
@@ -3848,7 +4381,25 @@ class MapEventService:
                     )
                 )
                 drops.append(WorldLootDrop(
-                    item, item_definition.item_category, auto_pick_up,
+                    item,
+                    item_definition.item_category,
+                    auto_pick_up,
+                    force_auto_pickup=(
+                        loot_list_id == "e_anniversary_egg"
+                        or bool(
+                            _anniversary_golden_jackpot_reward_key(
+                                template_id,
+                            )
+                        )
+                    ),
+                    notify_pickup=(
+                        loot_list_id == "e_anniversary_egg"
+                        or bool(
+                            _anniversary_golden_jackpot_reward_key(
+                                template_id,
+                            )
+                        )
+                    ),
                 ))
             if equipment_rolls:
                 from dso_server.protocol.inventory_codec import InventoryInfo
@@ -3911,6 +4462,8 @@ class MapEventService:
                                 or "None"
                             )
                         ),
+                        force_auto_pickup=(loot_list_id == "e_anniversary_egg"),
+                        notify_pickup=(loot_list_id == "e_anniversary_egg"),
                     ))
         except (OSError, ValueError, sqlite3.Error) as exc:
             _log(
@@ -3991,6 +4544,15 @@ class MapEventService:
                     f"could not credit christmas_2012 event progress from "
                     f"{definition.instance_id!r}"
                 )
+        if drops and anniversary_golden_jackpot_reward_key:
+            reward_claim_key = _anniversary_golden_jackpot_claim_key(
+                s, anniversary_golden_jackpot_reward_key,
+            )
+            if reward_claim_key:
+                with s.flow_lock:
+                    claims = dict(s.gameplay_timed_offer_purchases)
+                    claims[reward_claim_key] = 1
+                    s.gameplay_timed_offer_purchases = claims
         if drops:
             _log(
                 f"spawned {len(drops)} reward item(s) from "
@@ -4216,6 +4778,47 @@ class MapEventService:
         """Put a prop the client already opened back to its active state."""
         CharacterService._publish_prop_state_for_viewer(
             s, definition, PROP_STATE_ACTIVE, label=label,
+        )
+
+    @staticmethod
+    def _is_repeatable_anniversary_pinata(definition) -> bool:
+        """Normal Anniversary pinatas reset after a successful loot roll.
+
+        Hub golden pinatas use the separate ``e_anniversary_golden_pinata``
+        templates, so they keep their authored one-shot behavior.
+        """
+
+        return any(
+            str(getattr(definition, field, "") or "").casefold().startswith(
+                "e_anniversary_pinata_"
+            )
+            for field in ("instance_id", "template_id")
+        )
+
+    def _reactivate_repeatable_anniversary_pinata(
+        self, s: Session, runtime: MapEventRuntime, definition,
+    ) -> None:
+        """Clear this player's one-shot claim and reopen the pinata prop."""
+
+        prop_id = int(definition.prop_id)
+        with runtime.lock:
+            runtime.individual_prop_usage.discard((
+                _individual_prop_player_id(s), prop_id,
+            ))
+            live = runtime.props.get(prop_id)
+            if live is not None and not definition.individual_usage:
+                live.state = PROP_STATE_ACTIVE
+        viewers = (
+            (s,) if definition.individual_usage
+            else self._map_event_sessions(runtime) or (s,)
+        )
+        for viewer in viewers:
+            self._restore_prop_for_viewer(
+                viewer, definition, label="anniversary-pinata-ready",
+            )
+        _log(
+            f"re-armed Anniversary pinata {definition.instance_id!r} "
+            f"after loot for character {_individual_prop_player_id(s)}"
         )
 
     def _handle_staging_signal(self, s: Session, payload: bytes) -> None:
@@ -4484,6 +5087,35 @@ class MapEventService:
                     ) not in runtime.individual_prop_usage
                 )
             )
+        with runtime.lock:
+            anniversary_region = runtime.anniversary_arena_region or "random"
+            anniversary_run_completed = runtime.run_completed
+        banner_region = (
+            _anniversary_arena_banner_region(keyed.definition)
+            if keyed is not None else ""
+        )
+        if (
+            map_key(runtime.map_id) == _ANNIVERSARY_ARENA_MAP
+            and banner_region
+            and (
+                banner_region != anniversary_region
+                or anniversary_run_completed
+            )
+        ):
+            with runtime.lock:
+                live_banner = runtime.props.get(int(request.prop_id))
+                if live_banner is not None:
+                    live_banner.state = PROP_STATE_USED
+            self._publish_prop_state_for_viewer(
+                s, keyed.definition, PROP_STATE_USED,
+                label="anniversary-arena-banner-locked",
+            )
+            _log(
+                f"rejected Anniversary arena banner "
+                f"{keyed.definition.instance_id!r} for variant "
+                f"{anniversary_region!r}, completed={anniversary_run_completed}"
+            )
+            return
         claim_key = (
             _winter_present_claim_key(s, keyed.definition)
             if keyed is not None else ""
@@ -4518,6 +5150,33 @@ class MapEventService:
                 _log(
                     f"rejected repeat Winter Solstice present use by "
                     f"character {_individual_prop_player_id(s)}"
+                )
+                return
+        anniversary_claim_key = (
+            _anniversary_golden_pinata_claim_key(s, keyed.definition)
+            if keyed is not None else ""
+        )
+        if anniversary_claim_key:
+            with s.flow_lock:
+                already_claimed = bool(
+                    s.gameplay_timed_offer_purchases.get(
+                        anniversary_claim_key, 0,
+                    )
+                )
+            if already_claimed:
+                with runtime.lock:
+                    runtime.individual_prop_usage.add((
+                        _individual_prop_player_id(s),
+                        int(keyed.definition.prop_id),
+                    ))
+                self._publish_prop_state_for_viewer(
+                    s, keyed.definition, PROP_STATE_USED,
+                    label="anniversary-golden-pinata-already-claimed",
+                )
+                _log(
+                    f"rejected repeat Anniversary golden pinata "
+                    f"{keyed.definition.instance_id!r} for character "
+                    f"{_individual_prop_player_id(s)}"
                 )
                 return
         if keyed_first_use:
@@ -4699,6 +5358,21 @@ class MapEventService:
             )
         if flipped and (definition.loot_list_id or definition.chest_id or is_ingredient_prop(definition)):
             spawned = self._spawn_map_chest_loot(s, definition)
+            if spawned and anniversary_claim_key:
+                with s.flow_lock:
+                    claims = dict(s.gameplay_timed_offer_purchases)
+                    claims[anniversary_claim_key] = 1
+                    s.gameplay_timed_offer_purchases = claims
+                CharacterService._request_account_save(
+                    s, "Anniversary golden pinata claimed", flush=True,
+                )
+            if (
+                spawned
+                and self._is_repeatable_anniversary_pinata(definition)
+            ):
+                self._reactivate_repeatable_anniversary_pinata(
+                    s, runtime, definition,
+                )
             claim_key = _winter_present_claim_key(s, definition)
             if spawned and claim_key:
                 with s.flow_lock:
@@ -5640,6 +6314,39 @@ class MapEventService:
                     runtime, seal_reentry=True,
                 )
         sessions = self._map_event_sessions(runtime)
+        if (
+            transition.active
+            and map_key(runtime.map_id) == _ANNIVERSARY_ARENA_MAP
+            and transition.event.key in {
+                f"e_anniversary_arena_{region}_reward"
+                for region in ("random", *_ANNIVERSARY_PROGRESS_REGIONS)
+            }
+        ):
+            # The final reward EventSet is raised only after the five authored
+            # waves clear. Seal this arena run and leave its reward chests
+            # usable, while making every banner inert for this map instance.
+            with runtime.lock:
+                completed_now = not runtime.run_completed
+                runtime.run_completed = True
+                banner_definitions = tuple(
+                    state.definition
+                    for state in runtime.props.values()
+                    if _anniversary_arena_banner_region(state.definition)
+                )
+                for state in runtime.props.values():
+                    if _anniversary_arena_banner_region(state.definition):
+                        state.state = PROP_STATE_USED
+            for viewer in sessions:
+                for definition in banner_definitions:
+                    self._publish_prop_state_for_viewer(
+                        viewer, definition, PROP_STATE_USED,
+                        label="anniversary-arena-completed-banner",
+                    )
+            if completed_now:
+                _log(
+                    f"Anniversary arena {runtime.anniversary_arena_region!r} "
+                    f"completed on {runtime.map_id}; banner interactions sealed"
+                )
         if transition.enabled_sets:
             # Cache newly gated exits without activating them. The event-set
             # controller creates their scene entities on EventUpdate; sending
@@ -6627,6 +7334,51 @@ class MapEventService:
                 or event_set == active_stage_set
             )
         rows = (*runtime.gated_spawn_rows(event_sets), *tuple(extra_rows))
+        if (
+            map_key(runtime.map_id) == _ANNIVERSARY_ARENA_MAP
+            and (runtime.anniversary_arena_region or "random") == "random"
+        ):
+            # The generic arena's DB4 set stores one Sentinel encounter as
+            # many alternative actor/position rows. Select one authored row
+            # per run so its template and coordinates stay paired.
+            sentinel_rows = tuple(
+                row for row in rows
+                if str(row.template_id).casefold().startswith(
+                    "e_anniversary_random_sentinel_",
+                )
+            )
+            if sentinel_rows:
+                with runtime.lock:
+                    selected_sentinel = (
+                        runtime.anniversary_arena_selected_sentinel
+                    )
+                    if selected_sentinel is None:
+                        selected_row = random.choice(sentinel_rows)
+                        selected_sentinel = (
+                            int(selected_row.row_id),
+                            str(selected_row.template_id),
+                        )
+                        runtime.anniversary_arena_selected_sentinel = (
+                            selected_sentinel
+                        )
+                selected_row = next((
+                    row for row in sentinel_rows
+                    if int(row.row_id) == selected_sentinel[0]
+                    and str(row.template_id) == selected_sentinel[1]
+                ), None)
+                if selected_row is not None:
+                    rows = tuple(
+                        row for row in rows
+                        if not str(row.template_id).casefold().startswith(
+                            "e_anniversary_random_sentinel_",
+                        )
+                    ) + (selected_row,)
+                    _log(
+                        f"Anniversary random arena selected one DB4 Sentinel "
+                        f"{selected_row.template_id!r} at row "
+                        f"{selected_row.row_id}; suppressed "
+                        f"{len(sentinel_rows) - 1} alternatives"
+                    )
         rows = select_mortis_spawn_rows(self.static_database_path, runtime, rows)
         # Resolve this map's actor templates from its fast-travelpoint kill
         # rules. Standard scaling maps and Qaizah use different EventSet

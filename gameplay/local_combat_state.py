@@ -1063,7 +1063,8 @@ def _monster_has_no_loot(map_id: str, template_id: str) -> bool:
     map_key = str(map_id).casefold()
     monster_key = str(template_id).casefold()
     return (
-        (
+        map_key.startswith("e_anniversary_arena_")
+        or (
             map_key == "pw016_teganswall_01_dun"
             and monster_key in _TEGAN_NO_LOOT_ADD_TEMPLATES
         )
