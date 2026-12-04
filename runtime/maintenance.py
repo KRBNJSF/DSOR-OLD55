@@ -79,6 +79,14 @@ class MaintenanceShutdown:
             if self._deadline is not None and not self._closed and not self._expired:
                 self._notify_locked(session)
 
+    def remaining_seconds(self) -> int | None:
+        """Return the active shutdown countdown, if one is scheduled."""
+
+        with self._lock:
+            if self._deadline is None or self._closed or self._expired:
+                return None
+            return max(0, math.ceil(self._deadline - self._clock()))
+
     def _notify_locked(self, session) -> None:
         if not (
             session.connected and session.gameplay_mode

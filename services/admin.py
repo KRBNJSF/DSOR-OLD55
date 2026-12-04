@@ -2357,6 +2357,25 @@ class AdminService:
             }
         if path == "/api/status":
             return self.status()
+        if path == "/api/server-control":
+            app = self.application
+            available = bool(app is not None and getattr(app, "_started", False))
+            maintenance = getattr(app, "maintenance", None)
+            return {
+                "available": available,
+                "can_start": False,
+                "can_restart": False,
+                "maintenance": {
+                    "remaining_seconds": (
+                        maintenance.remaining_seconds()
+                        if maintenance is not None else None
+                    ),
+                },
+                "services": self.status()["services"],
+                "warning": "" if available else (
+                    "This CMS is not attached to a running game server process."
+                ),
+            }
         if path == "/api/loot-rates":
             overview = self.loot_rates.overview(
                 query=query.get("q", ""), access_id=query.get("access_id", ""),
@@ -2609,6 +2628,36 @@ class AdminService:
                 if session is not None and session.get("remembered"):
                     self._save_remembered_sessions()
             return {"ok": True}
+        if path.startswith("/api/server-control/"):
+            action = path.rsplit("/", 1)[-1]
+            if action not in {"maintenance", "stop", "shutdown"}:
+                raise AdminError(404, "action not found")
+            reason = reason_from(payload)
+            app = self.application
+            if app is None or not getattr(app, "_started", False):
+                raise AdminError(409, "the game server is not running in this CMS process")
+
+            if action == "maintenance":
+                minutes = payload.get("minutes")
+                if type(minutes) is not int or not 1 <= minutes <= 24 * 60:
+                    raise ValueError("maintenance minutes must be an integer from 1 to 1440")
+                details = {"minutes": minutes}
+            elif action == "stop":
+                details = {"minutes": 0}
+            else:
+                details = {"immediate": True}
+
+            self.repository.audit(
+                account.username, f"server.{action}", 0,
+                {**details, "reason": reason},
+            )
+            if action == "maintenance":
+                app.maintenance.schedule(minutes)
+            elif action == "stop":
+                app.maintenance.schedule(0)
+            else:
+                app._stop_event.set()
+            return {"ok": True, "action": action}
         if path == "/api/monster-drops":
             reason = reason_from(payload)
             config = read_monster_loot_config(DEFAULT_MONSTER_LOOT_CONFIG_PATH)
