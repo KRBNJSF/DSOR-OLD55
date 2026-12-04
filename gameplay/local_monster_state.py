@@ -127,7 +127,34 @@ _QUEST_GATED_FIXED_SPAWN_TEMPLATES = {
         "b1204_g_troll_q_defencetotem_01",
         "b1204_g_thing_swamp_q_defencetotem_01",
     }),
+    # Dragan Junior is a quest target, not a permanent Castle Ravencaw mob.
+    # QuestService restores the authored SpawnPoint only while an active task
+    # asks for this kill.
+    "e_dra_03_dun_01": frozenset({
+        "e_dra_03_fortress_dragan_mini_leader_01",
+    }),
+    # The Dojo's 12 possessed black knights belong to its timed gong waves.
+    # Their ungated map rows otherwise create all of them on entry; the
+    # event controller is started after the 80-monster objective instead.
+    "e_dra_03_dun_dojo_01": frozenset({
+        "e_dra_03_dojo_black_knight_skull_01",
+    }),
 }
+
+# The extracted Dojo map has no SpawnAreas and only twelve ungated SpawnPoints,
+# all for the possessed black knights above. Reuse those authored floor anchors
+# for an ordinary 80-monster roster so the quest objective can finish before
+# the gong releases the possessed group and its DB4-timed waves.
+_DRAGAN_DOJO_INITIAL_KILL_TEMPLATES = (
+    "e_dra_03_dojo_skeleton_archer_01",
+    "e_dra_03_dojo_skeleton_archer_02",
+    "e_dra_03_dojo_skeleton_warrior_01",
+    "e_dra_03_dojo_skeleton_warrior_02",
+    "e_dra_03_dojo_undead_ripper_01",
+    "e_dra_03_dojo_undead_ripper_02",
+    "e_dra_03_dojo_black_knight_apprentice_01",
+)
+_DRAGAN_DOJO_INITIAL_KILL_COUNT = 80
 
 # c2202_pve's extracted map database omits the four Gorgon Guard spawnpoints
 # used by WarriorsDestiny-02. Keep the four cages playable without modifying
@@ -523,6 +550,15 @@ PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
     0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "250"))
 )
 
+_DRAGAN_LAB_WAVE_TEMPLATES = (
+    "e_dra_03_lab_burning_skeleton_warrior_01",
+    "e_dra_03_lab_cerberus_01",
+    "e_dra_03_lab_lavagolem_01",
+    "e_dra_03_lab_meanie_rascal_01",
+    "e_dra_03_lab_meanie_rascal_02",
+    "e_dra_03_lab_skeleton_archer_01",
+)
+
 # Spawn-list membership is server-owned and is not shipped in static.db4.
 # These names are descriptive enough to recover the exact b1201 membership;
 # other maps use their map-scoped normal monster templates as a deterministic
@@ -747,16 +783,141 @@ _SPAWN_LIST_TEMPLATE_OVERRIDES = {
             "ce2025_monster_eye_demon",
         ),
     },
-    # The Dragan fortress database has authored main-hall density areas with
-    # an 8-minute respawn interval, but its list_mainhall membership is not
-    # included in static.db4. Populate those areas with the map's ordinary
-    # fortress enemies; elemental guards remain gated by their own EventSets.
+    # Castle Ravencaw has four authored density lists with an 8-minute
+    # respawn interval, but their server-owned list membership is absent from
+    # static.db4. Rebuild them from this map's ordinary fortress enemies.
     'e_dra_03_dun_01': {
-        'list_mainhall': (
-            'e_dra_fortress_normal_skeleton_warrior_01',
-            'e_dra_fortress_normal_skeleton_archer_01',
-            'e_dra_fortress_normal_undead_ripper_01',
-            'e_dra_fortress_normal_death_knight_01',
+        'skeleton_groups': (
+            'e_dra_03_fortress_skeleton_warrior_01',
+            'e_dra_03_fortress_skeleton_archer_01',
+            'e_dra_03_fortress_undead_ripper_01',
+            'e_dra_03_fortress_death_knight_01',
+        ),
+        'spawnlist_mainhall': (
+            'e_dra_03_fortress_skeleton_warrior_01',
+            'e_dra_03_fortress_skeleton_archer_01',
+            'e_dra_03_fortress_undead_ripper_01',
+            'e_dra_03_fortress_death_knight_01',
+        ),
+        'spawnlist_right': (
+            'e_dra_03_fortress_skeleton_warrior_01',
+            'e_dra_03_fortress_skeleton_archer_01',
+            'e_dra_03_fortress_undead_ripper_01',
+            'e_dra_03_fortress_death_knight_01',
+        ),
+        'spawnlist_left': (
+            'e_dra_03_fortress_skeleton_warrior_01',
+            'e_dra_03_fortress_skeleton_archer_01',
+            'e_dra_03_fortress_undead_ripper_01',
+            'e_dra_03_fortress_death_knight_01',
+        ),
+    },
+    'e_dra_03_dun_grave_01': {
+        # This map's only ordinary density area is authored as
+        # ``scorpion_minispider``. Its server-owned list membership is absent
+        # from static.db4, and its monsters use the ``e_dra_03_grave`` prefix
+        # instead of the map's ``e_dra_03_dun_grave_01`` prefix.
+        'scorpion_minispider': (
+            'e_dra_03_grave_minispider_01',
+            'e_dra_03_grave_scorpion_01',
+            'e_dra_03_grave_soul_01',
+        ),
+    },
+    # The exported map DB4 keeps each Dragan challenge SpawnListId on its
+    # SpawnArea, but the retail list registry is not included. Rebuild the
+    # pools from that map's quest targets and the corresponding normal-rank
+    # static monster templates; never use the fallback fixed rows here,
+    # because those also contain the map's leaders and event controllers.
+    'e_dra_03_dun_lab_01': {
+        'wave_1': _DRAGAN_LAB_WAVE_TEMPLATES,
+        'wave_2': _DRAGAN_LAB_WAVE_TEMPLATES,
+        'wave_3': _DRAGAN_LAB_WAVE_TEMPLATES,
+        'wave_4': _DRAGAN_LAB_WAVE_TEMPLATES,
+        'wave_5': _DRAGAN_LAB_WAVE_TEMPLATES,
+    },
+    'e_dra_03_dun_mystranight_01': {
+        'area_vulcano': (
+            'e_dra_03_mystra_dragon_berserker_01',
+            'e_dra_03_mystra_fire_dragon_broodling_01',
+            'e_dra_03_mystra_fire_dragon_broodling_02',
+        ),
+        'area_general': (
+            'e_dra_03_mystra_skeleton_archer_01',
+            'e_dra_03_mystra_skeleton_archer_stationary_01',
+            'e_dra_03_mystra_skeleton_greek_defensive_01',
+            'e_dra_03_mystra_skeleton_greek_defensive_02',
+            'e_dra_03_mystra_skeleton_greek_offensive_01',
+        ),
+    },
+    'e_dra_03_dun_wildforestnight_01': {
+        'fire_minion_01': ('e_dra_03_wildforest_fire_minion_01',),
+        'fire_minion_02': ('e_dra_03_wildforest_fire_minion_02',),
+        'fire_minion_03': ('e_dra_03_wildforest_fire_minion_03',),
+        'fire_minion_04': ('e_dra_03_wildforest_fire_minion_04',),
+        'fire_minion_05': ('e_dra_03_wildforest_fire_minion_05',),
+    },
+    # These four R225 Dragan maps retain their density volumes, but their
+    # server-owned SpawnList membership is missing. Their map IDs also differ
+    # from the prefixes on their ordinary monsters, so prefix discovery falls
+    # back to the fixed guardian/leader anchors. Keep each area's pool on the
+    # normal-rank actors named by its map's elimination signals.
+    'e_dra_03_dun_gloomypastures_01': {
+        'general': (
+            'e_dra_03_pastures_bakers_assistant_01',
+            'e_dra_03_pastures_black_squire_01',
+            'e_dra_03_pastures_cookie_baker_01',
+            'e_dra_03_pastures_death_knight_01',
+            'e_dra_03_pastures_skeleton_archer_01',
+            'e_dra_03_pastures_skull_archer_01',
+            'e_dra_03_pastures_skull_soldier_01',
+        ),
+        'production': (
+            'e_dra_03_pastures_bakers_assistant_01',
+            'e_dra_03_pastures_black_squire_01',
+            'e_dra_03_pastures_cookie_baker_01',
+            'e_dra_03_pastures_death_knight_01',
+            'e_dra_03_pastures_skeleton_archer_01',
+            'e_dra_03_pastures_skull_archer_01',
+            'e_dra_03_pastures_skull_soldier_01',
+        ),
+    },
+    'e_dra_03_dun_jail_01': {
+        'spawnarea_sand': (
+            'e_dra_03_jail_sandsnake_melee_01',
+            'e_dra_03_jail_sandsnake_ranged_01',
+        ),
+        'spawnarea_platform': ('e_dra_03_jail_spider_01',),
+    },
+    'e_dra_03_dun_ironforestnight_01': {
+        'general': (
+            'e_dra_03_ironforest_death_knight_01',
+            'e_dra_03_ironforest_norsegnome_01',
+            'e_dra_03_ironforest_skull_archer_01',
+            'e_dra_03_ironforest_skull_soldier_01',
+            'e_dra_03_ironforest_troll_01',
+        ),
+        'camp': (
+            'e_dra_03_ironforest_death_knight_01',
+            'e_dra_03_ironforest_norsegnome_01',
+            'e_dra_03_ironforest_skull_archer_01',
+            'e_dra_03_ironforest_skull_soldier_01',
+            'e_dra_03_ironforest_troll_01',
+        ),
+    },
+    'e_dra_03_dun_storage_01': {
+        'area01': (
+            'e_dra_03_storage_bomber_norsegnome_01',
+            'e_dra_03_storage_norsegnome_01',
+            'e_dra_03_storage_norsegnome_02',
+            'e_dra_03_storage_skull_archer_01',
+            'e_dra_03_storage_skull_soldier_01',
+        ),
+        'area02': (
+            'e_dra_03_storage_bomber_norsegnome_01',
+            'e_dra_03_storage_norsegnome_01',
+            'e_dra_03_storage_norsegnome_02',
+            'e_dra_03_storage_skull_archer_01',
+            'e_dra_03_storage_skull_soldier_01',
         ),
     },
     # This story map uses the shared reactivation family, not an a0702 normal
@@ -1506,6 +1667,12 @@ def _load_monster_template_values(
             canonical_rank = _monster_rank_rows(
                 Path(static_database_path)
             ).get(rank_lookup)
+            # R225 monster templates use the category label ``boss``, while
+            # _Template_MonsterRanks names that category ``sentinel``. Keep
+            # the authored boss rank for the wire actor, but use its matching
+            # static rank factors so scripted bosses can be materialized.
+            if not canonical_rank and rank_lookup == "boss":
+                canonical_rank = "sentinel"
             if canonical_rank:
                 rank_row = database.execute(
                     """
@@ -3474,6 +3641,23 @@ def _area_template_pool(
     # Empty lists include no_spawn_entrance and no_spawn_boss_area. Keep their
     # volumes for priority exclusion, but never populate them via a fallback.
     if not area.spawn_list_id.strip():
+        # Mystra's 16 ordinary density volumes retain their dimensions,
+        # .025 density and 120-second respawn time in DB4, but their server
+        # SpawnListId memberships are empty. Use the authored map-wide normal
+        # skeleton pool for those areas while leaving empty exclusion volumes
+        # untouched.
+        if (
+            str(map_id).casefold() == "e_dra_03_dun_mystranight_01"
+            and area.density > 0.0
+            and area.respawn_time > 0.0
+            and area.priority < 999
+        ):
+            general_pool = _SPAWN_LIST_TEMPLATE_OVERRIDES.get(
+                "e_dra_03_dun_mystranight_01", {},
+            ).get("area_general", ())
+            return density_spawn_templates(
+                static_database_path, tuple(general_pool),
+            )
         return ()
     override = _SPAWN_LIST_TEMPLATE_OVERRIDES.get(map_id, {}).get(
         area.spawn_list_id
@@ -3946,6 +4130,73 @@ def _load_dynamic_monster_encounter(
                      rowid
             """
         ).fetchall())
+        if str(map_id).casefold() == "e_dra_03_dun_01":
+            # The fortress DB4 stores the same four elemental leaders beneath
+            # four parent nodes: these are map-difficulty alternatives. The
+            # map has no .mvr sidecar in the server data, so use the same
+            # ordered-parent fallback as density-variant selection elsewhere
+            # instead of loading all sixteen leader rows into one instance.
+            leader_rows_by_parent: dict[int, list[tuple]] = {}
+            for row in authored_fixed_rows:
+                template = str(row[2] or "").casefold()
+                parent = int(row[7] or 0)
+                if (
+                    parent
+                    and template.startswith(
+                        "e_dra_03_fortress_black_knight_leader_"
+                    )
+                ):
+                    leader_rows_by_parent.setdefault(parent, []).append(row)
+            parent_templates = {
+                parent: frozenset(
+                    str(row[2]).casefold() for row in rows
+                )
+                for parent, rows in leader_rows_by_parent.items()
+            }
+            parent_indices = sorted(parent_templates)
+            if (
+                len(parent_indices) > 1
+                and len({parent_templates[parent] for parent in parent_indices}) == 1
+            ):
+                map_difficulty = map_variation_difficulty(
+                    map_id, scaling_difficulty,
+                )
+                selected_parent = None
+                if all(
+                    parent in difficulty_variations
+                    for parent in parent_indices
+                ):
+                    families = {
+                        difficulty_variations[parent][0]
+                        for parent in parent_indices
+                    }
+                    if len(families) == 1:
+                        family = next(iter(families))
+                        selected_tier = selected_variation_tier(
+                            (
+                                difficulty_variations[parent][1]
+                                for parent in parent_indices
+                            ),
+                            map_difficulty,
+                        )
+                        selected_parent = next((
+                            parent for parent in parent_indices
+                            if difficulty_variations[parent]
+                            == (family, selected_tier)
+                        ), None)
+                if selected_parent is None:
+                    selected_parent = parent_indices[min(
+                        max(0, map_difficulty), len(parent_indices) - 1,
+                    )]
+                authored_fixed_rows = tuple(
+                    row for row in authored_fixed_rows
+                    if (
+                        not str(row[2] or "").casefold().startswith(
+                            "e_dra_03_fortress_black_knight_leader_"
+                        )
+                        or int(row[7] or 0) == selected_parent
+                    )
+                )
         all_fixed_rows = []
         fixed_respawn_delays = {}
         for (
@@ -4040,6 +4291,51 @@ def _load_dynamic_monster_encounter(
                 row for row in all_fixed_rows
                 if not bloodshed_only_template(row[2])
             )
+        dojo_initial_spawn_row_ids: frozenset[int] = frozenset()
+        dojo_anchors: tuple[tuple, ...] = ()
+        if str(map_id).casefold() == "e_dra_03_dun_dojo_01":
+            dojo_anchors = tuple(
+                row for row in authored_fixed_rows
+                if (
+                    str(row[2] or "").casefold()
+                    == "e_dra_03_dojo_black_knight_skull_01"
+                    and int(row[3]) == -1
+                )
+            )
+            if dojo_anchors:
+                synthetic_rows = []
+                synthetic_ids = set()
+                for index in range(_DRAGAN_DOJO_INITIAL_KILL_COUNT):
+                    anchor = dojo_anchors[index % len(dojo_anchors)]
+                    row_id = -5_000_000 - index
+                    template_id = _DRAGAN_DOJO_INITIAL_KILL_TEMPLATES[
+                        index % len(_DRAGAN_DOJO_INITIAL_KILL_TEMPLATES)
+                    ]
+                    matrix = list(struct.unpack("<16f", bytes(anchor[1])))
+                    slot = index // len(dojo_anchors)
+                    if slot:
+                        angle = math.tau * (
+                            slot + (index % len(dojo_anchors))
+                            / len(dojo_anchors)
+                        ) / math.ceil(
+                            _DRAGAN_DOJO_INITIAL_KILL_COUNT
+                            / len(dojo_anchors)
+                        )
+                        matrix[12] += 2.5 * math.cos(angle)
+                        matrix[14] += 2.5 * math.sin(angle)
+                    transform = struct.pack("<16f", *matrix)
+                    synthetic_rows.append((
+                        row_id, transform, template_id, -1, "monster",
+                    ))
+                    synthetic_ids.add(row_id)
+                all_fixed_rows = (*all_fixed_rows, *synthetic_rows)
+                dojo_initial_spawn_row_ids = frozenset(synthetic_ids)
+            else:
+                print(
+                    "[map encounter] Dojo has no authored "
+                    "possessed-knight spawn anchors for its initial "
+                    "80-monster objective"
+                )
         all_fixed_rows = deduplicate_pw002_wave_three_warriors(
             map_id, all_fixed_rows,
         )
@@ -4490,7 +4786,10 @@ def _load_dynamic_monster_encounter(
                     # transform with an earlier actor; keep the challenge
                     # count by resolving that collision to nearby walkable
                     # ground instead of silently dropping the sludge.
-                    resolve_projected_overlap=is_bloodshed_sludge,
+                    resolve_projected_overlap=(
+                        is_bloodshed_sludge
+                        or int(row_id) in dojo_initial_spawn_row_ids
+                    ),
                     max_navigation_snap_distance=(
                         32.0 if is_bloodshed_sludge else 2.0
                     ),
@@ -4533,6 +4832,61 @@ def _load_dynamic_monster_encounter(
                             break
             if len(monsters) > before:
                 break
+
+        if (
+            str(map_id).casefold() == "e_dra_03_dun_dojo_01"
+            and dojo_anchors
+        ):
+            dojo_initial_templates = frozenset(
+                template.casefold()
+                for template in _DRAGAN_DOJO_INITIAL_KILL_TEMPLATES
+            )
+            placed_initial = sum(
+                monster.template_id.casefold() in dojo_initial_templates
+                for monster in monsters
+            )
+            missing_initial = max(
+                0, _DRAGAN_DOJO_INITIAL_KILL_COUNT - placed_initial,
+            )
+            fallback_positions = []
+            for anchor_index, anchor in enumerate(dojo_anchors):
+                try:
+                    matrix = struct.unpack("<16f", bytes(anchor[1]))
+                except (TypeError, ValueError, struct.error):
+                    continue
+                for radius in (4.0, 5.5, 7.0):
+                    for direction in range(12):
+                        angle = math.tau * (
+                            direction + anchor_index / len(dojo_anchors)
+                        ) / 12
+                        fallback_positions.append((
+                            matrix[12] + radius * math.cos(angle),
+                            matrix[13],
+                            matrix[14] + radius * math.sin(angle),
+                        ))
+            spawned_fallback = 0
+            for index, position in enumerate(fallback_positions):
+                if spawned_fallback >= missing_initial:
+                    break
+                template_id = _DRAGAN_DOJO_INITIAL_KILL_TEMPLATES[
+                    (placed_initial + spawned_fallback)
+                    % len(_DRAGAN_DOJO_INITIAL_KILL_TEMPLATES)
+                ]
+                if append_monster(
+                    template_id,
+                    allocate_fixed_actor_id(),
+                    position,
+                    resolve_projected_overlap=True,
+                    max_navigation_snap_distance=7.5,
+                ):
+                    spawned_fallback += 1
+            if spawned_fallback:
+                print(
+                    "[map encounter] Dojo placed "
+                    f"{spawned_fallback} fallback monster(s); initial "
+                    f"kill pack is {placed_initial + spawned_fallback}/"
+                    f"{_DRAGAN_DOJO_INITIAL_KILL_COUNT}"
+                )
 
         if str(map_id).casefold() == ETERNAL_GROVE_MAP_ID:
             present_templates = {
@@ -4751,7 +5105,14 @@ def _load_dynamic_monster_encounter(
     area_candidates = []
     area_template_pools = {}
     for area in spawn_areas:
-        if area.row_id in quest_pools:
+        authored_pool = _SPAWN_LIST_TEMPLATE_OVERRIDES.get(
+            str(map_id).casefold(), {},
+        ).get(area.spawn_list_id.casefold())
+        if authored_pool:
+            template_pool = density_spawn_templates(
+                static_database_path, tuple(authored_pool),
+            )
+        elif area.row_id in quest_pools:
             template_pool = density_spawn_templates(
                 static_database_path, tuple(
                     template for template in quest_pools[area.row_id]
@@ -4803,6 +5164,14 @@ def _load_dynamic_monster_encounter(
         if map_key.startswith("pw")
         else SPAWN_AREA_MAX_TOTAL_MONSTERS
     )
+    if (
+        map_key == "e_dra_03_dun_mystranight_01"
+        and population_cap
+    ):
+        # Mystra's repeatable challenge requires 550 kills in one map run;
+        # preserve enough of its authored density population to cover that
+        # target without relying on the generic server cap.
+        population_cap = max(population_cap, 600)
     sacred_lair_map = (
         map_key in SACRED_LAIR_MAP_IDS
         or map_key in ELEMENTAL_SECRET_LAIR_MAP_IDS

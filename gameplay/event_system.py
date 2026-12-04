@@ -404,6 +404,22 @@ _KRAMPARUS_CHALLENGE_PROGRESS_MAPS = MappingProxyType({
     "e_chr_2015_challenge_03": "e_chr_challenge_dun_03",
 })
 
+# Dragan IV's event templates leave _Template_Events.Map empty. The five
+# progress bars therefore need explicit map owners or the shared collectibles
+# fall through to the global-event default and drop in unrelated maps. Quest
+# DB4 binds challenge 02 to Mystra and challenge 03 to the Dojo.
+_DRAGAN_PROGRESS_MAPS = MappingProxyType({
+    "dragan_event_03": "e_dra_03_dun_01",
+    "dragan_event_03_challenge_01": "e_dra_03_dun_lab_01",
+    # Quest rows bind Challenge 02 to Mystra and Challenge 03 to the Dojo.
+    "dragan_event_03_challenge_02": "e_dra_03_dun_mystranight_01",
+    "dragan_event_03_challenge_03": "e_dra_03_dun_dojo_01",
+    "dragan_event_03_challenge_04": "e_dra_03_dun_wildforestnight_01",
+})
+_DRAGAN_SHARED_CHALLENGE_COLLECTIBLE = (
+    "e_dra_03_event_challenge_progress_01"
+)
+
 
 def _rank_class(rank_kind: str) -> str:
     rank = str(rank_kind).casefold()
@@ -496,15 +512,53 @@ class EventCatalog:
     ) -> EventProgressInfo:
         result = []
         for event in self.active_events(now):
-            if event.template.progress_bar(player_level) is None:
+            bar = event.template.progress_bar(player_level)
+            if bar is None:
                 continue
             state = progress.get(str(event.event_id), {})
             # R225's EventProgressInfoEntry stores id, amount, level and
             # currency level; the later build appends the reward group.
+            # The external progress widget uses the level fields as reward
+            # page indices. UINT32_MAX is useful in persisted state to mean
+            # "no reward reached yet", but it becomes an invalid index when
+            # the R225 client opens the event bar. Start that view at page 0.
+            amount = max(0, int(state.get("amount", 0)))
+            level = int(state.get("level", UINT32_MAX)) & UINT32_MAX
+            currency_level = (
+                int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX
+            )
+            # Dragan IV uses the item page as the external progress-bar index.
+            # Older saved progress can contain a page index beyond the smaller
+            # currency reward dictionary; the R225 client indexes both maps
+            # with that value when the bar opens. Keep the server snapshot
+            # inside their shared range (the DB4 has a zero-value currency
+            # slot for each item reward where the event pays no currency).
+            if event.template.resource_id.casefold().startswith("dragan_event_03"):
+                reached_item_tiers = [
+                    reward.tier for reward in bar.item_rewards
+                    if reward.threshold <= amount
+                ]
+                reached_currency_tiers = [
+                    reward.tier for reward in bar.currency_rewards
+                    if reward.threshold <= amount
+                ]
+                # Rebuild the page fields from the saved amount. Old snapshots
+                # may contain UINT32_MAX or a stale/out-of-range page from the
+                # previous currency-less Dragan bar.
+                level = max(reached_item_tiers) + 1 if reached_item_tiers else 0
+                currency_level = (
+                    max(reached_currency_tiers) if reached_currency_tiers else 0
+                )
+                shared_reward_slots = min(
+                    len(bar.item_rewards), len(bar.currency_rewards),
+                )
+                max_reward_index = max(0, shared_reward_slots - 1)
+                level = min(level, max_reward_index)
+                currency_level = min(currency_level, max_reward_index)
             values = (
-                max(0, int(state.get("amount", 0))),
-                int(state.get("level", UINT32_MAX)) & UINT32_MAX,
-                int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX,
+                amount,
+                0 if level == UINT32_MAX else level,
+                0 if currency_level == UINT32_MAX else currency_level,
             )
             result.append(EventProgressInfoEntry(event.event_id, values))
         return EventProgressInfo(tuple(result))
@@ -554,12 +608,45 @@ class EventCatalog:
         return bool(requirements & self.active_template_ids(now))
 
     def event_for_collectible(
-        self, item_id: str, *, now: datetime | None = None
+        self,
+        item_id: str,
+        *,
+        now: datetime | None = None,
+        map_id: str = "",
+        map_aliases: Iterable[str] = (),
     ) -> tuple[ScheduledEvent, EventProgressBarDefinition] | None:
+        current_maps = frozenset(
+            key
+            for key in (
+                _map_key(map_id), *(_map_key(value) for value in map_aliases),
+            )
+            if key
+        )
+        loot_scopes = current_maps.union(*(
+            self.map_regions.get(key, ()) for key in current_maps
+        ))
+        if (
+            not current_maps
+            and str(item_id).casefold()
+            == _DRAGAN_SHARED_CHALLENGE_COLLECTIBLE
+        ):
+            # Four scheduled challenge bars reuse this item. Without the
+            # pickup map there is no safe owner to advance; choosing the
+            # first scheduled bar can credit an unrelated challenge.
+            return None
         for event in self.active_events(now):
             for bar in event.template.progress_bars:
-                if any(value.item_id == item_id for value in bar.collectibles):
-                    return event, bar
+                collectible = next((
+                    value for value in bar.collectibles
+                    if value.item_id == item_id
+                ), None)
+                if collectible is None:
+                    continue
+                if current_maps and not self._collectible_in_scope(
+                    event, collectible, current_maps, loot_scopes,
+                ):
+                    continue
+                return event, bar
         return None
 
     def is_event_collectible(self, item_id: str) -> bool:
@@ -787,6 +874,13 @@ class EventCatalog:
             # points at christmas_2012. That parent-event ownership otherwise
             # widens them to the Winter Summit; keep each bar in its own lair.
             return kranparus_map in current_maps
+        dragan_map = _DRAGAN_PROGRESS_MAPS.get(
+            event.template.resource_id.casefold(),
+        )
+        if dragan_map:
+            # Dragan IV's shared challenge collectible and main-event key stay
+            # on their authored maps even if a schedule override is broader.
+            return dragan_map in current_maps
         if event.collectible_maps:
             return bool(event.collectible_maps & current_maps)
         own = event.progress_maps
@@ -1155,8 +1249,15 @@ class EventCatalog:
         player_level: int,
         class_name: str,
         now: datetime | None = None,
+        map_id: str = "",
+        map_aliases: Iterable[str] = (),
     ) -> EventProgressAdvance | None:
-        found = self.event_for_collectible(collectible_id, now=now)
+        found = self.event_for_collectible(
+            collectible_id,
+            now=now,
+            map_id=map_id,
+            map_aliases=map_aliases,
+        )
         if found is None:
             return None
         event, matching_bar = found
@@ -1285,7 +1386,14 @@ def _parse_reward_entries(value: object, *, currency: bool) -> tuple[EventReward
                 tier = 0
                 threshold_text = tier_threshold
             threshold = max(0, int(threshold_text))
-            amount = max(1, int(amount_text.rstrip(",")))
+            # A zero-value currency entry can be used as an R225 compatibility
+            # slot when the client expects a CurrencyReward group but the event
+            # intentionally pays no currency. Keep it indexed without granting
+            # a minimum one-unit payout.
+            amount = max(
+                0 if currency else 1,
+                int(amount_text.rstrip(",")),
+            )
         except ValueError:
             continue
         options: dict[str, str] = {}
@@ -2044,6 +2152,9 @@ def _load_catalog(
             str(db_path), database_revision.st_mtime_ns, database_revision.st_size,
         ),
     )
+    for event_id, map_id in _DRAGAN_PROGRESS_MAPS.items():
+        if event_id in templates:
+            event_maps[event_id] = frozenset({map_id})
     events = [
         replace(
             event,

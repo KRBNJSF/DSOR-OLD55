@@ -773,6 +773,20 @@ class EventService:
             progress = copy.deepcopy(s.gameplay_event_progress)
             participation = dict(s.gameplay_event_participation)
             character = copy.deepcopy(s.gameplay_character)
+            runtime = getattr(s, "gameplay_map_event_runtime", None)
+            map_id = str(
+                getattr(runtime, "map_id", "")
+                or getattr(s, "gameplay_map", "")
+                or ""
+            )
+            map_aliases = tuple(
+                str(value or "")
+                for value in (
+                    getattr(s, "gameplay_map_access_group_id", ""),
+                    getattr(s, "gameplay_map_access_id", ""),
+                )
+                if value
+            )
         if character is None:
             return False
         class_name = CLASS_NAMES.get(int(character.class_id), "Mage")
@@ -782,6 +796,8 @@ class EventService:
             amount=max(0, int(amount)),
             player_level=max(1, int(character.level)),
             class_name=class_name,
+            map_id=map_id,
+            map_aliases=map_aliases,
         )
         if advance is None:
             return False
@@ -813,19 +829,37 @@ class EventService:
             player_level=max(1, int(character.level)),
         )
         participation_snapshot = catalog.participation_info(participation)
-        progress_changed = EventProgressChanged((
-            int(advance.event.event_id),
-            int(advance.progress["amount"]),
-            int(advance.progress["level"]),
-            int(advance.progress["currency_level"]),
-        ))
         event_actor_id = CharacterService._inventory_actor_id(s)
-        packet, packet_bits = encode_server_command_batch((
-            ServerCommand(
+        progress_commands = []
+        progress_bar = advance.event.template.progress_bar(
+            max(1, int(character.level))
+        )
+        currency_level = int(advance.progress["currency_level"])
+        item_level = int(advance.progress["level"])
+        wire_item_level = 0 if item_level == UINT32_MAX else item_level
+        currency_rewards = (
+            progress_bar.currency_rewards if progress_bar is not None else ()
+        )
+        currency_reward_levels = {
+            int(reward.tier) for reward in currency_rewards
+        }
+        # R225's live progress path resolves the currency level through the
+        # event template's CurrencyReward dictionary. A level with no authored
+        # currency key (including UINT32_MAX before the first reward and on
+        # Dragan's item-only main bar) asserts in the client. The full progress
+        # snapshot below still carries the updated amount and item level.
+        if currency_level in currency_reward_levels:
+            progress_commands.append(ServerCommand(
                 EVENT_PROGRESS_CHANGED_COMMAND,
-                progress_changed,
+                EventProgressChanged((
+                    int(advance.event.event_id),
+                    int(advance.progress["amount"]),
+                    wire_item_level,
+                    currency_level,
+                )),
                 event_actor_id,
-            ),
+            ))
+        progress_commands.extend((
             ServerCommand(
                 EVENT_PROGRESS_INFO_COMMAND,
                 progress_snapshot,
@@ -836,7 +870,10 @@ class EventService:
                 participation_snapshot,
                 event_actor_id,
             ),
-        ), include_terminator=True)
+        ))
+        packet, packet_bits = encode_server_command_batch(
+            tuple(progress_commands), include_terminator=True
+        )
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label="event-progress"
         )

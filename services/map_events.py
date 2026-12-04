@@ -427,6 +427,33 @@ EVENT_SPAWN_SNAP_DISTANCE = 4.0
 # same actor, materialized by the initial population (boss rooms bypass the
 # event gate so the boss exists on entry).
 EVENT_SPAWN_DUPLICATE_RADIUS = 1.5
+_DRAGAN_MYSTRA_KILL_WAVE_TEMPLATES = (
+    "e_dra_03_mystra_skeleton_archer_01",
+    "e_dra_03_mystra_skeleton_archer_stationary_01",
+    "e_dra_03_mystra_skeleton_greek_defensive_01",
+    "e_dra_03_mystra_skeleton_greek_defensive_02",
+    "e_dra_03_mystra_skeleton_greek_offensive_01",
+)
+_DRAGAN_MYSTRA_KILL_WAVE_TEMPLATE_SET = frozenset(
+    template.casefold()
+    for template in _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATES
+)
+_DRAGAN_MYSTRA_QUEST_KILL_TEMPLATES = frozenset({
+    "e_dra_03_mystra_dragon_berserker_01",
+    "e_dra_03_mystra_fire_dragon_broodling_01",
+    "e_dra_03_mystra_fire_dragon_broodling_02",
+    "e_dra_03_mystra_skeleton_archer_01",
+    "e_dra_03_mystra_skeleton_archer_stationary_01",
+    "e_dra_03_mystra_skeleton_greek_defense_static_01",
+    "e_dra_03_mystra_skeleton_greek_defensive_01",
+    "e_dra_03_mystra_skeleton_greek_defensive_02",
+    "e_dra_03_mystra_statue_champion_01",
+    "e_dra_03_mystra_statue_champion_02",
+    "e_dra_03_mystra_statue_champion_03",
+    "e_dra_03_mystra_jullov_leader_01",
+    "e_dra_03_mystra_skeleton_greek_offensive_01",
+})
+_DRAGAN_MYSTRA_KILL_WAVE_SIZE = 64
 # Statue turrets this close to a defeated boss guard its arena: Big Paws'
 # two turrets stand 12 m from him, the nearest corridor statues over 60 m.
 ARENA_HAZARD_RADIUS = 25.0
@@ -434,6 +461,9 @@ _FORCE_ANNOUNCE_EVENT_ACTORS = frozenset({
     "a0001_champion_undead_mage_01",
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03",
     "f4203_boss_06_ram",
+    # The Dojo's one-second controller is a DB4-authored actor. Publish it
+    # immediately so its scripted lifetime and wave incident have an owner.
+    "e_dra_03_dojo_wave_spawner_01",
     # Fyeborough's story sentinel is gated by a quest event and can already
     # exist in the encounter before that event releases it. Force its native
     # NewMonster registration when the EventSet opens so the client does not
@@ -651,6 +681,27 @@ _PARALLEL_WORLD_MATERI_TRADER_BOSSES = {
     "pw021_sigrismarr_01_boss": ("boss_sigrismarr", "pw021_spawn_npc"),
     "pw024_medusa_01_boss": ("boss_medusa", "pw024_spawn_npc"),
 }
+_DRAGAN_STATE_OBJECT_MONSTER_MAPS = frozenset({
+    # These event maps place the cursed-amphora state object with a bound
+    # MonsterId and SpawnPoint, just like the four challenge maps below.
+    "e_dra_03_dun_gloomypastures_01",
+    "e_dra_03_dun_jail_01",
+    "e_dra_03_dun_ironforestnight_01",
+    "e_dra_03_dun_storage_01",
+    "e_dra_03_dun_lab_01",
+    "e_dra_03_dun_dojo_01",
+    "e_dra_03_dun_mystranight_01",
+    "e_dra_03_dun_wildforestnight_01",
+})
+_DRAGAN_STATE_OBJECT_PASSIVE_MONSTERS = frozenset({
+    # This one-second, no-turn actor carries the delayed Dojo wave sequence in
+    # IncidentActorStatusEffects; its death starts the authored wave timers.
+    "e_dra_03_dojo_wave_spawner_01",
+})
+_DRAGAN_REWARD_CHEST_LOOT_LISTS = frozenset(
+    f"e_dra_03_rewardchest_{index:02d}"
+    for index in range(1, 13)
+)
 _BLOOD_CHEST_GEM_TEMPLATES = (
     "gem_amethyst_e", "gem_cyanit_e", "gem_diamond_e",
     "gem_onyx_e", "gem_ruby_e",
@@ -1694,7 +1745,9 @@ class MapEventService:
     # Signal evaluation
     # ------------------------------------------------------------------
 
-    def _fire_map_signal(self, s: Session, event_type: str, params) -> None:
+    def _fire_map_signal(
+            self, s: Session, event_type: str, params, *, signal_ids=None,
+    ) -> None:
         """Evaluate every server signal rule of ``event_type`` for ``s``."""
 
         runtime = getattr(s, "gameplay_map_event_runtime", None)
@@ -1809,6 +1862,14 @@ class MapEventService:
                 s, runtime, context.params,
             )
         rules = runtime.catalog.evaluate(kind, context)
+        if signal_ids is not None:
+            wanted_signals = frozenset(
+                str(value).casefold() for value in signal_ids
+            )
+            rules = tuple(
+                rule for rule in rules
+                if rule.signal_id.casefold() in wanted_signals
+            )
         if map_key(runtime.map_id) == _ANNIVERSARY_ARENA_MAP:
             with runtime.lock:
                 selected_region = runtime.anniversary_arena_region or "random"
@@ -2345,6 +2406,44 @@ class MapEventService:
             return
 
         signal_keys = [key]
+        if (
+            map_key(runtime.map_id) == "e_dra_03_dun_dojo_01"
+            and key == "close_map_e_dra_03_dun_dojo_01"
+        ):
+            # The DB4 CLOSE_MAP signal is bound to interacting with the Dojo
+            # gong. Keep this challenge instance alive so its timed waves and
+            # reward chest remain playable after the 80-kill gate.
+            _log("ignored the Dojo gong's CLOSE_MAP signal")
+            return
+        if (
+            map_key(runtime.map_id) == "e_dra_03_dun_mystranight_01"
+            and key == "close_map_e_dra_03_dun_mystranight_01"
+        ):
+            quest_id = "e-dra-03-challenge-mystras-chest-01-n"
+            with s.flow_lock:
+                progress = next((
+                    value for quest_key, value in
+                    (getattr(s, "gameplay_quest_log", None) or {}).items()
+                    if str(quest_key).casefold() == quest_id
+                ), None)
+                objective_pending = bool(
+                    progress is not None
+                    and progress.state == QUEST_STATE_ACCEPTED
+                    and not progress.task_finished(0)
+                )
+            if objective_pending:
+                # The stock percentage signal closes Mystra after its local
+                # encounter pool clears, even though that pool contains fewer
+                # quest-valid actors than the authored 550-kill objective.
+                # Keep the map open and add a DB4-positioned quest wave.
+                self._ensure_dragon_mystra_kill_wave(
+                    s, runtime, force=True,
+                )
+                _log(
+                    "ignored Mystra CLOSE_MAP while its 550-kill task is "
+                    "incomplete; ensured a replacement quest wave"
+                )
+                return
         with runtime.lock:
             runtime.signal_log.append((time.time(), key))
         for event_signal in signal_keys:
@@ -2359,6 +2458,227 @@ class MapEventService:
         CharacterService._quest_on_signal(self, s, signal_id)
 
 
+
+    @staticmethod
+    def _dragon_dojo_kill_objective_complete(s: Session) -> bool:
+        quest_id = "e-dra-03-challenge-dojo-chest-01-n"
+        with s.flow_lock:
+            progress = next((
+                value for key, value in
+                (getattr(s, "gameplay_quest_log", None) or {}).items()
+                if str(key).casefold() == quest_id
+            ), None)
+            ready = bool(
+                progress is not None
+                and progress.state == QUEST_STATE_ACCEPTED
+                and progress.task_finished(0)
+            )
+        return ready
+
+    def _ensure_dragon_dojo_waves_after_task(
+            self, s: Session, runtime: MapEventRuntime,
+    ) -> None:
+        """Start the authored gong sequence after its 80-kill objective."""
+
+        if (
+            map_key(runtime.map_id) != "e_dra_03_dun_dojo_01"
+            or not self._dragon_dojo_kill_objective_complete(s)
+        ):
+            return
+        with runtime.lock:
+            if (
+                runtime.dojo_wave_sequence_started
+                or runtime.dojo_wave_controller_starting
+            ):
+                return
+        gong = next((
+            prop for prop in runtime.content.props
+            if str(prop.template_id).casefold() == "e_dra_03_dojo_gong_01"
+        ), None)
+        if gong is None:
+            _log(f"Dojo gong prop is missing on {runtime.map_id}")
+            return
+        # Reuse the server's StateObject MonsterId/SpawnPoint binding. It
+        # creates the one-second controller, whose DB4 incident effects start
+        # all 16 waves at their authored delays.
+        self._spawn_dragon_event_state_object_monster(s, runtime, gong)
+
+    def _ensure_dragon_mystra_kill_wave(
+            self, s: Session, runtime: MapEventRuntime, *, force=False,
+    ) -> None:
+        """Refill Mystra with DB4-positioned mobs until its 550-kill task ends."""
+
+        if map_key(runtime.map_id) != "e_dra_03_dun_mystranight_01":
+            return
+        quest_id = "e-dra-03-challenge-mystras-chest-01-n"
+        quest = self._quest_catalog().quest(quest_id)
+        if quest is None or not quest.tasks:
+            _log(f"Mystra 550-kill quest definition is missing: {quest_id!r}")
+            return
+        task = quest.tasks[0]
+        with s.flow_lock:
+            progress = next((
+                value for key, value in
+                (getattr(s, "gameplay_quest_log", None) or {}).items()
+                if str(key).casefold() == quest_id
+            ), None)
+            if (
+                progress is None
+                or progress.state != QUEST_STATE_ACCEPTED
+                or progress.task_finished(task.index)
+                or task.is_done(progress.tokens)
+            ):
+                return
+            current = task.counter(progress.tokens)
+            remaining = max(0, int(task.target) - int(current))
+        if remaining <= 0:
+            return
+
+        combat = getattr(s, "gameplay_combat_state", None)
+        encounter = getattr(s, "gameplay_monster_encounter", None)
+        if combat is None or encounter is None:
+            return
+        with combat.lock:
+            _present, alive = combat.monster_template_counts()
+            live_quest_mobs = sum(
+                int(alive.get(template, 0))
+                for template in _DRAGAN_MYSTRA_QUEST_KILL_TEMPLATES
+            )
+            live_wave_mobs_before = sum(
+                int(alive.get(template, 0))
+                for template in _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATE_SET
+            )
+        if live_quest_mobs and not force:
+            return
+
+        # The encounter builder already projected these positions onto the
+        # map's DB4 density volumes and collision floor. Reuse those cleared
+        # homes, sorted around the player's current position, instead of
+        # guessing coordinates or moving mobs onto another map layer.
+        candidate_positions = []
+        seen_positions = set()
+        for command in encounter.spawn_batch.commands:
+            if not isinstance(command, NewMonsterServerCommand):
+                continue
+            monster = command.value
+            if str(monster.template_id).casefold() not in (
+                _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATE_SET
+            ):
+                continue
+            position = tuple(float(value) for value in monster.position[:3])
+            key = tuple(round(value, 2) for value in position)
+            if key in seen_positions or not all(math.isfinite(value) for value in position):
+                continue
+            seen_positions.add(key)
+            candidate_positions.append(position)
+        if not candidate_positions:
+            _log("Mystra has no reusable DB4 positions for its 550-kill waves")
+            return
+
+        center = None
+        move = getattr(s, "gameplay_last_move", None)
+        if move is not None:
+            try:
+                center = encounter.coordinate_frame.wire_to_world(
+                    tuple(float(value) for value in move.relative_position)
+                )
+            except (AttributeError, TypeError, ValueError):
+                center = None
+        if center is not None:
+            candidate_positions.sort(key=lambda position: math.dist(position, center))
+
+        with runtime.lock:
+            if runtime.mystra_kill_wave_starting:
+                return
+            if runtime.mystra_kill_wave_last_progress == int(current):
+                return
+            runtime.mystra_kill_wave_starting = True
+            wave_index = runtime.mystra_kill_wave_count + 1
+        rows = tuple(
+            GatedSpawnRow(
+                -6_000_000 - wave_index * 1_000 - index,
+                -1,
+                _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATES[
+                    (index + wave_index) % len(
+                        _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATES
+                    )
+                ],
+                candidate_positions[index % len(candidate_positions)],
+            )
+            for index in range(min(
+                remaining, _DRAGAN_MYSTRA_KILL_WAVE_SIZE,
+            ))
+        )
+        sessions = self._map_event_sessions(runtime)
+        if s not in sessions:
+            sessions = (*sessions, s)
+        try:
+            self._spawn_event_monsters(
+                runtime, sessions, (), extra_rows=rows,
+            )
+            with combat.lock:
+                _present_after, alive_after = combat.monster_template_counts()
+                spawned = max(
+                    0,
+                    sum(
+                        int(alive_after.get(template, 0))
+                        for template in _DRAGAN_MYSTRA_KILL_WAVE_TEMPLATE_SET
+                    ) - live_wave_mobs_before,
+                )
+            if spawned:
+                with runtime.lock:
+                    runtime.mystra_kill_wave_count = wave_index
+                    runtime.mystra_kill_wave_last_progress = int(current)
+                _log(
+                    f"Mystra DB4 fallback wave {wave_index} spawned "
+                    f"{spawned} "
+                    f"quest mobs at progress {current}/{task.target}"
+                )
+            else:
+                _log(f"Mystra DB4 fallback wave {wave_index} produced no actors")
+        except Exception as exc:
+            _log(
+                f"Mystra DB4 fallback wave {wave_index} failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
+        finally:
+            with runtime.lock:
+                runtime.mystra_kill_wave_starting = False
+
+    def _ensure_dragon_wildforest_fire_wave(
+            self, s: Session, runtime: MapEventRuntime | None,
+            killed_templates: frozenset[str],
+    ) -> None:
+        """Reliably activate each Fire Brute wave after its minion group dies."""
+
+        if (
+            runtime is None
+            or map_key(runtime.map_id) != "e_dra_03_dun_wildforestnight_01"
+        ):
+            return
+        combat = getattr(s, "gameplay_combat_state", None)
+        if combat is None:
+            return
+        with combat.lock:
+            _present, alive = combat.monster_template_counts()
+        for index in range(1, 6):
+            source = f"e_dra_03_wildforest_fire_minion_{index:02d}"
+            if source not in killed_templates or alive.get(source, 0):
+                continue
+            event_id = (
+                "e_dra_03_wildforestnight_spawn_fire_leader_"
+                f"{index:02d}"
+            )
+            definition = runtime.catalog.event(event_id)
+            if definition is None or not definition.applies_to(runtime.map_id):
+                _log(
+                    f"Wild Forest fire wave event {event_id!r} is missing "
+                    f"on {runtime.map_id}"
+                )
+                continue
+            # This is idempotent if the ordinary MonstersEliminated signal
+            # already started the same event earlier in this kill callback.
+            self._start_map_local_event(runtime, definition)
 
     def _on_monsters_killed(self, s: Session, monsters) -> None:
         monsters = tuple(monsters)
@@ -2377,10 +2697,12 @@ class MapEventService:
             # the authored signals below still drive the map's events.
             s.gameplay_match_callback(s, ("match_monsters_killed", monsters))
         CharacterService._quest_on_monsters_killed(self, s, monsters)
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is not None:
+            self._ensure_dragon_dojo_waves_after_task(s, runtime)
         CharacterService._achievement_on_monsters_killed(self, s, monsters)
         CharacterService._ranking_on_monsters_killed(self, s, monsters)
         CharacterService._on_map_companion_boss_defeated(self, s, monsters)
-        runtime = getattr(s, "gameplay_map_event_runtime", None)
         score_rules = ()
         mortis = mortis_arena(self, runtime)
         if mortis is not None:
@@ -2579,6 +2901,11 @@ class MapEventService:
             s, runtime, templates,
         )
         self._fire_map_signal(s, "MonstersEliminated", templates)
+        self._ensure_dragon_wildforest_fire_wave(
+            s, runtime, frozenset(templates),
+        )
+        if runtime is not None:
+            self._ensure_dragon_mystra_kill_wave(s, runtime)
         self._fire_map_signal(s, "MonstersEliminatedPercentage", ())
         # Process kill/elimination signals before using the all-mobs-dead
         # fallback. A cleared wave can schedule the next wave through those
@@ -4090,6 +4417,114 @@ class MapEventService:
                 )
                 for _ in range(3)
             ]
+        elif loot_list_id in _DRAGAN_REWARD_CHEST_LOOT_LISTS:
+            # The twelve Dragan map-quest chests use retail server-side loot
+            # tables. Equipment is rolled for the opener and stamped with the
+            # exact selected map item tier before its enchantments are built.
+            entries = load_prop_loot_catalog().entries(loot_list_id)
+            if entries is None:
+                _log(f"no local loot table for Dragan relic chest {loot_list_id!r}")
+                return 0
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            with s.flow_lock:
+                character = s.gameplay_character
+                class_name = CLASS_NAMES[
+                    int(getattr(character, "class_id", 0))
+                ].lower()
+                player_level = max(
+                    1, int(getattr(character, "level", 1) or 1),
+                )
+                map_difficulty = max(
+                    0, int(selected_map_difficulty(s) or 0),
+                )
+            from dso_server.protocol.world_loot_protocol import (
+                roll_equipment_reward,
+            )
+
+            rng = random.SystemRandom()
+
+            def roll_dragon_equipment(
+                    rarity: str, slot_types: tuple[str, ...] = (),
+            ):
+                return roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=player_level,
+                    rarity=rarity,
+                    slot_types=slot_types,
+                    rng=rng,
+                )
+
+            weaponmod_appearance = {
+                "warrior": "warrior_weaponmod_03",
+                "mage": "mage_weaponmod_03",
+                "ranger": "ranger_weaponmod_03",
+                "dwarf": "dwarf_weaponmod_03",
+            }.get(class_name, "warrior_weaponmod_03")
+            if loot_list_id == "e_dra_03_rewardchest_02":
+                # The extracted DB4 provides Dragan torso variants T1-T3.
+                # Keep that authored family aligned with the selected tier;
+                # ordinary equipment below carries the full map tier in its
+                # item state, including tiers above the legacy T3 set cap.
+                set_tier = max(1, min(3, map_difficulty))
+                torso_template = (
+                    f"{class_name}_unique_torso_dragan_set_01_T{set_tier}"
+                )
+                specifications = [
+                    (template_id, amount)
+                    for template_id, amount in specifications
+                    if "_unique_torso_dragan_set_01_t" not in
+                    str(template_id).casefold()
+                ]
+                specifications.append((torso_template, 1))
+            elif loot_list_id == "e_dra_03_rewardchest_01":
+                ring = roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=player_level,
+                    rarity="Epic",
+                    slot_types=("RingSlot",),
+                    rng=rng,
+                )
+                equipment_rolls = [
+                    replace(ring, appearance="all_ring_04"),
+                    *(
+                        replace(
+                            roll_equipment_reward(
+                                self.static_database_path,
+                                class_name=class_name,
+                                item_level=player_level,
+                                rarity="Epic",
+                                slot_types=("WeaponModSlot",),
+                                rng=rng,
+                            ),
+                            appearance=weaponmod_appearance,
+                        )
+                        for _ in range(2)
+                    ),
+                ]
+            elif loot_list_id == "e_dra_03_rewardchest_07":
+                equipment_rolls = [
+                    replace(
+                        roll_dragon_equipment(
+                            "Epic", ("WeaponModSlot",),
+                        ),
+                        appearance=weaponmod_appearance,
+                    ),
+                    replace(
+                        roll_dragon_equipment("Epic", ("AmuletSlot",)),
+                        appearance="all_amulet_06",
+                    ),
+                ]
+            elif loot_list_id == "e_dra_03_rewardchest_09":
+                equipment_rolls = [
+                    roll_dragon_equipment("Rare", ("LeftHandSlot",)),
+                ]
+            elif loot_list_id == "e_dra_03_rewardchest_12":
+                equipment_rolls = [
+                    roll_dragon_equipment("Rare")
+                    for _ in range(3)
+                ]
         elif loot_list_id == _BLOOD_CHEST_LOOT_LIST:
             specifications = [
                 ("money_rc", 10),
@@ -4325,7 +4760,10 @@ class MapEventService:
                 )
                 item = _new_item(item_definition, 0, amount, player_level)
                 if (
-                    template_id.casefold() in map_difficulty_tier_item_ids
+                    (
+                        template_id.casefold() in map_difficulty_tier_item_ids
+                        or loot_list_id in _DRAGAN_REWARD_CHEST_LOOT_LISTS
+                    )
                     and item_definition.slot_types
                 ):
                     from dso_server.protocol.inventory_codec import InventoryInfo
@@ -4337,6 +4775,8 @@ class MapEventService:
                     )
 
                     rng = random.SystemRandom()
+                    if loot_list_id in _DRAGAN_REWARD_CHEST_LOOT_LISTS:
+                        item.field_38 = max(0, int(map_difficulty))
                     item.field_18 = rng.randrange(1, 0x8000)
                     item.field_3c = bool(
                         item.field_08
@@ -4427,6 +4867,8 @@ class MapEventService:
                     )
                     item.field_08 = int(roll.rarity)
                     item.item_level = int(roll.item_level)
+                    if loot_list_id in _DRAGAN_REWARD_CHEST_LOOT_LISTS:
+                        item.field_38 = max(0, int(difficulty))
                     item.field_18 = rng.randrange(1, 0x8000)
                     item.field_3c = bool(
                         roll.rarity > 0
@@ -5075,18 +5517,37 @@ class MapEventService:
                     return
         with runtime.lock:
             keyed = runtime.props.get(int(request.prop_id))
-            keyed_first_use = bool(
-                keyed is not None
-                and keyed.definition.spends_keys
-                and keyed.state == PROP_STATE_ACTIVE
-                and (
-                    not keyed.definition.individual_usage
-                    or (
-                        _individual_prop_player_id(s),
-                        int(keyed.definition.prop_id),
-                    ) not in runtime.individual_prop_usage
-                )
+        if (
+            keyed is not None
+            and map_key(runtime.map_id) == "e_dra_03_dun_dojo_01"
+            and str(keyed.definition.instance_id).casefold()
+            == "e_dra_03_dojo_gong_01"
+            and not self._dragon_dojo_kill_objective_complete(s)
+        ):
+            # The DB4 gong is one-shot. Reject an early click before
+            # IndividualUsage changes its state or PlayerInteractedProp can
+            # fire the map's CLOSE_MAP signal. Keep it active for the required
+            # 80 kills, then let the authored wave controller run.
+            self._restore_prop_for_viewer(
+                s, keyed.definition, label="dragan-dojo-gong-locked",
             )
+            _log(
+                "rejected the Dojo gong before its 80-monster task completed; "
+                "the one-shot prop remains active"
+            )
+            return
+        keyed_first_use = bool(
+            keyed is not None
+            and keyed.definition.spends_keys
+            and keyed.state == PROP_STATE_ACTIVE
+            and (
+                not keyed.definition.individual_usage
+                or (
+                    _individual_prop_player_id(s),
+                    int(keyed.definition.prop_id),
+                ) not in runtime.individual_prop_usage
+            )
+        )
         with runtime.lock:
             anniversary_region = runtime.anniversary_arena_region or "random"
             anniversary_run_completed = runtime.run_completed
@@ -5310,6 +5771,17 @@ class MapEventService:
             f"operation {request.operation!r}) used; state now {state.state}"
             f"{' (changed)' if flipped else ''}"
         )
+        if flipped or (
+            map_key(runtime.map_id) == "e_dra_03_dun_dojo_01"
+            and str(definition.instance_id).casefold()
+            == "e_dra_03_dojo_gong_01"
+        ):
+            # A previous legitimate click may have consumed this one-shot
+            # prop even if controller creation failed. Retry from the DB4
+            # binding on later clicks; the controller-start guard is idempotent.
+            self._spawn_dragon_event_state_object_monster(
+                s, runtime, definition,
+            )
         if flipped:
             self._spawn_pw022_gorgon_from_bust(s, runtime, definition)
         if flipped:
@@ -5550,6 +6022,289 @@ class MapEventService:
             )
         except (OSError, sqlite3.Error, TypeError, ValueError, AttributeError) as exc:
             _log(f"could not grant state-object ammunition: {exc}")
+
+    def _spawn_dragon_event_state_object_monster(
+            self, s, runtime, definition) -> None:
+        """Materialize Dragan challenge monsters bound to one-shot props.
+
+        DB4 stores these encounters as ``_Template_StateObject.MonsterId`` /
+        ``SpawnPoint`` pairs. The client consumes the prop, but a server that
+        only publishes the prop leaves the statue, cursed amphora, and Dojo
+        gong without their authored monster or wave-controller actor.
+        """
+
+        if (
+            map_key(runtime.map_id) not in _DRAGAN_STATE_OBJECT_MONSTER_MAPS
+            or not definition.one_shot
+        ):
+            return
+        is_dojo_wave_controller = (
+            map_key(runtime.map_id) == "e_dra_03_dun_dojo_01"
+            and str(definition.template_id).casefold()
+            == "e_dra_03_dojo_gong_01"
+        )
+        if (
+            is_dojo_wave_controller
+            and not self._dragon_dojo_kill_objective_complete(s)
+        ):
+            _log("ignored the Dojo gong before its 80-monster task completed")
+            return
+        try:
+            with closing(connect_with_legacy_maps(
+                f"file:{Path(self.static_database_path).resolve().as_posix()}?mode=ro",
+                uri=True,
+            )) as static_database:
+                state_object = static_database.execute(
+                    "SELECT COALESCE(MonsterId, ''), COALESCE(SpawnPoint, '') "
+                    "FROM _Template_StateObject WHERE Id=? LIMIT 1",
+                    (definition.template_id,),
+                ).fetchone()
+            if state_object is None:
+                return
+            monster_id, spawn_point = (
+                str(value or "").strip() for value in state_object
+            )
+            if not monster_id or not spawn_point:
+                return
+
+            map_path = map_database_path(
+                self.static_database_path, runtime.map_id,
+            )
+            with closing(connect_with_legacy_maps(
+                f"file:{map_path.as_posix()}?mode=ro", uri=True,
+            )) as map_database:
+                anchors = []
+                # State-object controllers use their dedicated DB4 anchor
+                # table. Some older maps instead bind them to a regular
+                # monster spawn point, so retain that lookup as a fallback.
+                for table in (
+                    "_Instance_StateObjectSpawnPoint",
+                    "_Instance_SpawnPoint",
+                ):
+                    try:
+                        found = map_database.execute(
+                            f"SELECT rowid, Transform FROM {table} "
+                            "WHERE lower(COALESCE(_ID, ''))=? "
+                            "OR lower(COALESCE(Id, ''))=? "
+                            "OR lower(COALESCE(Name, ''))=? "
+                            "ORDER BY rowid",
+                            (spawn_point.casefold(),) * 3,
+                        ).fetchall()
+                    except sqlite3.Error:
+                        continue
+                    if found:
+                        anchors = found
+                        break
+            candidates = []
+            for row_id, transform in anchors:
+                if not isinstance(transform, (bytes, bytearray)) or len(transform) != 64:
+                    continue
+                matrix = struct.unpack("<16f", bytes(transform))
+                position = tuple(float(matrix[index]) for index in (12, 13, 14))
+                if not all(math.isfinite(value) for value in position):
+                    continue
+                distance = sum(
+                    (position[index] - float(definition.position[index])) ** 2
+                    for index in range(3)
+                )
+                rotation = math.atan2(matrix[8], matrix[0])
+                candidates.append((distance, int(row_id), position, rotation))
+            if not candidates:
+                _log(
+                    f"Dragan prop {definition.instance_id!r} references missing "
+                    f"spawn point {spawn_point!r} on {runtime.map_id}"
+                )
+                return
+            _distance, anchor_row, position, rotation = min(candidates)
+            stationary = (
+                monster_id.casefold()
+                in _DRAGAN_STATE_OBJECT_PASSIVE_MONSTERS
+            )
+            if _load_runtime_definition(
+                self.static_database_path,
+                monster_id,
+                0,
+                stationary=stationary,
+            ) is None:
+                _log(
+                    f"Dragan prop {definition.instance_id!r} references "
+                    f"unsupported monster {monster_id!r}"
+                )
+                return
+            spawn = GatedSpawnRow(
+                -4_000_000 - int(definition.row_id),
+                int(definition.event_set_row),
+                monster_id,
+                position,
+                rotation,
+            )
+            sessions = self._map_event_sessions(runtime)
+            if s not in sessions:
+                sessions = (*sessions, s)
+            if is_dojo_wave_controller:
+                with runtime.lock:
+                    if (
+                        runtime.dojo_wave_sequence_started
+                        or runtime.dojo_wave_controller_starting
+                    ):
+                        return
+                    runtime.dojo_wave_controller_starting = True
+            try:
+                self._spawn_event_monsters(
+                    runtime, sessions, (), extra_rows=(spawn,),
+                )
+                if stationary:
+                    self._schedule_dragon_dojo_wave_controller(
+                        runtime, monster_id, position,
+                    )
+            finally:
+                if is_dojo_wave_controller:
+                    with runtime.lock:
+                        runtime.dojo_wave_controller_starting = False
+            _log(
+                f"Dragan prop {definition.instance_id!r} summoned "
+                f"{monster_id!r} from spawn row {anchor_row} on {runtime.map_id}"
+            )
+        except (OSError, sqlite3.Error, TypeError, ValueError, struct.error) as exc:
+            _log(
+                f"Dragan state-object spawn failed for "
+                f"{definition.instance_id!r}: {type(exc).__name__}: {exc}"
+            )
+
+    def _schedule_dragon_dojo_wave_controller(
+            self, runtime, template_id: str,
+            position: tuple[float, float, float],
+    ) -> None:
+        """Expire the DB4 one-second controller through its authored die effects."""
+
+        if map_key(runtime.map_id) != "e_dra_03_dun_dojo_01":
+            return
+        with runtime.lock:
+            if runtime.dojo_wave_sequence_started:
+                return
+        sessions = self._map_event_sessions(runtime)
+        combat = self._map_event_combat_state(sessions)
+        if combat is None:
+            _log("Dojo wave controller has no combat state")
+            return
+        with combat.lock:
+            actor_id = min(
+                (
+                    (math.dist(
+                        combat.monster_positions.get(aid, position), position,
+                    ), int(aid))
+                    for aid, monster in combat.monsters.items()
+                    if (
+                        str(monster.template_id).casefold()
+                        == str(template_id).casefold()
+                        and combat.monster_health.get(int(aid), 0) > 0
+                    )
+                ),
+                default=(0.0, 0),
+            )[1]
+        if not actor_id:
+            _log("Dojo wave controller actor was not materialized")
+            return
+        try:
+            with closing(connect_with_legacy_maps(
+                f"file:{Path(self.static_database_path).resolve().as_posix()}?mode=ro",
+                uri=True,
+            )) as database:
+                row = database.execute(
+                    "SELECT COALESCE(LifeTime, 0) FROM _Template_Monster "
+                    "WHERE Id=? LIMIT 1",
+                    (str(template_id),),
+                ).fetchone()
+            lifetime = max(0.05, float(row[0] or 0.0)) if row else 1.0
+        except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+            _log(
+                f"could not read Dojo controller lifetime: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            lifetime = 1.0
+        scheduler = getattr(runtime, "scheduler", None)
+        if scheduler is None:
+            _log("Dojo wave controller has no map scheduler")
+            return
+        with runtime.lock:
+            if actor_id in runtime.dojo_wave_controller_timers:
+                return
+            timer = scheduler.timer(
+                lifetime,
+                self._expire_dragon_dojo_wave_controller,
+                args=(runtime, combat, int(actor_id)),
+            )
+            runtime.dojo_wave_controller_timers[int(actor_id)] = timer
+            runtime.dojo_wave_sequence_started = True
+        timer.start()
+        for viewer in sessions:
+            CharacterService._start_monster_chase(viewer)
+        _log(
+            f"scheduled Dojo wave controller {actor_id} to expire after "
+            f"{lifetime:g}s"
+        )
+
+    def _expire_dragon_dojo_wave_controller(
+            self, runtime, combat, actor_id: int,
+    ) -> None:
+        """Run the controller's DB4 ``on:die`` Minion effects, then retire it."""
+
+        with runtime.transition_lock:
+            if not self._map_event_runtime_is_live(runtime):
+                return
+            with runtime.lock:
+                runtime.dojo_wave_controller_timers.pop(int(actor_id), None)
+            now = time.perf_counter()
+            with combat.lock:
+                monster = combat.monsters.get(int(actor_id))
+                previous_health = int(
+                    combat.monster_health.get(int(actor_id), 0)
+                )
+                if monster is None or previous_health <= 0:
+                    return
+                queued_before = len(combat._delayed_monster_summons)
+                position = tuple(
+                    combat.monster_positions.get(
+                        int(actor_id), monster.position,
+                    )
+                )
+                effects = combat._apply_monster_incident_events(
+                    int(actor_id), ("die",),
+                    previous_health=previous_health,
+                    current_health=0,
+                    damage=previous_health,
+                    now=now,
+                    cast_id=(int(actor_id) << 16) ^ int(now * 1000),
+                    source_actor_id=0,
+                )
+                queued_wave_groups = max(
+                    0,
+                    len(combat._delayed_monster_summons) - queued_before,
+                )
+                retired = combat.retire_monsters((int(actor_id),))
+            if not retired:
+                return
+            with runtime.lock:
+                for actor_ids in runtime.event_set_actor_ids.values():
+                    actor_ids.discard(int(actor_id))
+            sessions = self._map_event_sessions(runtime)
+            self._finish_monster_despawn(
+                runtime, combat, int(actor_id), sessions,
+            )
+            if not queued_wave_groups:
+                with runtime.lock:
+                    runtime.dojo_wave_sequence_started = False
+                _log(
+                    f"Dojo controller {actor_id} had no usable DB4 Minion "
+                    "effects; gong can be retried"
+                )
+            for viewer in sessions:
+                CharacterService._start_monster_chase(viewer)
+            _log(
+                f"Dojo wave controller {actor_id} expired at {position!r}; "
+                f"applied {len(effects)} DB4 die effect(s) and queued "
+                f"{queued_wave_groups} minion group(s)"
+            )
 
     def _spawn_pw022_gorgon_from_bust(self, s, runtime, definition) -> None:
         """Spawn the guardian linked to a one-shot Mount Suvius bust prop."""
@@ -7708,11 +8463,17 @@ class MapEventService:
                 if scripted_mortis_mirror else None
             )
             mirror_visual_template = None
+            scripted_dragon_controller = (
+                str(row.template_id).casefold()
+                in _DRAGAN_STATE_OBJECT_PASSIVE_MONSTERS
+            )
             runtime_definition = _load_runtime_definition(
                 database_path,
                 row.template_id,
                 actor_id,
-                stationary=scripted_mortis_mirror,
+                stationary=(
+                    scripted_mortis_mirror or scripted_dragon_controller
+                ),
                 activate_static_strategy=is_secret_lair_leader(
                     runtime.map_id, row.template_id,
                 ),

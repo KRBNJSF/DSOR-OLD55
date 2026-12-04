@@ -379,6 +379,8 @@ class MonsterCombatService(
             return (
                 bool(getattr(combat, "player_summons", ()))
                 or bool(getattr(combat, "has_regenerating_players", False))
+                or bool(getattr(combat, "pending_monster_summons", ()))
+                or bool(getattr(combat, "_delayed_monster_summons", ()))
                 or any(
                     visual.expires_at > now
                     for visual in getattr(combat, "player_location_visuals", {}).values()
@@ -391,6 +393,8 @@ class MonsterCombatService(
             return (
                 bool(getattr(combat, "player_summons", ()))
                 or bool(getattr(combat, "has_regenerating_players", False))
+                or bool(getattr(combat, "pending_monster_summons", ()))
+                or bool(getattr(combat, "_delayed_monster_summons", ()))
                 or bool(combat.active_player_location_visuals())
                 or bool(getattr(combat, "player_location_owner_auras", ()))
             )
@@ -964,6 +968,16 @@ class MonsterCombatService(
                 and not combat.pending_runtime_player_hits
                 and not combat.pending_monster_attacks
                 and not combat.pending_monster_projectile_attacks
+                # Status effects can schedule the next encounter wave after
+                # the current pack is gone. Keep the empty-viewer fast path
+                # from skipping a due spawn; future timers can still wait at
+                # the reduced idle cadence.
+                and not combat.pending_monster_summons
+                and not any(
+                    due_at <= now
+                    for due_at, _request
+                    in combat._delayed_monster_summons
+                )
                 # A DoT can outlive the direct hit and the monster's visible
                 # delivery window. The worker owner is already a connected
                 # player, so peer presence is irrelevant here: a solo PvE

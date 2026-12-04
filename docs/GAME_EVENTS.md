@@ -55,10 +55,21 @@ Character selection and map initialization send typed `EventUpdate`,
 
 A collectible pickup advances progress and then sends, in this order, a
 one-entry `EventUpdateCommand` (`0x00dc`), `EventProgressChangedCommand`
-(`0x00e0`, four u32 words: event id, amount, item tier, currency tier), a full
-`EventProgressInfoCommand` (`0x00df`) snapshot and a full
+(`0x00e0`, four u32 words: event id, amount, item tier, currency tier) only
+when the updated currency tier exists in that event bar's authored currency
+reward keys, a full `EventProgressInfoCommand` (`0x00df`) snapshot and a full
 `EventParticipationInfoCommand` (`0x00de`) snapshot on the transaction
-reliable channel.
+reliable channel. R225 asserts if the live delta asks its `CurrencyReward`
+dictionary for a missing tier; events without currency rewards and progress
+before the first currency tier are therefore represented by the full snapshot.
+For R225 snapshots, an unset item or currency level is sent as page index 0;
+the server keeps the unset sentinel internally for reward calculations.
+
+The Dragan IV main bar has item rewards but no currency payout in DB4. R225's
+external progress widget still indexes a currency-reward group for that bar,
+so its server DB4 row carries a zero-value `1:0` compatibility entry. The
+server preserves that zero and never grants Draken for it; it also gives the
+client a valid currency-reward group at page 0 for live progress updates.
 
 Every one of those commands carries an actor id that the client resolves
 through its own actor manager. The client rejects an id it has not spawned

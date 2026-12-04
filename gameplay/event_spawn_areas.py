@@ -14,7 +14,7 @@ from dso_server.gameplay.boss_encounter_policy import density_spawn_templates
 from dso_server.gameplay.local_monster_state import (
     _load_spawn_areas, _grounded_spawn_area_candidates,
     _grounded_spawn_position, _area_template_pool,
-    _load_runtime_definition,
+    _load_runtime_definition, _SPAWN_LIST_TEMPLATE_OVERRIDES,
 )
 from dso_server.gameplay.map_event_state import GatedSpawnRow, map_key
 
@@ -221,6 +221,7 @@ def event_area_spawn_rows(
         getattr(runtime, "content", None), "event_sets", {},
     )
     overrides = {}
+    authored_pools = {}
     for area in areas:
         override = (
             _EVENT_AREA_TEMPLATE_OVERRIDES.get(
@@ -241,6 +242,11 @@ def event_area_spawn_rows(
                     (map_key_value, str(event).casefold()),
                 )
             ), None)
+        authored_pools[area.row_id] = (
+            _SPAWN_LIST_TEMPLATE_OVERRIDES.get(
+                map_key_value, {},
+            ).get(area.spawn_list_id.casefold())
+        )
         overrides[area.row_id] = override
     stonekeep_miller_areas = set()
     if map_key(runtime.map_id) == "pw007_stonekeep_01_dun":
@@ -309,6 +315,13 @@ def event_area_spawn_rows(
                 candidates = override
             pool = tuple(
                 template for template in candidates
+                if _load_runtime_definition(
+                    encounter.static_database_path, template, 0,
+                ) is not None
+            )
+        elif authored_pools.get(area.row_id):
+            pool = tuple(
+                template for template in authored_pools[area.row_id]
                 if _load_runtime_definition(
                     encounter.static_database_path, template, 0,
                 ) is not None

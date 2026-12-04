@@ -4405,6 +4405,181 @@
     "chest_lootlist_anniversary_main_leader": {
       "comment": "Anniversary Arena smaller chest. Two class/level-eligible Rare items with selected-region appearance, reduced Essence of Vigor, two direct Flawed Gems, copper/silver/gold and coin stacks; 20% regional material, 20% Wisdom, 10% Key of Prowess, and 25% Crystal of Truth rolls. Exact retail odds are unpublished.",
       "entries": []
+    },
+    "e_dra_03_rewardchest_01": {
+      "comment": "Castle Ravencaw, Gloomy Pastures relic chest 1. The reference drop contains the Andermagic Physic formula, three Epic equipment rolls (ring plus two weapon modifiers), one Flawed Diamond and five Spirit Stones. Equipment is rolled for the opening character and uses the opened map's item tier.",
+      "entries": [
+        {"item": "recipe_buff_small_resistance_andermagic_rarity_02_unlock_01", "amount": [1, 1]},
+        {"item": "gem_diamond_a", "amount": [1, 1]},
+        {"item": "misc_resurrect_partymember_01", "amount": [5, 5]}
+      ]
+    },
+    "e_dra_03_rewardchest_02": {
+      "comment": "Castle Ravencaw, Gloomy Pastures relic chest 2. The reference drop contains a class-specific Dragan Battleworn torso whose tier follows the opened map, a 90-day Smelter, one Flawed Diamond, five Spirit Stones, one Cursed Pearl and 648 Coins.",
+      "entries": [
+        {
+          "item_options_by_class": {
+            "warrior": ["warrior_unique_torso_dragan_set_01_T2"],
+            "mage": ["mage_unique_torso_dragan_set_01_T2"],
+            "ranger": ["ranger_unique_torso_dragan_set_01_T2"],
+            "dwarf": ["dwarf_unique_torso_dragan_set_01_T2"]
+          },
+          "amount": [1, 1]
+        },
+        {"item": "melt_tool_90d", "amount": [1, 1]},
+        {"item": "gem_diamond_a", "amount": [1, 1]},
+        {"item": "misc_resurrect_partymember_01", "amount": [5, 5]},
+        {"item": "e_dra_02_RiseOfDragan_key_for_maps_01", "amount": [1, 1]},
+        {"item": "money_vc", "amount": [648, 648]}
+      ]
+    },
+    "e_dra_03_rewardchest_03": {
+      "comment": "Castle Ravencaw, Gloomy Pastures relic chest 3. The reference drop contains one class-specific Dragan's Breath and one Fire Stone.",
+      "entries": [
+        {
+          "item_options_by_class": {
+            "warrior": ["e_dra_03_weapon_part_warrior_04"],
+            "mage": ["e_dra_03_weapon_part_mage_04"],
+            "ranger": ["e_dra_03_weapon_part_ranger_04"],
+            "dwarf": ["e_dra_03_weapon_part_dwarf_04"]
+          },
+          "amount": [1, 1]
+        },
+        {"item": "e_dra_03_firestone_01", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_04": {
+      "comment": "Dungeon in the Sulfur Desert quest chest 1: one class-specific Dragan's Breath and one Amphora Key.",
+      "entries": [
+        {
+          "item_options_by_class": {
+            "warrior": ["e_dra_03_weapon_part_warrior_04"],
+            "mage": ["e_dra_03_weapon_part_mage_04"],
+            "ranger": ["e_dra_03_weapon_part_ranger_04"],
+            "dwarf": ["e_dra_03_weapon_part_dwarf_04"]
+          },
+          "amount": [1, 1]
+        },
+        {"item": "e_sar_chest_key", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_05": {
+      "comment": "Dungeon in the Sulfur Desert quest chest 2: 40 Gilded Clovers.",
+      "entries": [
+        {"item": "gilded_clover", "amount": [40, 40]}
+      ]
+    },
+    "e_dra_03_rewardchest_06": {
+      "comment": "Dungeon in the Sulfur Desert quest chest 3: five Spirit Stones.",
+      "entries": [
+        {"item": "misc_resurrect_partymember_01", "amount": [5, 5]}
+      ]
+    },
+    "e_dra_03_rewardchest_07": {
+      "comment": "Dragan's Excavation/Storage quest chest 1: five Spirit Stones, one Lesser Rune of the Wisdom Seeker, one Flawed Cyanite, one Jewel of Rejuvenation, one Epic weapon modifier and one Epic amulet. Equipment tier follows the opened map.",
+      "entries": [
+        {"item": "misc_resurrect_partymember_01", "amount": [5, 5]},
+        {"item": "unique_gem_wisdom_find_00", "amount": [1, 1]},
+        {"item": "gem_cyanit_a", "amount": [1, 1]},
+        {"item": "jewel_unique_hitpoints_HpReg_common", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_08": {
+      "comment": "Dragan's Excavation/Storage quest chest 2: 5,000 Andermant.",
+      "entries": [
+        {"item": "money_rc", "amount": [5000, 5000]}
+      ]
+    },
+    "e_dra_03_rewardchest_09": {
+      "comment": "Dragan's Excavation/Storage quest chest 3: one map-tiered Extraordinary off-hand item, five Spirit Stones and one Flawed Onyx.",
+      "entries": [
+        {"item": "misc_resurrect_partymember_01", "amount": [5, 5]},
+        {"item": "gem_onyx_a", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_10": {
+      "comment": "Iron Forest at Night quest chest 1: five independently selected Lesser Runes.",
+      "entries": [
+        {"item_options": ["e_bos_02_unique_gem_00", "unique_gem_1h_attackspeed_00", "unique_gem_1h_blockstrength_00", "unique_gem_2h_attackspeed_00", "unique_gem_2h_blockstrength_00", "unique_gem_2h_criticalstrike_00", "unique_gem_armor_00", "unique_gem_attackspeed_00", "unique_gem_blockstrength_00", "unique_gem_cooldown_00", "unique_gem_crit_damage_00", "unique_gem_damage_00", "unique_gem_dtu_weaponmod_buff_00", "unique_gem_faster_run_00", "unique_gem_healthregen_00", "unique_gem_hitpoints_00", "unique_gem_materi_find_00", "unique_gem_resistance_00", "unique_gem_resistance_poison_00", "unique_gem_wisdom_find_00"], "amount": [1, 1]},
+        {"item_options": ["e_bos_02_unique_gem_00", "unique_gem_1h_attackspeed_00", "unique_gem_1h_blockstrength_00", "unique_gem_2h_attackspeed_00", "unique_gem_2h_blockstrength_00", "unique_gem_2h_criticalstrike_00", "unique_gem_armor_00", "unique_gem_attackspeed_00", "unique_gem_blockstrength_00", "unique_gem_cooldown_00", "unique_gem_crit_damage_00", "unique_gem_damage_00", "unique_gem_dtu_weaponmod_buff_00", "unique_gem_faster_run_00", "unique_gem_healthregen_00", "unique_gem_hitpoints_00", "unique_gem_materi_find_00", "unique_gem_resistance_00", "unique_gem_resistance_poison_00", "unique_gem_wisdom_find_00"], "amount": [1, 1]},
+        {"item_options": ["e_bos_02_unique_gem_00", "unique_gem_1h_attackspeed_00", "unique_gem_1h_blockstrength_00", "unique_gem_2h_attackspeed_00", "unique_gem_2h_blockstrength_00", "unique_gem_2h_criticalstrike_00", "unique_gem_armor_00", "unique_gem_attackspeed_00", "unique_gem_blockstrength_00", "unique_gem_cooldown_00", "unique_gem_crit_damage_00", "unique_gem_damage_00", "unique_gem_dtu_weaponmod_buff_00", "unique_gem_faster_run_00", "unique_gem_healthregen_00", "unique_gem_hitpoints_00", "unique_gem_materi_find_00", "unique_gem_resistance_00", "unique_gem_resistance_poison_00", "unique_gem_wisdom_find_00"], "amount": [1, 1]},
+        {"item_options": ["e_bos_02_unique_gem_00", "unique_gem_1h_attackspeed_00", "unique_gem_1h_blockstrength_00", "unique_gem_2h_attackspeed_00", "unique_gem_2h_blockstrength_00", "unique_gem_2h_criticalstrike_00", "unique_gem_armor_00", "unique_gem_attackspeed_00", "unique_gem_blockstrength_00", "unique_gem_cooldown_00", "unique_gem_crit_damage_00", "unique_gem_damage_00", "unique_gem_dtu_weaponmod_buff_00", "unique_gem_faster_run_00", "unique_gem_healthregen_00", "unique_gem_hitpoints_00", "unique_gem_materi_find_00", "unique_gem_resistance_00", "unique_gem_resistance_poison_00", "unique_gem_wisdom_find_00"], "amount": [1, 1]},
+        {"item_options": ["e_bos_02_unique_gem_00", "unique_gem_1h_attackspeed_00", "unique_gem_1h_blockstrength_00", "unique_gem_2h_attackspeed_00", "unique_gem_2h_blockstrength_00", "unique_gem_2h_criticalstrike_00", "unique_gem_armor_00", "unique_gem_attackspeed_00", "unique_gem_blockstrength_00", "unique_gem_cooldown_00", "unique_gem_crit_damage_00", "unique_gem_damage_00", "unique_gem_dtu_weaponmod_buff_00", "unique_gem_faster_run_00", "unique_gem_healthregen_00", "unique_gem_hitpoints_00", "unique_gem_materi_find_00", "unique_gem_resistance_00", "unique_gem_resistance_poison_00", "unique_gem_wisdom_find_00"], "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_11": {
+      "comment": "Iron Forest at Night quest chest 2: nine independently selected Flawless gems.",
+      "entries": [
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]},
+        {"item_options": ["gem_amethyst_g", "gem_cyanit_g", "gem_diamond_andermagic_g", "gem_diamond_fire_g", "gem_diamond_g", "gem_diamond_ice_g", "gem_diamond_lightning_g", "gem_diamond_poison_g", "gem_onyx_g", "gem_ruby_g"], "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_12": {
+      "comment": "Iron Forest at Night quest chest 3: three random Extraordinary items rolled for the opener and exact map item tier.",
+      "entries": []
+    },
+    "e_dra_03_lab_progress_chest": {
+      "comment": "Professor Jullov's Lab final challenge chest: 10 Draken and Cursed Candy for the Lab challenge, scaled by the opened map difficulty.",
+      "entries": [
+        {"item": "e_chr_2012_event_currency", "amount": [10, 10]},
+        {"event_progress": true, "event": "dragan_event_03_challenge_01", "amount": [1, 1], "map_difficulty_multiplier": true}
+      ]
+    },
+    "e_dra_03_dojo_progress_chest": {
+      "comment": "Black Knights' Battleground final challenge chest: 10 Draken and Cursed Candy for the Dojo challenge, scaled by the opened map difficulty.",
+      "entries": [
+        {"item": "e_chr_2012_event_currency", "amount": [10, 10]},
+        {"event_progress": true, "event": "dragan_event_03_challenge_03", "amount": [1, 1], "map_difficulty_multiplier": true}
+      ]
+    },
+    "e_dra_03_mystra_progress_chest": {
+      "comment": "Mystra at Night final challenge chest: 10 Draken and Cursed Candy for the Mystra challenge, scaled by the opened map difficulty.",
+      "entries": [
+        {"item": "e_chr_2012_event_currency", "amount": [10, 10]},
+        {"event_progress": true, "event": "dragan_event_03_challenge_02", "amount": [1, 1], "map_difficulty_multiplier": true}
+      ]
+    },
+    "e_dra_03_wildforest_progress_chest": {
+      "comment": "Wild Forest at Night final challenge chest: 10 Draken and Cursed Candy for the Wild Forest challenge, scaled by the opened map difficulty.",
+      "entries": [
+        {"item": "e_chr_2012_event_currency", "amount": [10, 10]},
+        {"event_progress": true, "event": "dragan_event_03_challenge_04", "amount": [1, 1], "map_difficulty_multiplier": true}
+      ]
+    },
+    "e_dra_03_rewardchest_repeatable_01": {
+      "comment": "Castle Ravencaw, Gloomy Pastures repeatable relic chest: 40 Cursed Pearls on Normal, increasing by 20 per map difficulty, and one Empowered Cursed Pearl.",
+      "entries": [
+        {"item": "e_dra_02_RiseOfDragan_key_for_maps_01", "amount": [40, 40], "amount_by_difficulty": [40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]},
+        {"item": "e_dra_03_hardmode_bosskey", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_repeatable_02": {
+      "comment": "Dungeon in the Sulfur Desert repeatable relic chest: 40 Cursed Pearls on Normal, increasing by 20 per map difficulty, and one Empowered Cursed Pearl.",
+      "entries": [
+        {"item": "e_dra_02_RiseOfDragan_key_for_maps_01", "amount": [40, 40], "amount_by_difficulty": [40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]},
+        {"item": "e_dra_03_hardmode_bosskey", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_repeatable_03": {
+      "comment": "Dragan's Excavation/Storage repeatable relic chest: 40 Cursed Pearls on Normal, increasing by 20 per map difficulty, and one Empowered Cursed Pearl.",
+      "entries": [
+        {"item": "e_dra_02_RiseOfDragan_key_for_maps_01", "amount": [40, 40], "amount_by_difficulty": [40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]},
+        {"item": "e_dra_03_hardmode_bosskey", "amount": [1, 1]}
+      ]
+    },
+    "e_dra_03_rewardchest_repeatable_04": {
+      "comment": "Iron Forest at Night repeatable relic chest: 40 Cursed Pearls on Normal, increasing by 20 per map difficulty, and one Empowered Cursed Pearl.",
+      "entries": [
+        {"item": "e_dra_02_RiseOfDragan_key_for_maps_01", "amount": [40, 40], "amount_by_difficulty": [40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240]},
+        {"item": "e_dra_03_hardmode_bosskey", "amount": [1, 1]}
+      ]
     }
   },
   "aliases": {
@@ -4566,17 +4741,14 @@
     "e_dra_03_daily_rewardchest_03_loot",
     "e_dra_03_dojo_lootchest_01",
     "e_dra_03_dojo_lootchest_02",
-    "e_dra_03_dojo_progress_chest",
     "e_dra_03_ironforest_lootchest_01",
     "e_dra_03_ironforest_lootchest_02",
     "e_dra_03_jail_lootchest_01",
     "e_dra_03_jail_lootchest_02",
     "e_dra_03_lab_lootchest_01",
     "e_dra_03_lab_lootchest_02",
-    "e_dra_03_lab_progress_chest",
     "e_dra_03_mystra_lootchest_01",
     "e_dra_03_mystra_lootchest_02",
-    "e_dra_03_mystra_progress_chest",
     "e_dra_03_pastures_lootchest_01",
     "e_dra_03_pastures_lootchest_02",
     "e_dra_03_pumpkinchest_dojo_burning_main",
@@ -4599,28 +4771,11 @@
     "e_dra_03_pumpkinchest_storage_main",
     "e_dra_03_pumpkinchest_wildforest_burning_main",
     "e_dra_03_pumpkinchest_wildforest_main",
-    "e_dra_03_rewardchest_01",
-    "e_dra_03_rewardchest_02",
-    "e_dra_03_rewardchest_03",
-    "e_dra_03_rewardchest_04",
-    "e_dra_03_rewardchest_05",
-    "e_dra_03_rewardchest_06",
-    "e_dra_03_rewardchest_07",
-    "e_dra_03_rewardchest_08",
-    "e_dra_03_rewardchest_09",
-    "e_dra_03_rewardchest_10",
-    "e_dra_03_rewardchest_11",
-    "e_dra_03_rewardchest_12",
     "e_dra_03_rewardchest_jewel_01",
-    "e_dra_03_rewardchest_repeatable_01",
-    "e_dra_03_rewardchest_repeatable_02",
-    "e_dra_03_rewardchest_repeatable_03",
-    "e_dra_03_rewardchest_repeatable_04",
     "e_dra_03_storage_lootchest_01",
     "e_dra_03_storage_lootchest_02",
     "e_dra_03_wildforest_lootchest_01",
     "e_dra_03_wildforest_lootchest_02",
-    "e_dra_03_wildforest_progress_chest",
     "e_dra_04_reward_chest_grave_01_loot",
     "e_dra_04_reward_chest_grave_02_loot",
     "e_dra_04_reward_chest_grave_03_loot",

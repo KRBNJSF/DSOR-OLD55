@@ -253,6 +253,9 @@ PARALLEL_WORLD_REWARD_CHEST_INSTANCE_IDS = frozenset({
 
 SERVER_SIGNAL_TYPES = frozenset({"serversignal", "mapsignal"})
 CLIENT_REPORTED_SIGNAL_TYPES = frozenset({"clienttoserversignal", "clientsignal"})
+_DRAGAN_GRAVE_BOSS_DEATH_SIGNAL = (
+    "e_dra_03_grave_set_trader_spawn_start_signal"
+)
 
 _DIFFICULTY_SUFFIX = re.compile(r"_diff_\d+$", re.IGNORECASE)
 
@@ -599,12 +602,28 @@ def _load_signal_catalog(
             signal_id = str(row["SignalId"] or "").strip()
             if not signal_id:
                 continue
+            signal_type = str(row["SignalType"] or "").casefold()
+            event_type = str(row["EventType"] or "").casefold()
+            params = _folded_tokens(row["EventParam"])
+            maps = frozenset(map_key(value) for value in _tokens(row["Map"]))
+            enabled = bool(int(row["Enabled"] or 0))
+            # This map-local trader event references a disabled DB4 signal
+            # even though its event-set pair and boss-death condition are
+            # authored. Enable only that exact server-evaluated gate.
+            if (
+                signal_id.casefold() == _DRAGAN_GRAVE_BOSS_DEATH_SIGNAL
+                and signal_type == "clientsignal"
+                and event_type == "playerkilledmonster"
+                and "e_dra_03_dun_grave_01" in maps
+                and "e_dra_03_miniboss_spider" in params
+            ):
+                enabled = True
             rule = SignalRule(
                 signal_id=signal_id,
-                signal_type=str(row["SignalType"] or "").casefold(),
-                event_type=str(row["EventType"] or "").casefold(),
-                params=_folded_tokens(row["EventParam"]),
-                maps=frozenset(map_key(value) for value in _tokens(row["Map"])),
+                signal_type=signal_type,
+                event_type=event_type,
+                params=params,
+                maps=maps,
                 min_level=int(row["MinLevel"] or 0),
                 max_level=int(row["MaxLevel"] or 0),
                 classes=frozenset(_folded_tokens(row["CharClass"])),
@@ -615,7 +634,7 @@ def _load_signal_catalog(
                     _tokens(row[column])
                     for column in ("QuestAccepted", "QuestSolved", "QuestTaskDone")
                 ),
-                enabled=bool(int(row["Enabled"] or 0)),
+                enabled=enabled,
                 quest_accepted=_folded_tokens(row["QuestAccepted"]),
                 quest_not_accepted=_folded_tokens(row["QuestNotAccepted"]),
                 quest_solved=_folded_tokens(row["QuestSolved"]),
@@ -2085,6 +2104,17 @@ class MapEventRuntime:
     created_at: float = field(default_factory=time.monotonic)
     monster_despawn_timers: dict[int, object] = field(default_factory=dict)
     monster_respawn_timers: dict[int, object] = field(default_factory=dict)
+    # The Dojo gong creates a one-second passive controller whose death
+    # incident schedules the authored, delayed monster waves.
+    dojo_wave_controller_timers: dict[int, object] = field(default_factory=dict)
+    dojo_wave_controller_starting: bool = False
+    dojo_wave_sequence_started: bool = False
+    # Mystra's DB4 encounter can exhaust its quest-valid population before the
+    # repeatable quest's 550-kill objective is complete. Refill only after its
+    # quest targets clear or its authored map-clear signal fires.
+    mystra_kill_wave_count: int = 0
+    mystra_kill_wave_starting: bool = False
+    mystra_kill_wave_last_progress: int = -1
     completed_quests: set[tuple[int, str]] = field(default_factory=set)
     enabled_event_sets: set[int] = field(default_factory=set)
     # Rows the server turned off remain suppressed for this instance.
