@@ -55,7 +55,10 @@ from dso_server.gameplay.boss_encounter_policy import (
     select_boss_spawn_rows,
 )
 from dso_server.gameplay.event_spawn_areas import event_area_spawn_rows
-from dso_server.gameplay.local_combat_state import ground_world_loot_position
+from dso_server.gameplay.local_combat_state import (
+    LocalCombatState,
+    ground_world_loot_position,
+)
 from dso_server.gameplay.local_monster_state import (
     MonsterRespawnProfile,
     _grounded_spawn_position,
@@ -5854,6 +5857,10 @@ class MapEventService:
                 CharacterService._request_account_save(
                     s, "Winter Solstice present claimed", flush=True,
                 )
+        if flipped:
+            self._grant_parallel_world_materia_buff(
+                s, runtime, definition,
+            )
         if state.state == PROP_STATE_ACTIVE or flipped:
             self._grant_prop_ammunition_buff(s, runtime, definition)
             CharacterService._quest_on_prop_interacted(
@@ -5871,6 +5878,104 @@ class MapEventService:
             CharacterService._achievement_on_prop_interacted(
                 self, s, definition.instance_id, definition.template_id,
             )
+
+    def _grant_parallel_world_materia_buff(
+            self, s, runtime, definition) -> None:
+        """Apply the clicked PW materia buff to its current group instance."""
+
+        if str(definition.instance_id).casefold() != (
+            "pw_monster_event_materibuff_01"
+        ):
+            return
+        effect_text = str(definition.status_effects or "").strip()
+        if not effect_text:
+            _log(
+                f"materia buff prop on {runtime.map_id} has no StatusEffects"
+            )
+            return
+        try:
+            database_uri = Path(self.static_database_path).resolve().as_uri()
+            with closing(connect_with_legacy_maps(
+                f"{database_uri}?mode=ro", uri=True,
+            )) as database:
+                definitions = LocalCombatState._load_victim_status_effects(
+                    database, effect_text, default_trigger="immediate",
+                )
+            if not definitions:
+                _log(
+                    f"could not resolve materia buff effects on {runtime.map_id}"
+                )
+                return
+
+            # PW maps author this effect at ten minutes; gameplay's materia
+            # pickup grants the requested fifteen-minute duration instead.
+            duration_ticks = 15 * 60 * SERVER_TICKS_PER_SECOND
+            definitions = tuple(
+                replace(
+                    definition,
+                    duration_ticks=duration_ticks,
+                    pvp_duration_ticks=duration_ticks,
+                )
+                for definition in definitions
+            )
+
+            character = getattr(s, "gameplay_character", None)
+            store = getattr(self, "social_store", None)
+            group = (
+                store.group_for(int(character.character_id))
+                if store is not None and character is not None else None
+            )
+            group_id = int(group.group_id) if group is not None else None
+            viewers = []
+            seen_viewers = set()
+            for viewer in (s, *self._map_event_sessions(runtime)):
+                if id(viewer) in seen_viewers:
+                    continue
+                seen_viewers.add(id(viewer))
+                if viewer is not s:
+                    if group_id is None:
+                        continue
+                    peer_character = getattr(
+                        viewer, "gameplay_character", None,
+                    )
+                    if peer_character is None:
+                        continue
+                    peer_group = store.group_for(
+                        int(peer_character.character_id),
+                    )
+                    if (
+                        peer_group is None
+                        or int(peer_group.group_id) != group_id
+                    ):
+                        continue
+                viewers.append(viewer)
+
+            applied = 0
+            now = time.perf_counter()
+            for viewer in viewers:
+                pending = tuple(
+                    definition for definition in definitions
+                    if CharacterService._running_player_status_effect(
+                        viewer, definition.effect_id, now=now,
+                    ) is None
+                )
+                if not pending:
+                    continue
+                CharacterService._send_player_skill_status_effects(
+                    viewer,
+                    pending,
+                    server_tick=_session_game_tick(viewer),
+                    label="pw-materia-buff-prop",
+                )
+                applied += 1
+            _log(
+                f"granted fifteen-minute materia buff on {runtime.map_id} "
+                f"to {applied} same-group map player(s); "
+                "effect_ids="
+                + ",".join(str(item.effect_id) for item in definitions)
+            )
+        except (OSError, sqlite3.Error, TypeError, ValueError, AttributeError) as exc:
+            _log(f"could not grant materia buff: {exc}")
 
     def _grant_prop_ammunition_buff(self, s, runtime, definition) -> None:
         """Mirror authored state-object ammunition buffs into server combat."""

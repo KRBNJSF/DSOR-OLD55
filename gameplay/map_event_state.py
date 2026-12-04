@@ -813,6 +813,7 @@ class MapPropDefinition:
     # StateObject KeyId/KeyAmount: what one use spends (amphora keys).
     key_id: str = ""
     key_amount: int = 0
+    status_effects: str = ""
 
     @property
     def always_present(self) -> bool:
@@ -848,7 +849,10 @@ class MapPropDefinition:
         interactive ones.
         """
 
-        if self.workbench or self.signal_referenced or self.quest_switch_id:
+        if (
+            self.workbench or self.signal_referenced or self.quest_switch_id
+            or self.status_effects.strip()
+        ):
             return True
         if self.instance_id.casefold() == "e_chr_save_spot":
             # The authored Kranparus save spots have no InteractOperation,
@@ -1705,6 +1709,11 @@ def _load_map_event_content(
             if transform_key not in spawn_spots:
                 spawn_spots[transform_key] = len(spawn_spots)
 
+        state_object_columns = columns(database, "_Instance_StateObject")
+        status_effects_column = (
+            "COALESCE(StatusEffects, '')"
+            if "StatusEffects" in state_object_columns else "''"
+        )
         scene_rows = database.execute(
             f"""
             SELECT rowid, Guid, _ID, Id, Transform, COALESCE(EventSetRow, -1),
@@ -1712,7 +1721,7 @@ def _load_map_event_content(
                    COALESCE(OneShot, 0), COALESCE(LootListId, ''),
                    {"COALESCE(ChestId, '')" if 'ChestId' in columns(database, '_Instance_StateObject') else "''"}, COALESCE(State, 'active'),
                    COALESCE(ParentNodeIndex, 0), COALESCE(KeyId, ''),
-                   COALESCE(KeyAmount, 0)
+                   COALESCE(KeyAmount, 0), {status_effects_column}
             FROM _Instance_StateObject
             ORDER BY rowid
             """
@@ -1736,7 +1745,7 @@ def _load_map_event_content(
                 row_id, guid, instance_id, template_id, transform,
                 event_set_row, interact_operation, operation_id, one_shot,
                 loot_list_id, chest_id, state, parent_node_index,
-                key_id, key_amount,
+                key_id, key_amount, status_effects,
             ) = row
             try:
                 _matrix, position, rotation = _read_transform(transform)
@@ -1780,6 +1789,9 @@ def _load_map_event_content(
             easter_event_egg = str(loot_list_id).casefold().startswith(
                 "chest_e_easter_egg_"
             )
+            materia_buff = (
+                instance_id.casefold() == "pw_monster_event_materibuff_01"
+            )
             if collapse_scene_spots:
                 idx = scene_spots.get(str(transform or ""), int(row_id) - 1)
             else:
@@ -1796,14 +1808,15 @@ def _load_map_event_content(
                 instance_id=instance_id,
                 template_id=template_id,
                 instance_guid=(
-                    # Event eggs are runtime-spawned Props. Their authored
-                    # GUIDs point at scene entities the client may not have
-                    # instantiated for the current event/map variation; a
-                    # non-zero GUID makes PropInfo lookup fail silently.
-                    # Zero GUID tells the client to create the egg template
-                    # at this event-selected position.
+                    # These props may have authored rows without a registered
+                    # scene entity on the client. A non-zero GUID makes
+                    # PropInfo lookup fail silently; zero asks the client to
+                    # instantiate the template at this map position.
                     ZERO_GUID
-                    if quest_seal or quest_controlled or easter_event_egg
+                    if (
+                        quest_seal or quest_controlled or easter_event_egg
+                        or materia_buff
+                    )
                     else client_state_object_guids.get(
                         int(row_id), bytes(guid) if guid else ZERO_GUID
                     )
@@ -1824,6 +1837,7 @@ def _load_map_event_content(
                 variation_level=(level_variation[1] if level_variation else 0),
                 key_id=str(key_id).strip(),
                 key_amount=max(0, int(key_amount or 0)),
+                status_effects=str(status_effects or "").strip(),
             ))
         for row_id, instance_id, template_id, transform, event_set_row in spawn_point_rows:
             try:

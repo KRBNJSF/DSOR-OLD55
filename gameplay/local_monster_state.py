@@ -516,16 +516,13 @@ SPAWN_AREA_MAX_MONSTERS = max(
 # Multiplier on non-Parallel-World spawn areas' authored SpawnPerMeter
 # density. 1.0 is the database value; the default trims those generated
 # populations by about 15% per map. Parallel Worlds use their authored value.
-# (0.35 with a 250 cap below gives the sparser maps of the xm1rth fork.)
 SPAWN_AREA_DENSITY_SCALE = max(
     0.0, float(os.environ.get("DSO_SPAWN_AREA_DENSITY_SCALE", "0.85"))
 )
-# Parallel World areas keep their authored boundaries and spawn-list variants,
-# but their raw density values create oversized populations when applied at
-# full scale. Keep the authored placement with a reduced density and a
-# whole-map cap; deployments can raise either value when needed.
+# Parallel Worlds use the authored SpawnPerMeter values by default. Their
+# density-generated population is uncapped unless an operator sets a limit.
 PARALLEL_WORLD_SPAWN_AREA_DENSITY_SCALE = max(
-    0.0, float(os.environ.get("DSO_PW_SPAWN_AREA_DENSITY_SCALE", "0.35"))
+    0.0, float(os.environ.get("DSO_PW_SPAWN_AREA_DENSITY_SCALE", "1.0"))
 )
 # Whole-map cap on non-Parallel-World density populations. Parallel Worlds
 # retain the per-map target from their authored SpawnPerMeter areas. 768 was
@@ -551,7 +548,7 @@ SACRED_LAIR_MAP_IDS = frozenset({
 })
 SACRED_LAIR_MAX_TOTAL_MONSTERS = 120
 PARALLEL_WORLD_SPAWN_AREA_MAX_TOTAL_MONSTERS = max(
-    0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "250"))
+    0, int(os.environ.get("DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS", "0"))
 )
 
 _DRAGAN_LAB_WAVE_TEMPLATES = (

@@ -189,8 +189,8 @@ The main server continues to expose UDP/2192 and routes players to the worker fo
 | <code>DSO_MEMBERSHIP_XP_BUFF</code>               | Example <code>1</code>    | Enables/disables the membership XP bonus.                                                  |
 | <code>DSO_SPAWN_AREA_DENSITY_SCALE</code>         | Example <code>0.35</code> | Scales spawn density in regular maps.                                                      |
 | <code>DSO_SPAWN_AREA_MAX_TOTAL_MONSTERS</code>    | Example <code>250</code>  | Maximum total monsters in regular map spawn areas.                                         |
-| <code>DSO_PW_SPAWN_AREA_DENSITY_SCALE</code>      | Example <code>0.35</code> | Spawn density scale for Parallel World maps.                                               |
-| <code>DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS</code> | Example <code>250</code>  | Maximum total monsters for Parallel World maps.                                            |
+| <code>DSO_PW_SPAWN_AREA_DENSITY_SCALE</code>      | Default <code>1.0</code> | Multiplier on authored spawn density for Parallel World maps.                              |
+| <code>DSO_PW_SPAWN_AREA_MAX_TOTAL_MONSTERS</code> | Default <code>0</code>   | Optional whole-map cap for density-generated monsters; <code>0</code> disables the cap.    |
 | <code>DSO_BOSS_BASIC_ATTACK_ROTATION</code>       | Example <code>1</code>    | Adjusts boss attack selection; <code>1</code> keeps special attacks to every third choice. |
 
 ### R225 packet channels

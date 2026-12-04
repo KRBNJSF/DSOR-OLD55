@@ -1183,6 +1183,69 @@ class QuestService:
             s, "inactive event quests reset", flush=True,
         )
 
+    def _quest_reset_parallel_world_prop_usage(self, s: Session, runtime) -> None:
+        """Restock consumed props for active Parallel World quest tasks.
+
+        Prop claims are persisted with quest progress to prevent an already
+        used placement from becoming clickable during the same map run. Retail
+        restores those placements when a character enters the map again while
+        the task is still open, so discard only claims for active tasks and
+        placements authored in this Parallel World map.
+        """
+
+        current_map = map_key(runtime.map_id)
+        if not current_map.startswith("pw"):
+            return
+        catalog = self._quest_catalog()
+        log = _quest_log(s)
+        definitions = tuple(runtime.content.props)
+        player_id = _quest_prop_player_id(s)
+        reset_prop_ids: set[int] = set()
+
+        for quest_id, progress in tuple(log.items()):
+            if progress.state != QUEST_STATE_ACCEPTED:
+                continue
+            quest = catalog.quest(quest_id)
+            if quest is None:
+                continue
+            active_switches = tuple(active_prop_switches(quest, progress))
+            if not active_switches:
+                continue
+            for definition in definitions:
+                if (
+                    not definition.quest_switch_id
+                    or not (definition.one_shot or definition.individual_usage)
+                ):
+                    continue
+                for binding in _quest_prop_bindings(catalog, definition):
+                    if binding.quest_id.casefold() != quest_id.casefold():
+                        continue
+                    for task, switch in active_switches:
+                        if (
+                            task.index != binding.task_index
+                            or switch != binding.switch
+                        ):
+                            continue
+                        used = progress.used_props.get(switch.switch_id)
+                        usage_key = _quest_prop_usage_key(s, definition)
+                        if used is not None and usage_key in used:
+                            used.discard(usage_key)
+                            if not used:
+                                progress.used_props.pop(switch.switch_id, None)
+                            reset_prop_ids.add(int(definition.prop_id))
+                        break
+
+        if not reset_prop_ids:
+            return
+        with runtime.lock:
+            runtime.individual_prop_usage.difference_update(
+                (player_id, prop_id) for prop_id in reset_prop_ids
+            )
+            for prop_id in reset_prop_ids:
+                state = runtime.props.get(prop_id)
+                if state is not None and state.definition.one_shot:
+                    state.state = PROP_STATE_ACTIVE
+
     def _quest_prepare_map(self, s: Session) -> None:
         """Discard stale dungeon runs before sending the new map's quest log."""
         CharacterService._quest_reset_out_of_season(self, s)
@@ -1198,6 +1261,8 @@ class QuestService:
                 progress.continue_on_map = ""
             elif not instance or progress.map_instance != instance:
                 del _quest_log(s)[quest_id]
+        if runtime is not None:
+            self._quest_reset_parallel_world_prop_usage(s, runtime)
 
     def _quest_leave_map(self, s: Session, destination: str = "", *, notify: bool = True) -> None:
         """Cancel this run, preserving explicit onward stages of multi-map quests."""
@@ -2237,9 +2302,9 @@ class QuestService:
         ]
         states = [state for state in states if state.definition.quest_switch_id]
         # A one-shot quest prop may be authored for multiple stages in the
-        # same chain. Consumed placements are hidden for the current switch;
-        # only a different stage (or a fresh quest attempt) can make them live
-        # again. A partial counter update must not reset the prop just used.
+        # same chain. A consumed placement stays hidden for the current switch;
+        # the next map entry can restore it while the task remains open. A
+        # partial counter update must not reset the prop just used.
         active_switch_props = {
             int(state.definition.prop_id)
             for state in states
