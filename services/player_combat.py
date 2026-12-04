@@ -399,6 +399,7 @@ class PlayerCombatService(PlayerCastTimingService):
         player_pvp_damage_range = (0.0, 0.0)
         player_critical_hit_chance = 0.0
         player_critical_damage_multiplier = 2.0
+        player_boss_modifiers = ()
         player_attack_speed = 0.0
         pvp_timers = ()
         entity_plan = None
@@ -491,6 +492,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 player_critical_damage_multiplier = (
                     player_stats.critical_damage_multiplier
                 )
+                player_boss_modifiers = player_stats.boss_modifiers
                 modifier_effect_ids = (
                     tuple(modifier_effect_ids)
                     + player_stats.skill_modifier_sources
@@ -656,6 +658,7 @@ class PlayerCombatService(PlayerCastTimingService):
                         player_critical_damage_multiplier=(
                             player_critical_damage_multiplier
                         ),
+                        player_boss_modifiers=player_boss_modifiers,
                     )
                     pending = pending_hits[0] if pending_hits else None
                 else:
@@ -984,6 +987,7 @@ class PlayerCombatService(PlayerCastTimingService):
         player_pvp_damage_range = (0.0, 0.0)
         player_critical_hit_chance = 0.0
         player_critical_damage_multiplier = 2.0
+        player_boss_modifiers = ()
         player_attack_speed = 0.0
         skill_speed_multiplier = 1.0
         summon_definition = None
@@ -1075,6 +1079,7 @@ class PlayerCombatService(PlayerCastTimingService):
             player_critical_damage_multiplier = (
                 player_stats.critical_damage_multiplier
             )
+            player_boss_modifiers = player_stats.boss_modifiers
             modifier_effect_ids = (
                 tuple(modifier_effect_ids)
                 + player_stats.skill_modifier_sources
@@ -1273,6 +1278,7 @@ class PlayerCombatService(PlayerCastTimingService):
                         player_critical_damage_multiplier=(
                             player_critical_damage_multiplier
                         ),
+                        player_boss_modifiers=player_boss_modifiers,
                     )
                 location_owner_effects = (
                     combat.player_skill_location_owner_effects(
@@ -1341,6 +1347,7 @@ class PlayerCombatService(PlayerCastTimingService):
                         "critical_damage_multiplier": (
                             player_critical_damage_multiplier
                         ),
+                        "boss_modifiers": player_boss_modifiers,
                     },
                 )
                 summon_timer.daemon = True
@@ -1511,6 +1518,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 critical_damage_multiplier=(
                     player_critical_damage_multiplier
                 ),
+                boss_modifiers=player_boss_modifiers,
                 modifier_sources=tuple(modifier_effect_ids),
             )
         if (

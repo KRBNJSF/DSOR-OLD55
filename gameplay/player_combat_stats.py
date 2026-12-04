@@ -81,6 +81,17 @@ class _Instruction:
     # inputs folded into the scalar before other consumers reuse them.
     # Actor bonuses authored directly on templates already have final values.
     materialize_source: bool = True
+    boss_scoped: bool = False
+
+
+@dataclass(frozen=True)
+class BossCombatModifier:
+    """A status modifier that only changes a player's hit against a boss."""
+
+    kind: str
+    amount: float
+    operation: str
+    scopes: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,7 @@ class PlayerCombatStats:
     pvp_minimum_damage: float | None = None
     pvp_maximum_damage: float | None = None
     pvp_damage_taken_multiplier: float = 1.0
+    boss_modifiers: tuple[BossCombatModifier, ...] = ()
 
     @property
     def pvp_damage_range(self) -> tuple[float, float]:
@@ -1102,6 +1114,37 @@ def _damage_scope(scopes: frozenset[str]) -> tuple[bool, bool]:
     return ("min" in explicit, "max" in explicit)
 
 
+def _is_boss_scope(value: object) -> bool:
+    """Recognize the boss-only scopes and event names used by status data."""
+
+    token = "".join(
+        character for character in str(value or "").casefold()
+        if character.isalnum()
+    )
+    return token.startswith(("boss", "endboss"))
+
+
+def _has_boss_scope(arguments: tuple[str, ...]) -> bool:
+    return any(_is_boss_scope(value) for value in arguments[2:])
+
+
+def _boss_scoped_combat_modifier(instruction: _Instruction) -> bool:
+    kind = instruction.modifier.kind.casefold()
+    if kind not in {
+        "damage", "damagefactorpve", "critical", "criticaldamage",
+        "criticaldamagefactor", "armor", "resistance",
+    }:
+        return False
+    if not _has_boss_scope(instruction.modifier.arguments):
+        return False
+    if kind in {"critical", "criticaldamage", "criticaldamagefactor"}:
+        return (
+            kind != "critical"
+            or "damage" in _scopes(instruction.modifier.arguments)
+        )
+    return True
+
+
 def _apply_variable_programs(
     instructions: tuple[_Instruction, ...],
     initial_values: dict[str, float],
@@ -1298,7 +1341,9 @@ def _status_instructions(
             for name, separator, value in (token.partition(":"),)
             if separator
         }
-        if metadata.get("on", "").casefold() not in {"", "immediate", "immediatemanaged"}:
+        trigger = metadata.get("on", "").casefold()
+        boss_trigger = _is_boss_scope(trigger) or instruction.boss_scoped
+        if trigger not in {"", "immediate", "immediatemanaged"} and not boss_trigger:
             continue
         try:
             guaranteed = float(metadata.get("c", "1")) >= 1.0
@@ -1340,8 +1385,23 @@ def _status_instructions(
         if key in seen_nested:
             continue
         seen_nested.add(key)
-        result.extend(
-            _Instruction(
+        for child in database.status_effect_programs.get(effect_id, ()):
+            child_arguments = child.arguments
+            if (
+                boss_trigger
+                and child.kind.casefold() in {
+                    "damage", "damagefactorpve", "critical",
+                    "criticaldamage", "criticaldamagefactor",
+                    "armor", "resistance",
+                }
+                and not _has_boss_scope(child_arguments)
+            ):
+                child = CombatModifier(
+                    child.kind,
+                    (*child_arguments, "Boss"),
+                    child.source_set_id,
+                )
+            result.append(_Instruction(
                 child,
                 stack_count=instruction.stack_count,
                 details=details,
@@ -1351,9 +1411,8 @@ def _status_instructions(
                     level,
                     default_scaled=False,
                 ),
-            )
-            for child in database.status_effect_programs.get(effect_id, ())
-        )
+                boss_scoped=boss_trigger,
+            ))
     return tuple(result)
 
 
@@ -3067,6 +3126,26 @@ def _calculate_player_combat_stats(
         * max(0.0, 1.0 + active_item_relative[1]),
     )
 
+    boss_modifiers = []
+    player_global_instructions = []
+    for instruction in global_instructions:
+        if not _boss_scoped_combat_modifier(instruction):
+            player_global_instructions.append(instruction)
+            continue
+        amount_range = _resolved_range(instruction, variables)
+        if amount_range is None:
+            continue
+        arguments = instruction.modifier.arguments
+        boss_modifiers.append(BossCombatModifier(
+            kind=instruction.modifier.kind.casefold(),
+            amount=(float(amount_range[0]) + float(amount_range[1])) * 0.5,
+            operation=(
+                arguments[1].casefold() if len(arguments) > 1 else "absolute"
+            ),
+            scopes=_scopes(arguments),
+        ))
+    global_instructions = player_global_instructions
+
     damage_absolute = (0.0, 0.0)
     collector_pet_damage = max(
         0.0, float(variables.get("pet_damage_01", 0.0))
@@ -3310,6 +3389,7 @@ def _calculate_player_combat_stats(
         fighting_capability_relative_values=(
             _fighting_capability_relative_values(global_instructions, variables)
         ),
+        boss_modifiers=tuple(boss_modifiers),
     )
 
 

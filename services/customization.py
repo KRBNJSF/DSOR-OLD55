@@ -1671,6 +1671,10 @@ class CustomizationService:
                 s, new_effect, attire_deadline,
             )
         CharacterService._refresh_admin_speed(s, static_database_path=self.static_database_path)
+        if definition.kind == "pet":
+            CharacterService._refresh_player_combat_vitals(
+                s, inventory_changed=False,
+            )
         CharacterService._persist_gameplay_session(
             self,
             s,

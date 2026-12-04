@@ -129,6 +129,7 @@ class PlayerTrapService:
         critical_hit_chance: float,
         critical_damage_multiplier: float,
         modifier_sources: tuple[object, ...],
+        boss_modifiers: tuple[object, ...] = (),
     ) -> None:
         now = time.perf_counter()
         with combat.lock:
@@ -144,6 +145,7 @@ class PlayerTrapService:
                 pvp_damage_range=pvp_damage_range,
                 critical_hit_chance=critical_hit_chance,
                 critical_damage_multiplier=critical_damage_multiplier,
+                boss_modifiers=boss_modifiers,
                 modifier_sources=modifier_sources,
                 now=now,
             )
@@ -292,6 +294,7 @@ class PlayerTrapService:
                         player_critical_damage_multiplier=(
                             trap.critical_damage_multiplier
                         ),
+                        player_boss_modifiers=trap.boss_modifiers,
                         area_radius_override=trap.definition.trip_radius,
                         impact_delay_override=0.0,
                         additional_victim_effects=(

@@ -1445,6 +1445,7 @@ class ActivePlayerTrap:
     critical_damage_multiplier: float
     modifier_sources: tuple[object, ...]
     expires_at: float
+    boss_modifiers: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1466,6 +1467,7 @@ class PlayerSummonActor:
     pvp_damage_range: tuple[float, float] | None = None
     critical_hit_chance: float = 0.0
     critical_damage_multiplier: float = 2.0
+    boss_modifiers: tuple[object, ...] = ()
 
     @property
     def spawn_ready_at(self) -> float:
@@ -1549,6 +1551,7 @@ class _PendingPlayerSummonAttack:
     pvp_damage_range: tuple[float, float] | None = None
     critical_hit_chance: float = 0.0
     critical_damage_multiplier: float = 2.0
+    boss_modifiers: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1581,6 +1584,7 @@ class PendingPlayerHit:
     damage_type: str = "Physical"
     critical_hit_chance: float = 0.0
     critical_damage_multiplier: float = 2.0
+    boss_modifiers: tuple[object, ...] = ()
     damage_immune: bool = False
     # An area impact's radius around ``origin`` (the aimed point), checked
     # again when it lands: a meteor falls 2.6 s after the cast.
@@ -4695,6 +4699,7 @@ class LocalCombatState:
         critical_hit_chance: float,
         critical_damage_multiplier: float,
         modifier_sources: tuple[object, ...] = (),
+        boss_modifiers: tuple[object, ...] = (),
         now: float | None = None,
     ) -> ActivePlayerTrap:
         current_time = time.perf_counter() if now is None else float(now)
@@ -4717,6 +4722,7 @@ class LocalCombatState:
             critical_damage_multiplier=float(critical_damage_multiplier),
             modifier_sources=tuple(modifier_sources),
             expires_at=current_time + definition.lifetime_seconds,
+            boss_modifiers=tuple(boss_modifiers),
         )
         self.player_traps[trap_id] = trap
         return trap
@@ -7229,6 +7235,7 @@ class LocalCombatState:
         pvp_damage_range: tuple[float, float] | None = None,
         critical_hit_chance: float = 0.0,
         critical_damage_multiplier: float = 2.0,
+        boss_modifiers: tuple[object, ...] = (),
         modifier_sources: tuple[object, ...] = (),
         now: float | None = None,
     ) -> PlayerSummonSpawn:
@@ -7392,6 +7399,7 @@ class LocalCombatState:
                 critical_damage_multiplier=max(
                     1.0, float(critical_damage_multiplier)
                 ),
+                boss_modifiers=tuple(boss_modifiers),
             )
             self.player_summons[actor_id] = summon
             spawned_monster = next(
@@ -11655,6 +11663,9 @@ class LocalCombatState:
         *,
         skill_index: int | None = None,
         now: float | None = None,
+        boss_modifiers: tuple[object, ...] = (),
+        include_target_statuses: bool = True,
+        boss_modifier_only: bool = False,
     ) -> float:
         """Apply active armor/resistance-break programs to incoming damage.
 
@@ -11664,7 +11675,10 @@ class LocalCombatState:
         same evaluator covers Singularity and every class' break effects.
         """
 
-        sources = self._active_monster_modifier_sources(actor_id, now=now)
+        sources = (
+            self._active_monster_modifier_sources(actor_id, now=now)
+            if include_target_statuses and not boss_modifier_only else ()
+        )
         monster = self.monsters.get(int(actor_id))
         if monster is not None and monster.is_boss:
             channels = []
@@ -11696,6 +11710,7 @@ class LocalCombatState:
             )
             resistance_ratings = dict(monster.resistance_ratings)
             weighted_multiplier = 0.0
+            baseline_weighted_multiplier = 0.0
             total_weight = 0.0
             for channel, weight in channels:
                 physical = channel == "physical"
@@ -11740,6 +11755,33 @@ class LocalCombatState:
                             relative += float(amount)
                         else:
                             absolute += float(amount)
+                for modifier in boss_modifiers:
+                    modifier_kind = str(
+                        getattr(modifier, "kind", "")
+                    ).casefold()
+                    if modifier_kind not in {"armor", "resistance"}:
+                        continue
+                    scopes = {
+                        self._clean_modifier_token(value).casefold()
+                        for value in getattr(modifier, "scopes", ())
+                    }
+                    scopes = {
+                        scope for scope in scopes
+                        if not scope.startswith(("boss", "endboss"))
+                    }
+                    if modifier_kind == "armor" and not physical:
+                        continue
+                    if modifier_kind == "resistance":
+                        if not scopes:
+                            if physical:
+                                continue
+                        elif channel not in scopes and "all" not in scopes:
+                            continue
+                    amount = float(getattr(modifier, "amount", 0.0))
+                    if str(getattr(modifier, "operation", "")).casefold() == "relative":
+                        relative += amount
+                    else:
+                        absolute += amount
                 effective_rating = max(
                     0.0, base_rating + absolute
                 ) * max(0.0, 1.0 + relative)
@@ -11755,12 +11797,19 @@ class LocalCombatState:
                 )
                 multiplier = threshold / (threshold + effective_rating)
                 weighted_multiplier += multiplier * weight
+                baseline_weighted_multiplier += (
+                    threshold / (threshold + base_rating) * weight
+                )
                 total_weight += weight
             if total_weight > 0.0:
-                return max(
-                    0.05,
-                    min(1.0, weighted_multiplier / total_weight),
-                )
+                adjusted = weighted_multiplier / total_weight
+                if boss_modifier_only:
+                    baseline = baseline_weighted_multiplier / total_weight
+                    return max(
+                        0.05,
+                        adjusted / baseline if baseline > 0.0 else 1.0,
+                    )
+                return max(0.05, min(1.0, adjusted))
 
         if not sources:
             return 1.0
@@ -13713,6 +13762,7 @@ class LocalCombatState:
         player_damage_range: tuple[float, float] | None = None,
         player_critical_hit_chance: float = 0.0,
         player_critical_damage_multiplier: float = 2.0,
+        player_boss_modifiers: tuple[object, ...] = (),
     ) -> tuple[PendingPlayerHit, ...]:
         """Schedule all authoritative impacts produced by one client cast.
 
@@ -13888,6 +13938,7 @@ class LocalCombatState:
                 critical_damage_multiplier=max(
                     1.0, float(player_critical_damage_multiplier)
                 ),
+                boss_modifiers=tuple(player_boss_modifiers),
                 damage_immune=damage_immune,
                 impact_center=impact_center,
             )
@@ -13921,6 +13972,7 @@ class LocalCombatState:
         player_damage_range: tuple[float, float] | None = None,
         player_critical_hit_chance: float = 0.0,
         player_critical_damage_multiplier: float = 2.0,
+        player_boss_modifiers: tuple[object, ...] = (),
         hit_plan=None,
         area_radius_override: float | None = None,
         impact_delay_override: float | None = None,
@@ -14051,6 +14103,7 @@ class LocalCombatState:
                 critical_damage_multiplier=max(
                     1.0, float(player_critical_damage_multiplier)
                 ),
+                boss_modifiers=tuple(player_boss_modifiers),
                 damage_immune=damage_immune,
             )
             key = (
@@ -15802,6 +15855,7 @@ class LocalCombatState:
                         summon.pvp_damage_range or summon.player_damage_range,
                         summon.critical_hit_chance,
                         summon.critical_damage_multiplier,
+                        summon.boss_modifiers,
                     )
                 )
             if emit_playback or skillstart_effects or has_enemy_area_effect:
@@ -16105,6 +16159,21 @@ class LocalCombatState:
                         self._status_scale(actor_id, "Damage", "Min", now=current_time)
                         + self._status_scale(actor_id, "Damage", "Max", now=current_time)
                     ) * 0.5 * self._monster_skill_damage_multiplier(actor_id, now=current_time)
+                boss_damage_absolute = 0.0
+                boss_damage_relative = 0.0
+                if target.is_boss:
+                    for modifier in pending.boss_modifiers:
+                        kind = str(getattr(modifier, "kind", "")).casefold()
+                        if kind not in {"damage", "damagefactorpve"}:
+                            continue
+                        amount = float(getattr(modifier, "amount", 0.0))
+                        if str(getattr(modifier, "operation", "")).casefold() == "relative":
+                            boss_damage_relative += amount
+                        else:
+                            boss_damage_absolute += amount
+                    base_damage = (
+                        base_damage + boss_damage_absolute
+                    ) * max(0.0, 1.0 + boss_damage_relative)
                 damage = max(
                     0,
                     int(
@@ -16113,6 +16182,16 @@ class LocalCombatState:
                             * max(
                                 0.0,
                                 pending.geometry.damage_modifier,
+                            )
+                            * self.monster_incoming_damage_multiplier(
+                                target.actor_id,
+                                pending.geometry.damage_type,
+                                now=current_time,
+                                boss_modifier_only=True,
+                                boss_modifiers=(
+                                    pending.boss_modifiers
+                                    if target.is_boss else ()
+                                ),
                             )
                         )
                     ),
@@ -16130,6 +16209,30 @@ class LocalCombatState:
                     max(1.0, float(pending.critical_damage_multiplier))
                     if critical_hit else 1.0
                 )
+                if critical_hit and target.is_boss:
+                    critical_absolute = 0.0
+                    critical_relative = 0.0
+                    for modifier in pending.boss_modifiers:
+                        kind = str(getattr(modifier, "kind", "")).casefold()
+                        scopes = {
+                            self._clean_modifier_token(value).casefold()
+                            for value in getattr(modifier, "scopes", ())
+                        }
+                        if kind not in {
+                            "critical", "criticaldamage",
+                            "criticaldamagefactor",
+                        } or (kind == "critical" and "damage" not in scopes):
+                            continue
+                        amount = float(getattr(modifier, "amount", 0.0))
+                        if str(getattr(modifier, "operation", "")).casefold() == "relative":
+                            critical_relative += amount
+                        else:
+                            critical_absolute += amount
+                    critical_multiplier = max(
+                        1.0,
+                        (critical_multiplier + critical_absolute)
+                        * max(0.0, 1.0 + critical_relative),
+                    )
                 if critical_hit:
                     damage = max(1, int(math.ceil(damage * critical_multiplier)))
                 preliminary_effects = tuple(
@@ -16504,6 +16607,9 @@ class LocalCombatState:
             pending.damage_type,
             skill_index=pending.skill_index,
             now=current_time,
+            boss_modifiers=(
+                pending.boss_modifiers if monster.is_boss else ()
+            ),
         )
         previous = self.monster_health[monster.actor_id]
         # The selected local character is level 100 while this recovered
@@ -16696,6 +16802,9 @@ class LocalCombatState:
             pending.damage_type,
             skill_index=pending.skill_index,
             now=current_time,
+            boss_modifiers=(
+                pending.boss_modifiers if monster.is_boss else ()
+            ),
         )
         critical_hit = False
         critical_multiplier = 1.0
@@ -16722,6 +16831,37 @@ class LocalCombatState:
             base_damage = minimum + (
                 maximum - minimum
             ) * (roll_bits / 0x1_0000_0000)
+            boss_damage_absolute = 0.0
+            boss_damage_relative = 0.0
+            boss_critical_absolute = 0.0
+            boss_critical_relative = 0.0
+            if monster.is_boss:
+                for modifier in pending.boss_modifiers:
+                    kind = str(getattr(modifier, "kind", "")).casefold()
+                    operation = str(
+                        getattr(modifier, "operation", "")
+                    ).casefold()
+                    amount = float(getattr(modifier, "amount", 0.0))
+                    scopes = {
+                        self._clean_modifier_token(value).casefold()
+                        for value in getattr(modifier, "scopes", ())
+                    }
+                    if kind in {"damage", "damagefactorpve"}:
+                        if operation == "relative":
+                            boss_damage_relative += amount
+                        else:
+                            boss_damage_absolute += amount
+                    elif kind in {
+                        "critical", "criticaldamage",
+                        "criticaldamagefactor",
+                    } and (kind != "critical" or "damage" in scopes):
+                        if operation == "relative":
+                            boss_critical_relative += amount
+                        else:
+                            boss_critical_absolute += amount
+                base_damage = (
+                    base_damage + boss_damage_absolute
+                ) * max(0.0, 1.0 + boss_damage_relative)
             critical_roll_bits = (
                 roll_bits * 1_664_525
                 + 1_013_904_223
@@ -16733,7 +16873,10 @@ class LocalCombatState:
                 < pending.critical_hit_chance
             )
             critical_multiplier = (
-                pending.critical_damage_multiplier
+                (
+                    pending.critical_damage_multiplier
+                    + boss_critical_absolute
+                ) * max(0.0, 1.0 + boss_critical_relative)
                 if critical_hit else 1.0
             )
             damage = scaled_skill_damage(
