@@ -3849,6 +3849,20 @@ class LocalCombatState:
                     start_offset = tuple(struct.unpack("<4f", row[25]))
             except struct.error:
                 pass
+        skill_group_tags = frozenset()
+        if row is not None:
+            skill_group_tags = frozenset(
+                part.strip().casefold()
+                for part in str(row[28] or "")
+                .replace(",", ";")
+                .split(";")
+                if part.strip()
+            )
+        zero_cooldown_player_skill = (
+            row is not None
+            and float(row[45] or 0.0) <= 0.0
+            and "player_skills" in skill_group_tags
+        )
         skill_char_class = str(row[27]) if row is not None else ""
         if row is not None and not skill_char_class:
             groups_val = str(row[28] or "").casefold()
@@ -3911,7 +3925,12 @@ class LocalCombatState:
                 execute_sequence_mapping=str(row[36] or ""),
                 bullet_count=max(1, int(row[15])),
                 reproduction_count=max(0, int(row[16])),
-                scale_skill_timing=bool(row[17]),
+                # Zero-cooldown player skills follow the current character
+                # attack speed even when their static row disables scaling.
+                # Leave NPC-only and cooldown skills on authored timing.
+                scale_skill_timing=(
+                    bool(row[17]) or zero_cooldown_player_skill
+                ),
                 damage_modifier=max(0.0, float(row[18])),
                 projectile_lifetime=max(0.0, float(row[20])),
                 impact_count=max(

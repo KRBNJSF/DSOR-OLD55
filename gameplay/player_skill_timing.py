@@ -113,6 +113,9 @@ def reserve_player_skill_timing(session, geometry, speed=1.0, *, now=None):
     cooldowns. Advancing from the previous deadline prevents that tolerance
     accumulating into extra casts. Callers pass the command's arrival time as
     ``now`` so server-side queueing is never mistaken for an early cast.
+    Zero-cooldown skills rely on the client animation cadence, which already
+    follows effective character attack speed; the server must not add a second
+    ``SkillUnblockFrame`` rejection gate to those casts.
     """
     now = time.perf_counter() if now is None else float(now)
     category = str(geometry.cooldown_category or geometry.resource_id).casefold()
@@ -125,10 +128,12 @@ def reserve_player_skill_timing(session, geometry, speed=1.0, *, now=None):
         ignore_active_cooldown = bool(
             getattr(geometry, "ignore_active_cooldown", False)
         )
+        has_cooldown = _finite(geometry.cooldown_seconds) > 0.0
         if (
             (not ignore_active_cooldown and previous_cooldown > now + CAST_GRACE_SECONDS + 1e-6)
             or (
-                not force
+                has_cooldown
+                and not force
                 and previous_ready > now + CAST_GRACE_SECONDS + 1e-6
             )
         ):

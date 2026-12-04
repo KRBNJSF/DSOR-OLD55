@@ -1928,6 +1928,14 @@ def _load_monster(
         and str(template_id).casefold() in _ZERO_RESISTANCE_BOSS_PROJECTILES
     ):
         resistance_text = _PVP_PROGRESSION_RESISTANCES
+    if (
+        not str(resistance_text).strip()
+        and str(template_id).casefold().startswith("damage_doll")
+    ):
+        # Royal arena dolls author no elemental resistances. An empty value
+        # used to make _load_monster reject the SpawnPoint, leaving the
+        # arena without its damage-test targets.
+        resistance_text = "0"
     resistances = _parse_resistances(resistance_text)
     # ScaleMonsterForRank() unconditionally looks up these attributes. Retail
     # omits shield (8) and physical armor (20) from this particular snapshot
@@ -4803,8 +4811,13 @@ def _load_dynamic_monster_encounter(
                         is_bloodshed_sludge
                         or int(row_id) in dojo_initial_spawn_row_ids
                     ),
+                    # A few authored arena dummy transforms sit just beyond
+                    # the nav polygon; snap them to nearby arena ground while
+                    # retaining the component and collision-ground checks.
                     max_navigation_snap_distance=(
-                        32.0 if is_bloodshed_sludge else 2.0
+                        32.0 if is_bloodshed_sludge
+                        else 10.0 if template_key.startswith("damage_doll")
+                        else 2.0
                     ),
                     respawn_delay_seconds=fixed_respawn_delays.get(
                         int(row_id), 0.0,
