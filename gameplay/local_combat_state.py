@@ -2206,7 +2206,6 @@ class LocalCombatState:
         self._heartbeat_started_at = 0.0
         self._last_tick_inputs: dict | None = None
         self._dragan_beam_trace_contacts: dict[tuple[int, int], bool] = {}
-        self._player_status_aura_yaws: dict[int, tuple[int, int, float]] = {}
         # Published positions the client cannot have walked to in the elapsed
         # time. Those are what a player sees as a monster teleporting.
         self._teleport_reports: list[tuple[int, float, float, int]] = []
@@ -4883,6 +4882,13 @@ class LocalCombatState:
                         ) or own_children
                     else:
                         visual_receivers = ()
+                is_star_beam = (
+                    _star_beam_spec(
+                        str(self.encounter.static_database_path),
+                        definition.resource_id,
+                    )
+                    is not None
+                )
                 self.player_location_visuals[instance_id] = (
                     PlayerLocationVisual(
                         instance_id=instance_id,
@@ -4892,7 +4898,7 @@ class LocalCombatState:
                             float(position[1]) + oy,
                             float(position[2]) - ox * sin_yaw + oz * cos_yaw,
                         ),
-                        yaw=float(yaw),
+                        yaw=0.0 if is_star_beam else float(yaw),
                         starts_tick=starts_tick,
                         expires_tick=expires_tick,
                         owner_actor_id=int(owner_actor_id),
@@ -5105,41 +5111,35 @@ class LocalCombatState:
                     for effect in visual.receiver_status_effects
                 )
             )
-            if visual.follows_owner:
-                position = (player_positions or {}).get(visual.owner_actor_id)
-                if position is None:
-                    continue
-                # The Dragan beam's Star starts from the cast orientation and
-                # advances by AuraRotationSpeed. Replacing that base yaw with
-                # every MoveCommand yaw adds player-turn/teleport corrections
-                # on top of the beam phase; a sudden heading change can move
-                # the server ray away from the beam the client is rendering.
-                yaw = visual.yaw
-                if (
-                    not is_dragan_energy_beam
-                    and player_yaws is not None
-                    and visual.owner_actor_id in player_yaws
-                ):
-                    yaw = float(player_yaws[visual.owner_actor_id])
-                visual = replace(visual, position=position, yaw=yaw)
-            radius = max(0.0, float(visual.definition.aura_radius))
             star_beam = _star_beam_spec(
                 str(self.encounter.static_database_path),
                 resource_id,
             )
-            if star_beam is None and (
-                resource_id == _DRAGAN_ENERGY_BEAM_AURA_ID
-                or any(
-                    str(effect.resource_id).casefold()
-                    == _DRAGAN_ENERGY_BEAM_EFFECT_ID
-                    for effect in visual.receiver_status_effects
-                )
-            ):
+            if star_beam is None and is_dragan_energy_beam:
                 # The Dragan status has a spherical AuraRadius for reach, but
                 # its damage child belongs to the rotating laser itself. Keep
                 # enforcing beam contact if a visual enters through a status
                 # alias that cannot be resolved by its root resource ID.
                 star_beam = _DRAGAN_ENERGY_BEAM_SPEC
+            if visual.follows_owner:
+                position = (player_positions or {}).get(visual.owner_actor_id)
+                if position is None:
+                    continue
+                # Star beams rotate from their authored world-facing zero
+                # direction; adding owner yaw shifts the ray away from the
+                # client-rendered beam.
+                yaw = (
+                    0.0
+                    if star_beam is not None
+                    else (
+                        float(player_yaws[visual.owner_actor_id])
+                        if player_yaws is not None
+                        and visual.owner_actor_id in player_yaws
+                        else visual.yaw
+                    )
+                )
+                visual = replace(visual, position=position, yaw=yaw)
+            radius = max(0.0, float(visual.definition.aura_radius))
             beam_starts_at = (
                 float(visual.starts_at)
                 if visual.starts_at is not None
@@ -5933,7 +5933,6 @@ class LocalCombatState:
         """Materialize active player-held victim auras around their wearer."""
 
         visuals = []
-        live_visual_ids: set[int] = set()
         for actor_id, status_entries in statuses_by_actor.items():
             position = player_positions.get(int(actor_id))
             if position is None:
@@ -6004,7 +6003,7 @@ class LocalCombatState:
                     entry, "field_08", server_tick,
                 )) & 0xFFFFFFFF
                 cast_id = int(entry.field_04)
-                beam_aura = (
+                is_dragan_beam_aura = (
                     str(resource_id).casefold()
                     == _DRAGAN_ENERGY_BEAM_AURA_ID
                     or any(
@@ -6013,19 +6012,19 @@ class LocalCombatState:
                         for effect in receivers
                     )
                 )
-                yaw = float((player_yaws or {}).get(int(actor_id), 0.0))
-                live_visual_ids.add(visual_id)
-                if beam_aura:
-                    cached_yaw = self._player_status_aura_yaws.get(visual_id)
-                    if (
-                        cached_yaw is None
-                        or cached_yaw[:2] != (cast_id, effect_start_tick)
-                    ):
-                        self._player_status_aura_yaws[visual_id] = (
-                            cast_id, effect_start_tick, yaw,
-                        )
-                    else:
-                        yaw = cached_yaw[2]
+                is_star_beam = (
+                    _star_beam_spec(
+                        str(self.encounter.static_database_path),
+                        str(resource_id),
+                    )
+                    is not None
+                    or is_dragan_beam_aura
+                )
+                yaw = (
+                    0.0
+                    if is_star_beam
+                    else float((player_yaws or {}).get(int(actor_id), 0.0))
+                )
                 owner_actor_id = int(getattr(entry, "field_20", 0))
                 # Player self-buffs are serialized with the recipient's local
                 # actor id (1), while the map simulation addresses that same
@@ -6057,11 +6056,6 @@ class LocalCombatState:
                     source_actor_id=owner_actor_id,
                     managed_aura=True,
                 ))
-        self._player_status_aura_yaws = {
-            visual_id: state
-            for visual_id, state in self._player_status_aura_yaws.items()
-            if visual_id in live_visual_ids
-        }
         return tuple(visuals)
 
     def _active_monster_status_aura_visuals(
