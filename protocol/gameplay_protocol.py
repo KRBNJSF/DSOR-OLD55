@@ -15,6 +15,8 @@ from datetime import datetime
 import math
 import os
 import struct
+import threading
+import time
 from pathlib import Path
 
 from dso_server.protocol.character_selection import (
@@ -1668,6 +1670,19 @@ def encode_status_effect(
 _WIRE_GUARD_TRACE_ENV = "DSO_TRACE_STATUS_EFFECT_CAUSER_LEVEL"
 _WIRE_GUARD_LOG_PATH = ("data", "diagnostics", "status-effect-causer-level.log")
 _WIRE_GUARD_ID_SAMPLE = 8
+# One effect id holding more entries than this in a single body means a whole
+# stack list is being re-announced, which is worth naming in the summary line.
+# A handful of stacks is ordinary play and must stay quiet.
+_WIRE_GUARD_REPEAT_THRESHOLD = 24
+# A body that only clamped or truncated is not news: a max-level character
+# trips the level clamp on every single effect, so a per-body line is one line
+# per status effect of one fight (ten in a second on the 08:09 log, each with
+# its own file append). Count those into a rolling report and emit once per
+# window. A body that repeats one effect id is still reported immediately --
+# that is the signal this guard exists for.
+_WIRE_GUARD_REPORT_SECONDS = 5.0
+_WIRE_GUARD_LOCK = threading.Lock()
+_WIRE_GUARD_LAST_EMIT = 0.0
 
 
 def _wire_guard_verbose() -> bool:
@@ -1688,7 +1703,28 @@ def _new_wire_guard_report() -> dict:
         "levels": {},
         "widths": {},
         "ids": [],
+        "counts": {},
     }
+
+
+# Bodies that only clamped accumulate here until the window closes.
+_WIRE_GUARD_PENDING: dict = _new_wire_guard_report()
+
+
+def _merge_wire_guard_report(target: dict, source: dict) -> None:
+    for key in ("bodies", "effects", "clamped", "truncated"):
+        target[key] = int(target[key]) + int(source[key])
+    for key in ("levels", "widths", "counts"):
+        merged = target[key]
+        for name, count in source[key].items():
+            merged[name] = int(merged.get(name, 0)) + int(count)
+    target["ids"].extend(source["ids"])
+
+
+def _copy_wire_guard_report(report: dict) -> dict:
+    copied = _new_wire_guard_report()
+    _merge_wire_guard_report(copied, report)
+    return copied
 
 
 def _wire_guard_pairs(counts: dict) -> str:
@@ -1707,6 +1743,29 @@ def _wire_guard_effect_ids(ids: list[int]) -> str:
     return f"{rendered} (+{extra} more)" if extra > 0 else rendered
 
 
+def _wire_guard_repeated_effects(counts: dict) -> str:
+    """Name the effect ids that dominate one body, if any dominates it.
+
+    A status body of a few hundred entries is almost always one effect that
+    holds a whole stack list, not hundreds of different effects. The summary
+    already counts entries; this says which id they belong to, so a large
+    ``[RakNet] split oversized reliable`` line can be traced to the effect
+    that produced it without a verbose per-entry trace.
+    """
+
+    repeated = sorted(
+        (
+            (int(effect_id), int(count))
+            for effect_id, count in counts.items()
+            if int(count) > _WIRE_GUARD_REPEAT_THRESHOLD
+        ),
+        key=lambda pair: (-pair[1], pair[0]),
+    )[:_WIRE_GUARD_ID_SAMPLE]
+    if not repeated:
+        return "-"
+    return ",".join(f"{effect_id}x{count}" for effect_id, count in repeated)
+
+
 def _append_wire_guard_log(line: str) -> None:
     try:
         trace_path = Path(__file__).resolve().parents[1].joinpath(
@@ -1719,12 +1778,8 @@ def _append_wire_guard_log(line: str) -> None:
         pass
 
 
-def _flush_wire_guard_report(report: dict, *, verbose: bool) -> None:
-    """Emit at most one summary line for everything counted in ``report``."""
-
-    if not report or (not report["clamped"] and not report["truncated"]):
-        return
-    trace_line = (
+def _render_wire_guard_line(report: dict) -> str:
+    return (
         "[StatusEffectWireGuard] "
         f"bodies={int(report['bodies'])} "
         f"effects={int(report['effects'])} "
@@ -1733,12 +1788,57 @@ def _flush_wire_guard_report(report: dict, *, verbose: bool) -> None:
         f"cap={STATUS_EFFECT_CAUSER_LEVEL_CAP} "
         f"levels={_wire_guard_pairs(report['levels'])} "
         f"values={_wire_guard_pairs(report['widths'])} "
+        f"repeated={_wire_guard_repeated_effects(report.get('counts', {}))} "
         f"effect_ids={_wire_guard_effect_ids(report['ids'])}"
     )
-    _append_wire_guard_log(trace_line)
-    print(trace_line)
+
+
+def _reset_wire_guard_report(report: dict) -> None:
     report.clear()
     report.update(_new_wire_guard_report())
+
+
+def _emit_wire_guard_line(report: dict) -> None:
+    line = _render_wire_guard_line(report)
+    _append_wire_guard_log(line)
+    print(line)
+
+
+def _flush_wire_guard_report(report: dict, *, verbose: bool) -> None:
+    """Emit at most one summary line per window for ordinary clamped bodies.
+
+    A body that names one effect more than ``_WIRE_GUARD_REPEAT_THRESHOLD``
+    times is emitted at once and keeps its own counters: that is a stack list
+    being re-announced, and delaying it would hide the one line worth reading.
+    Everything else is folded into ``_WIRE_GUARD_PENDING`` and reported when
+    the window closes, so a fight produces one line per window instead of one
+    per status effect.
+    """
+
+    if not report:
+        return
+    repeated = any(
+        int(count) > _WIRE_GUARD_REPEAT_THRESHOLD
+        for count in report.get("counts", {}).values()
+    )
+    if not report["clamped"] and not report["truncated"] and not repeated:
+        return
+    if repeated:
+        _emit_wire_guard_line(report)
+        _reset_wire_guard_report(report)
+        return
+    global _WIRE_GUARD_LAST_EMIT
+    merged = None
+    with _WIRE_GUARD_LOCK:
+        _merge_wire_guard_report(_WIRE_GUARD_PENDING, report)
+        now = time.monotonic()
+        if now - _WIRE_GUARD_LAST_EMIT >= _WIRE_GUARD_REPORT_SECONDS:
+            merged = _copy_wire_guard_report(_WIRE_GUARD_PENDING)
+            _reset_wire_guard_report(_WIRE_GUARD_PENDING)
+            _WIRE_GUARD_LAST_EMIT = now
+    _reset_wire_guard_report(report)
+    if merged is not None:
+        _emit_wire_guard_line(merged)
 
 
 def _write_status_effect_body(
@@ -1796,6 +1896,8 @@ def _write_status_effect_body(
             report["widths"][width] = report["widths"].get(width, 0) + 1
         if int(entry.effect_id) not in report["ids"]:
             report["ids"].append(int(entry.effect_id))
+        counts = report.setdefault("counts", {})
+        counts[int(entry.effect_id)] = counts.get(int(entry.effect_id), 0) + 1
         if verbose:
             # Per-entry detail only on request; the summary line below carries
             # the same information as counts for the default log.

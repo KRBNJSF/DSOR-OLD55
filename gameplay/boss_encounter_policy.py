@@ -156,7 +156,7 @@ def load_map_close_signals(
 
     path = Path(static_database_path)
     try:
-        with sqlite3.connect(
+        with compat.connect_with_legacy_maps(
             f"file:{path.as_posix()}?mode=ro", uri=True
         ) as database:
             row = database.execute(
@@ -235,6 +235,7 @@ def _is_concrete_boss(
     )
 
 
+@lru_cache(maxsize=4096)
 def _status_effect_minions(
     static_database_path: str | Path,
     skill_ids: tuple[str, ...],
@@ -245,38 +246,37 @@ def _status_effect_minions(
         return ()
     path = Path(static_database_path)
     result = []
-    with sqlite3.connect(
-        f"file:{path.as_posix()}?mode=ro", uri=True
-    ) as database:
-        for skill_id in skill_ids:
-            row = database.execute(
-                "SELECT COALESCE(UserStatusEffects, '') "
-                "FROM _Template_Skill WHERE Id=? LIMIT 1",
-                (skill_id,),
-            ).fetchone()
-            if row is None:
+    database = compat.read_only_connection(path)
+    for skill_id in skill_ids:
+        row = database.execute(
+            "SELECT COALESCE(UserStatusEffects, '') "
+            "FROM _Template_Skill WHERE Id=? LIMIT 1",
+            (skill_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        for effect_spec in str(row[0]).split(";"):
+            effect_id = effect_spec.partition(",")[0].strip()
+            if not effect_id:
                 continue
-            for effect_spec in str(row[0]).split(";"):
-                effect_id = effect_spec.partition(",")[0].strip()
-                if not effect_id:
+            effect = database.execute(
+                "SELECT COALESCE(StartModifiers, '') "
+                "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
+                (effect_id,),
+            ).fetchone()
+            if effect is None:
+                continue
+            for modifier in str(effect[0]).split(";"):
+                kind, separator, arguments = modifier.partition(":")
+                if not separator or kind.strip().casefold() != "minion":
                     continue
-                effect = database.execute(
-                    "SELECT COALESCE(StartModifiers, '') "
-                    "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
-                    (effect_id,),
-                ).fetchone()
-                if effect is None:
-                    continue
-                for modifier in str(effect[0]).split(";"):
-                    kind, separator, arguments = modifier.partition(":")
-                    if not separator or kind.strip().casefold() != "minion":
-                        continue
-                    minion_id = arguments.partition(",")[0].strip()
-                    if minion_id and minion_id not in result:
-                        result.append(minion_id)
+                minion_id = arguments.partition(",")[0].strip()
+                if minion_id and minion_id not in result:
+                    result.append(minion_id)
     return tuple(result)
 
 
+@lru_cache(maxsize=4096)
 def _direct_status_effect_minions(
     static_database_path: str | Path,
     effect_ids: tuple[str, ...],
@@ -294,24 +294,22 @@ def _direct_status_effect_minions(
         return ()
     path = Path(static_database_path)
     result = []
-    with sqlite3.connect(
-        f"file:{path.as_posix()}?mode=ro", uri=True
-    ) as database:
-        for effect_id in effect_ids:
-            row = database.execute(
-                "SELECT COALESCE(StartModifiers, '') "
-                "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
-                (str(effect_id),),
-            ).fetchone()
-            if row is None:
+    database = compat.read_only_connection(path)
+    for effect_id in effect_ids:
+        row = database.execute(
+            "SELECT COALESCE(StartModifiers, '') "
+            "FROM _Template_StatusEffect WHERE Id=? LIMIT 1",
+            (str(effect_id),),
+        ).fetchone()
+        if row is None:
+            continue
+        for modifier in str(row[0]).split(";"):
+            kind, separator, arguments = modifier.partition(":")
+            if not separator or kind.strip().casefold() != "minion":
                 continue
-            for modifier in str(row[0]).split(";"):
-                kind, separator, arguments = modifier.partition(":")
-                if not separator or kind.strip().casefold() != "minion":
-                    continue
-                minion_id = arguments.partition(",")[0].strip()
-                if minion_id and minion_id not in result:
-                    result.append(minion_id)
+            minion_id = arguments.partition(",")[0].strip()
+            if minion_id and minion_id not in result:
+                result.append(minion_id)
     return tuple(result)
 
 

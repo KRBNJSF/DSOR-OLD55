@@ -10,7 +10,11 @@ from functools import cached_property, lru_cache
 import math
 import os
 import sqlite3
-from dso_server.persistence.static_schema_compat import connect_with_legacy_maps, columns
+from dso_server.persistence.static_schema_compat import (
+    connect_with_legacy_maps,
+    columns,
+    read_only_connection,
+)
 import struct
 import threading
 from pathlib import Path
@@ -1434,7 +1438,9 @@ class LocalMonsterEncounter:
 def _open_read_only(path: Path) -> sqlite3.Connection:
     if not resident_content.is_file(path):
         raise FileNotFoundError(path)
-    return connect_with_legacy_maps(f"file:{path.as_posix()}?mode=ro", uri=True)
+    # Shared, per-thread, reused across every per-template lookup below;
+    # see persistence.static_schema_compat.read_only_connection.
+    return read_only_connection(path)
 
 
 # ``_Template_Monster.PvPMinionType`` of the Assault-the-Fortress structures

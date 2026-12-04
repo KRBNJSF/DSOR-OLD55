@@ -31,8 +31,37 @@ _TOP = 12
 # package root instead: <root>/runtime/hotspot_sampler.py -> <root>.
 _PACKAGE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PACKAGE = _PACKAGE_ROOT + os.sep
-# A thread parked in one of these calls is waiting, not working.
-_WAITING = ("sleep(", ".wait(", "recvfrom(", ".acquire(", ".get(", "select(")
+# A thread parked in one of these calls is waiting, not working. Blocking
+# socket/IPC reads belong here too: the 2026-12-04 stall reported 58.7% in
+# "map-worker-ready" because ``_send_control`` was parked in
+# ``connection.recv()`` waiting for a child's handshake, and ``recvfrom(`` was
+# the only read-shaped marker.
+_WAITING = (
+    "sleep(", ".wait(", "recvfrom(", ".acquire(", ".get(", "select(",
+    ".recv(", ".connect(", "accept(",
+)
+# A thread whose innermost frame is inside one of these stdlib modules is
+# blocked in I/O rather than computing. ``connection.py`` is
+# ``multiprocessing.connection``: both ``Client()`` and ``Connection.recv``
+# block until the peer answers.
+_IO_MODULES = (
+    "threading.py", "queue.py", "selectors.py", "socket.py",
+    "connection.py", "ssl.py",
+)
+
+
+def _is_waiting_line(line: str) -> bool:
+    """Whether a source line is parked rather than computing."""
+
+    if any(marker in line for marker in _WAITING):
+        return True
+    # ``with s.gameplay_mutation_lock:`` blocks in the RLock's acquire, but the
+    # acquire is implicit, so no call marker appears on the line. The
+    # 2026-12-04 report credited 13.6% to
+    # ``dispatch.py _drain_gameplay_skill_dispatch`` for exactly this line
+    # while that thread was waiting for the map-entry initialization.
+    stripped = line.lstrip()
+    return stripped.startswith("with ") and "lock" in stripped
 
 _lock = threading.Lock()
 _running = False
@@ -47,13 +76,13 @@ def _working_frames(frame):
         filename = frame.f_code.co_filename
         if filename.startswith(_PACKAGE) and not filename.endswith("hotspot_sampler.py"):
             own.append(frame)
-        elif not own and filename.endswith(("threading.py", "queue.py", "selectors.py", "socket.py")):
+        elif not own and filename.endswith(_IO_MODULES):
             return None
         frame = frame.f_back
     if not own:
         return None
     line = linecache.getline(own[0].f_code.co_filename, own[0].f_lineno)
-    if any(marker in line for marker in _WAITING):
+    if _is_waiting_line(line):
         return None
     return own
 

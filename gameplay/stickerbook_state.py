@@ -9,7 +9,10 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 import sqlite3
-from dso_server.persistence.static_schema_compat import columns
+from dso_server.persistence.static_schema_compat import (
+    columns,
+    read_only_connection,
+)
 
 from dso_server.protocol.gameplay_protocol import StatusEffect, StatusEffectEntry
 from dso_server.protocol.inventory_codec import InventoryInfo, ItemInfo
@@ -123,7 +126,17 @@ def _rarity_upgrade_stages(
 
 
 def _open_read_only(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    """A reused read-only connection; see ``read_only_connection``.
+
+    This used to be a bare ``sqlite3.connect`` per lookup. Resolving one
+    character's stickerbook on map entry runs ~2.25 statements per sticker, and
+    a fresh connection makes each of those re-read the schema: 464 entries cost
+    676 ms of a 1500 ms entry, all of it inside ``gameplay_mutation_lock``.
+    Sharing the per-thread connection makes the same statements cheap.
+    """
+
+    connection = read_only_connection(path)
+    # Every query in this module reads columns by name.
     connection.row_factory = sqlite3.Row
     return connection
 

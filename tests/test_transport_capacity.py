@@ -350,7 +350,7 @@ def test_retirement_waits_for_initialization_and_observes_its_late_callbacks():
     saved = []
     initializations = []
 
-    def initialize(_server, s, *, scheduled=False):
+    def initialize(_server, s, *, scheduled=False, **kwargs):
         initializations.append(s)
         started.set()
         assert release.wait(2)

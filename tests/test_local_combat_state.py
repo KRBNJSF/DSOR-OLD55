@@ -3374,6 +3374,67 @@ class LocalCombatStateTests(unittest.TestCase):
         after = self._distance_2d(state.monster_positions[controlled], spot)
         self.assertLess(after, before - 1.0)
 
+    def test_the_taunt_scan_asks_each_actor_once_per_tick(self):
+        """A 250 monster pull made the taunt scan ask "can this one pull the
+        pack" once per pair: 62 500 status parses in one tick. The answer is
+        a property of the effects, not of the geometry, so it is resolved
+        once per actor per tick."""
+        state = self.state
+        template = next(iter(state.monsters.values()))
+        origin = template.position
+        for index in range(60):
+            actor_id = 90000 + index
+            state.monsters[actor_id] = template
+            state.monster_health[actor_id] = 10000
+            state.active_monster_actor_ids.add(actor_id)
+            state.monster_positions[actor_id] = (
+                origin[0] + 2.0 + index * 0.25, origin[1], origin[2] + 1.0,
+            )
+            state.monster_yaws[actor_id] = 0.0
+            state.monster_moving[actor_id] = False
+        living = len(state.living_actor_ids)
+        self.assertGreater(living, 60)
+
+        resolved = []
+        original = state._resolve_mind_control_effect
+
+        def counting(actor_id, current_time):
+            resolved.append(int(actor_id))
+            return original(actor_id, current_time)
+
+        state._resolve_mind_control_effect = counting
+        player = self._wire(origin)
+        for step in range(2):
+            state.advance_monsters(
+                player, elapsed_seconds=0.04, server_tick=100 + step,
+                now=1000.0 + step,
+            )
+        # Two ticks, and never more than one verdict per actor per tick.
+        self.assertLessEqual(len(resolved), 2 * living)
+
+    def test_recording_mind_control_drops_the_verdict_cached_for_that_tick(self):
+        """A tick applies its own effects before it moves anything, so a
+        verdict computed earlier in the same tick must not outlive them."""
+        state = self.state
+        actor = sorted(state.living_actor_ids)[0]
+        now = 2000.0
+        self.assertEqual(
+            state._monster_mind_control_taunt_radius(actor, now=now), 0.0
+        )
+        state._record_monster_status_effects(
+            actor,
+            (
+                VictimStatusEffectDefinition(
+                    resource_id="skill_mindcontrol_effect", effect_id=0,
+                    chance=1.0, duration_ticks=250, values=(), trigger="",
+                ),
+            ),
+            now=now,
+        )
+        self.assertGreater(
+            state._monster_mind_control_taunt_radius(actor, now=now), 0.0
+        )
+
     def test_an_area_impact_spares_a_monster_that_walked_out_of_it(self):
         """A meteor's victims are chosen at the cast and hit 2.6 s later."""
         from dso_server.gameplay.local_combat_state import PendingPlayerHit

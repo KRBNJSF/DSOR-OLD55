@@ -1093,6 +1093,13 @@ class Session:
         # equipped sockets (ten jewel + ten rune slots), not world entities.
         self.gameplay_socket_event_state = {}
         self.gameplay_runtime_status_effects = {}
+        # Per-effect timestamp of the last capped-stack refresh that was
+        # announced on the wire. A capped ResetRunTime buff re-refreshes every
+        # live stack on every application, and a character holding two
+        # unique-item bonuses at their authored 100 stacks turned that into a
+        # 6899-byte reliable-ordered body per kill. Bounded by the number of
+        # distinct effects the player applies, not by world entities.
+        self.gameplay_status_refresh_announced_at = {}
         self.gameplay_victim_status_effect_instances = {}
         self.gameplay_talent_categories = tuple(
             (

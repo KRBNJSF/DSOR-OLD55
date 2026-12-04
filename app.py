@@ -39,6 +39,7 @@ from dso_server.runtime.instance_manager import InstanceManager
 from dso_server.runtime.monster_runtime_diagnostics import worker_snapshot
 from dso_server.runtime.maintenance import MaintenanceShutdown
 from dso_server.runtime import resident_content
+from dso_server.runtime.content_warmup import warm_content_catalogs_in_background
 from dso_server.paths import (
     DEFAULT_PLAYER_DATABASE_PATH,
     DEFAULT_QUESTS_PATH,
@@ -720,6 +721,11 @@ def main() -> None:
         ),
     )
     import_server_modules()
+    # Build the shared content catalogs while nothing is connected. A cold
+    # first map entry paid 345-395 ms of parsing on the receive thread, inside
+    # gameplay_mutation_lock, which is what stalled a ClientLogEvent for 2.0 s
+    # in the 2026-12-04 logs.
+    warm_content_catalogs_in_background(DEFAULT_STATIC_DB_PATH)
     application = ServerApplication()
 
     def request_stop(_signum, _frame) -> None:

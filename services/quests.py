@@ -1437,6 +1437,7 @@ class QuestService:
         self._quest_ensure_ice_guardian(s)
         self._quest_ensure_defence_totem_guards(s)
         self._quest_ensure_lantern_scout(s)
+        self._quest_ensure_dragon_junior(s)
         # Clear-region objectives drive the client's remaining-monster
         # counter. Retail normally asks for this tracker from the UI, but
         # map-bound challenges can start automatically without that request.
@@ -1538,6 +1539,38 @@ class QuestService:
             "",
             0,
             "g0004_leader_badtribe_shaman_01_spawnpoint",
+        ),))
+
+    def _quest_ensure_dragon_junior(self, s: Session) -> None:
+        """Spawn Dragan Junior only while an active Castle quest needs him."""
+
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is None or map_key(runtime.map_id) != "e_dra_03_dun_01":
+            return
+        template_id = "e_dra_03_fortress_dragan_mini_leader_01"
+        target_map = map_key(runtime.map_id)
+        catalog = self._quest_catalog()
+        needed = any(
+            progress.state == QUEST_STATE_ACCEPTED
+            and any(
+                target_map in {map_key(map_id) for map_id in task.maps}
+                and any(
+                    event.kind.casefold() == "kill"
+                    and event.value.casefold() == template_id.casefold()
+                    for event in task.events
+                )
+                for task in active_tasks(quest, progress)
+            )
+            for quest_id, progress in _quest_log(s).items()
+            if (quest := catalog.quest(quest_id)) is not None
+        )
+        if not needed:
+            return
+        self._quest_spawn_monsters(s, (QuestSpawn(
+            template_id,
+            "",
+            0,
+            "e_dra_03_fortress_dragan_mini_leader_01_spawnpoint_01",
         ),))
 
     def _quest_ensure_ice_guardian(self, s: Session) -> None:
@@ -3291,6 +3324,7 @@ class QuestService:
         self._quest_ensure_ice_guardian(s)
         self._quest_ensure_defence_totem_guards(s)
         self._quest_ensure_lantern_scout(s)
+        self._quest_ensure_dragon_junior(s)
         CharacterService._request_account_save(s, "quest accepted")
         self._quest_fire_signal(s, "PlayerOpenedQuest", (quest.quest_id,))
         if quest.quest_id.casefold() == "pw208-lost-woods-03-n":
@@ -3918,6 +3952,7 @@ class QuestService:
         self._quest_ensure_cult_shaman(s)
         self._quest_ensure_ice_guardian(s)
         self._quest_ensure_defence_totem_guards(s)
+        self._quest_ensure_dragon_junior(s)
         self._quest_spawn_revealed_npcs(s)
         self._quest_refresh_map_phases(s)
         self._quest_ensure_lantern_scout(s)
@@ -4414,12 +4449,20 @@ class QuestService:
             if quest.auto_start:
                 self._quest_accept(s, quest.quest_id, offered=False)
 
-    def _quest_fire_signal(self, s: Session, event_type: str, params) -> None:
+    def _quest_fire_signal(
+            self, s: Session, event_type: str, params, *, signal_ids=None,
+    ) -> None:
         fire = getattr(CharacterService, "_fire_map_signal", None)
         if fire is None:
             return
         try:
-            fire(self, s, event_type, params)
+            if signal_ids is None:
+                fire(self, s, event_type, params)
+            else:
+                fire(
+                    self, s, event_type, params,
+                    signal_ids=signal_ids,
+                )
         except Exception as exc:
             _log(f"signal {event_type} failed: {type(exc).__name__}: {exc}")
 
@@ -4455,8 +4498,35 @@ class QuestService:
                 return
             access_group = str(getattr(s, "gameplay_map_access_group_id", "") or "")
             access_id = str(getattr(s, "gameplay_map_access_id", "") or "")
-            self._quest_fire_signal(s, "PlayerEnteredMap", (map_id, access_group, access_id))
-            self._quest_fire_signal(s, "PlayerEnteredMapId", (access_group, access_id, map_id))
+            # Re-check only entry rules whose truth can change when quest
+            # progress changes. Replaying every ungated entry signal here
+            # makes one map entry look like many entries; the Dragan Dojo
+            # quest-start signal then restarts its authored wave controller
+            # after each kill.
+            quest_gate_fields = (
+                "quest_accepted", "quest_not_accepted",
+                "quest_solved", "quest_not_solved",
+                "quest_task_done", "quest_task_not_done",
+                "maps_unlocked", "maps_not_unlocked",
+            )
+            for event_type, params in (
+                ("PlayerEnteredMap", (map_id, access_group, access_id)),
+                ("PlayerEnteredMapId", (access_group, access_id, map_id)),
+            ):
+                rules = tuple(
+                    rule for rule in runtime.catalog.rules_by_event_type.get(
+                        event_type.casefold(), (),
+                    )
+                    if (
+                        not rule.maps or map_key(map_id) in rule.maps
+                    )
+                    and any(getattr(rule, field, ()) for field in quest_gate_fields)
+                )
+                if rules:
+                    self._quest_fire_signal(
+                        s, event_type, params,
+                        signal_ids=tuple(rule.signal_id for rule in rules),
+                    )
         except Exception as exc:
             _log(f"map phase refresh failed: {type(exc).__name__}: {exc}")
 

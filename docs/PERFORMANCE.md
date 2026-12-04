@@ -1400,3 +1400,1125 @@ once, unlike the timer path's `DSO_RELIABLE_RETRANSMIT_BURST_LIMIT`, so with
 a round trip over 100 ms a burst loss is re-sent whole into the receive
 window that dropped it. The retry interval is a fixed 250 ms, so a client
 with a longer round trip receives every reliable datagram at least twice.
+
+## 16. Equipped-rule collection and the initialization burst (2026-12-04)
+
+Reported: heavy ping on map entry, and no way to clear a 250-monster stress
+spawn with `!killmobs`/serial kills because the map stalls. The 05:53 run's
+own diagnostics named both halves.
+
+### 16.1 `collect_trigger_rules` was quadratic in equipped rules
+
+`collect_trigger_rules` built the event-trigger table by rescanning the whole
+`actor_effect_rules` tuple for every `add` rule, comparing
+`actor_effect_id.casefold()` on each pass. It runs on **every hit and every
+kill** (`_item_set_trigger_effects` -> `resolve_for_trigger`), so the cost is
+paid per impact, not per map.
+
+The `mod` upgrades are now bucketed by folded effect id once per call, so the
+scan is linear. The merged metadata dict, its key order, and therefore the
+`options` string are unchanged; a randomized differential test over 400
+evaluations compares the new implementation against the old one rule for rule
+(`tests/test_hot_path_rule_index_and_init_pacing.py`).
+
+Isolated probe, warm, one call:
+
+| equipped rules | before | after | speedup | 250-kill batch: before | after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 0.063 ms | 0.028 ms | 2.2x | 15.7 ms | 7.1 ms |
+| 60 | 0.419 ms | 0.106 ms | 3.9x | 104.8 ms | 26.6 ms |
+| 120 | 1.591 ms | 0.210 ms | 7.6x | 397.8 ms | 52.5 ms |
+| 240 | 5.988 ms | 0.506 ms | 11.8x | 1497.1 ms | 126.5 ms |
+| 400 | 16.515 ms | 0.968 ms | 17.1x | 4128.7 ms | 242.1 ms |
+
+A mass kill publishes one kill event per defeated target, so the batch column
+is what the 250-mob stress case was paying for rule collection alone, inside
+the session's `gameplay_mutation_lock`. It is also a steady-state cost: ten
+players casting once a second into four targets each dispatched 40 hits/s, so
+240 equipped rules cost about 240 ms of CPU per second before this change.
+
+### 16.2 The 0x85 batch goes out as one burst -- and pacing it is worse
+
+A level-capped character's initialization is ~220 KB. `_send_initialization_
+commands` hands all of it to `send_reliable_ordered_split` with
+`pace_seconds=0`, which the 05:53 log recorded as:
+
+```
+sent complete typed 0x85 player initialization (250 client-supported commands, 227281 bytes)
+[RakNet] reliable backlog entered backpressure at 189 pending; trigger='local-player-initialization-split-32/189'
+[RakNet] reliable backlog recovered ... peak=189, max_ack=42.7ms
+```
+
+189 fragments is exactly `ceil(227281 / 1208)`.
+
+**Pacing those fragments was implemented and then turned back off.** The
+pending-reliable table is filled at *enqueue* time, not at transmit time, so a
+paced batch keeps ~185 entries pending for the whole pacing window instead of
+draining in one ACK round. Two entries of nearly identical size, one burst and
+one paced at 384 KiB/s:
+
+| entry | bytes | recovered | peak pending | max_ack |
+| --- | ---: | ---: | ---: | ---: |
+| burst | 227 281 | **0.019 s** | **189** | **42.7 ms** |
+| paced | 222 636 | 0.574 s | 314 | 81.7 ms |
+
+0.574 s is the pacing window itself (185 x 3.07 ms = 0.568 s). Every follow-up
+snapshot queues behind the last fragment, and the `RELIABLE_BACKLOG_SOFT_LIMIT`
+suppression that stops optional monster traffic stays armed for that whole
+window. `DSO_INIT_PACE_KBPS` remains as an A/B switch for links where the burst
+genuinely is the problem; the default is `0` (burst).
+
+### 16.3 What a map entry actually costs, and how to see it
+
+The entry never logged its own wall time -- only the byte size of the batch --
+so a slow load was invisible. The 06:08 run made it visible from the other
+side: a `ClientLogEventCommand` (0x00e9) waited **2.408 s** because the
+initialization holds `gameplay_mutation_lock` for its whole duration, and the
+0x85 batch itself took ~2.06 s to build on `pw000_hub` against ~0.92 s on
+`a0200_kingscity` in the previous run.
+
+`[Init] <map> initialization took <n>ms` is now printed for every entry over
+`DSO_INIT_TIMING_LOG_SECONDS` (default 0.25 s), and an entry over
+`DSO_INIT_PROFILE_SECONDS` (default 0.75 s) starts the existing all-thread
+hotspot sampler, so the next slow entry names its own hotspot instead of
+inviting another guess. The phase boundaries to watch in the log are the
+`init claimed` line, `rekeyed N inventory item(s)`, `QuestLogInfo`, and the
+`[StatusEffectWireGuard]` line that immediately precedes the split send.
+
+`!killmobs` also swept the whole `monster_status_damage` table once per actor;
+it now indexes that table by owner first. That path is quadratic in the
+population, which is exactly the stress case the command exists for.
+
+## 17. What the map-entry stall actually was (2026-12-04, second pass)
+
+§16.3 added the timing that §16 lacked, and the 06:15 log answered the
+question. Two separate things were happening, and only one of them was the
+initialization batch:
+
+* `gameplay ingress stalled ... progress_age=2.928s, active_command=233`
+  followed by `gameplay input 0x00e9 took 2.044s after 0.000s queued`. Command
+  233 is `ClientLogEventCommand`; it waited on `gameplay_mutation_lock`, which
+  the initialization holds for its whole duration.
+* `[Hotspots] 58.7% map-worker-ready runtime/instance_manager.py _send_control
+  <- instance_manager.py:616 _wait_for_worker_ready`. This was **not** CPU
+  work and **not** the stall: see §17.3.
+
+### 17.1 The cost is the cold monster encounter, not the batch
+
+`tools/probe_map_entry_cost.py` times every loader
+`_load_initialization_world` runs, on a cold process, per map:
+
+| phase | `h0006_valley_dun` | `pw000_hub` | `a0200_kingscity` |
+|---|---|---|---|
+| `load_local_item_spawn_points` | 9.4 ms | — | — |
+| `load_local_map_initialization` | 60.0 ms | 43.7 ms | 40.2 ms |
+| `load_local_map_exits` (both passes) | 19.9 ms | — | — |
+| `load_local_monster_encounter` | **1527.8 ms** | **486.6 ms** | **185.6 ms** |
+
+1527.8 ms matches the gap in the 06:15 log exactly: `init claimed` at
+56.799, the `[StatusEffectWireGuard]` line at 58.321 -- 1.522 s. The batch
+build was never the problem; the population generation in front of it was.
+That also explains why the cost was map-dependent (`pw000_hub` 2.06 s against
+`a0200_kingscity` 0.92 s in the 06:08 run): it scales with authored monsters,
+not with the size of the 0x85 payload.
+
+Because the build is GIL-bound, it freezes every session in the process, not
+just the entering one. That is the "ping during map loading" the report
+started from.
+
+### 17.2 Two costs inside the build, both removed
+
+`tools/profile_encounter_sql.py` counts the statements one build issues. A
+cold `h0006_valley_dun` build ran **1676 statements**, and 1002 of them were
+not content reads at all:
+
+| statements | shape |
+|---|---|
+| 245 | `PRAGMA table_info("_Template_MapTemplate")` |
+| 245 | `PRAGMA table_info("_Template_MapConfig")` |
+| 237 | `CREATE TEMP VIEW IF NOT EXISTS _Template_MapAccessGroup` |
+| 237 | `CREATE TEMP VIEW IF NOT EXISTS _Template_MapTemplate` |
+
+Every per-template lookup called `_open_read_only`, which opened its **own**
+connection, and `connect_with_legacy_maps` pays that schema-compatibility work
+per connection. 237 connections for one map load.
+
+`local_monster_state._open_read_only` now reuses one connection per thread and
+file, keyed on the file's stat signature so a replaced or rewritten database
+still invalidates it. All ten of its call sites use `with ... as database:`,
+none closes the connection, and the connection is only ever read from, so
+sharing it changes nothing but the per-open cost. (`local_map_state` keeps its
+own opener, which some call sites wrap in `closing()`.)
+
+The second cost was quadratic: `a_mighty_threat_spawn_event_set_rows`
+intersected every event-set row against every spawn row -- **3,527,939**
+generator invocations at `map_event_state.py:1363` on one map. It now buckets
+the spawn rows by their event set once and tests membership, which is the same
+answer in `len(spawn_rows)` work.
+
+| measurement | before | after |
+|---|---|---|
+| statements per cold build | 1676 | **748** (−55%) |
+| `sqlite3.execute` self time (profiled) | 0.700 s | **0.271 s** |
+| `h0006_valley_dun`, cold process | 1527.8 ms | **963.1 ms** |
+| `pw000_hub`, cold process | 486.6 ms | 495.9 ms |
+| `pw000_hub`, warm catalogs | — | **101.1 ms** |
+| `h0006_valley_dun`, warm catalogs | 939.2 ms | **594.5 ms** |
+
+`pw000_hub` barely moves in a cold process because its remaining cost is
+almost entirely the one-time catalog build below, not its own population.
+
+### 17.3 The 58.7% hotspot was a misattribution
+
+`_send_control` was parked in `connection.recv()` waiting for a child's
+multiprocessing handshake, and `hotspot_sampler` counted that as working:
+`_WAITING` listed `recvfrom(` but no other read shape, and
+`multiprocessing/connection.py` was not in the stdlib modules that mean
+"blocked in I/O".
+
+Nothing was waiting on that thread either -- `_get_ready_worker` returns
+`None` immediately when a worker is not ready and the caller falls back to the
+in-process server, so map entry never blocks on worker startup. The fix is
+classification only: `_WAITING` gains `.recv(`, `.connect(`, `accept(`, and
+`_IO_MODULES` gains `connection.py` and `ssl.py`. A later report that names a
+thread which is merely blocked now says so instead of pointing at it.
+
+### 17.4 Move the one-time catalog build to process start
+
+Once the encounter's own costs are gone, what is left on a first entry is the
+shared catalog parse, which happens once per process:
+
+```
+[Warmup] quest catalog ready in 254ms
+[Warmup] map signal catalog ready in 92ms
+[Warmup] content catalogs warmed in 346ms
+```
+
+`runtime/content_warmup.py` builds both at process start on a daemon thread:
+`app.main()` for the server, and `worker.py` for each map worker (after the
+control thread starts, so it cannot delay the parent's ready handshake). A
+cold first entry therefore no longer pays that 346 ms inside
+`gameplay_mutation_lock`.
+
+Combined, the first `h0006_valley_dun` entry in a fresh process goes from
+**1527.8 ms** to roughly **620 ms**, and `pw000_hub` from **486.6 ms** to
+**101 ms**.
+
+### 17.5 What is still on the table
+
+The remaining ~600 ms is `map_collision_terrain` (0.28 s of triangle loading
+and rotation per map, cached afterwards), the population assembly itself, and
+the ~600 genuine template queries. Those are per-map work rather than
+overhead, and the next step there is batching the 196 skill-row and 164
+monster-row lookups, not another cache.
+
+`tests/test_map_entry_content_cost.py` pins all three changes: parity of the
+bucketed row selection against the previous implementation over 120 randomized
+layouts, connection reuse plus stat invalidation, and the sampler's
+waiting-versus-working classification.
+
+## 18. The first entry after startup, and two more sampler blind spots (2026-12-04, third pass)
+
+The 06:27 run carries §17's changes and confirms them:
+
+```
+[06:27:11.988] [Warmup] quest catalog ready in 307ms
+[06:27:12.191] [Warmup] map signal catalog ready in 203ms
+[06:27:12.191] [Warmup] content catalogs warmed in 510ms
+```
+
+That is 06:27:11, twenty seconds before the first client identifies, so the
+parse no longer lands on a map load. The 58.7% `map-worker-ready` attribution
+from §17.3 is gone from the report entirely.
+
+What is left:
+
+| entry | `[Init]` | notes |
+|---|---|---|
+| `h0001_hub` | **2243 ms** | first entry in the process, 0 monsters |
+| `h0006_valley_dun` | **1161 ms** | 162 monsters, second entry |
+
+and the stall it causes is smaller but still there:
+`gameplay input 0x00e9 took 1.221s` (was 2.044 s, and 2.408 s before that),
+with `peak=209, max_ack=27.8ms` against `peak=314, max_ack=81.7ms` in §16.2.
+
+The hub being the slow one, with no monsters at all, is the interesting part:
+what it pays is *not* content. `[Vitals] ... sources=297 (persistent=290 ...)`
+and `[StatusEffectWireGuard] bodies=1 effects=290 clamped=290 truncated=258
+cap=54` put 290 persistent status effects on one character, and every entry
+walks all of them.
+
+### 18.1 `with <lock>:` was counted as working
+
+`_drain_gameplay_skill_dispatch` was credited with 13.6% of the stall window
+while its frame sat on `with s.gameplay_mutation_lock:`. That statement blocks
+in the RLock acquire, but the acquire is implicit, so no `.acquire(` appears
+on the line and `_WAITING` did not match it.
+
+`_is_waiting_line` now also treats a `with ...` statement mentioning a lock as
+a wait. Together with §17.3's changes, every thread the 06:27 report ranked
+high was in fact blocked, not computing -- which is itself the finding: the
+stall was contention, not CPU.
+
+### 18.2 The boss policy reopened its own connection per lookup
+
+`[Hotspots] 38.7% dso-prewarm-h0006_valley_dun` and, inside it, 17% across
+`_status_effect_minions` / `_direct_status_effect_minions` /
+`_monster_profile` under `resolve_boss_template_id`, plus another 5.4% in
+`static_schema_compat.columns <- table_exists`.
+
+`resolve_boss_template_id` was already `lru_cache`d, but the two helpers it
+calls were not, and each one opened a fresh `sqlite3.connect` and then ran one
+query per skill and one per status effect. Both are pure functions of
+`(path, ids)`, so both are now cached, and they read through the shared
+connection instead of opening their own.
+
+That connection now lives in
+`persistence.static_schema_compat.read_only_connection`, so the boss policy and
+`local_monster_state` share one per thread and file rather than keeping two
+independent caches. `local_map_state` keeps its own opener: some of its call
+sites wrap it in `closing()`, which would close a shared handle.
+
+| measurement | §17 | now |
+|---|---|---|
+| `h0006_valley_dun` encounter, cold process | 963.1 ms | **831-845 ms** |
+| `pw000_hub` encounter, warm catalogs | 101.1 ms | 104.0 ms |
+
+Cache behaviour on one cold `h0006_valley_dun` build:
+`_status_effect_minions` 25 hits / 10 misses, `is_boss_spawn_template` 308
+hits / 33 misses, `resolve_boss_template_id` 11 / 35.
+
+### 18.3 The `[Init]` line now splits into phases
+
+A 2243 ms entry left 1035 ms with no log line between `QuestLogInfo` and the
+`[StatusEffectWireGuard]` print, so the phase that owned it could not be named
+from the log alone. The line now carries the split:
+
+```
+[Init] 'h0001_hub' initialization took 2243ms [world=...ms, build=...ms, send=...ms] (scheduled=True)
+```
+
+`world` is `_load_initialization_world`, `build` is
+`_build_initialization_commands`, `send` is `_send_initialization_commands`.
+Three `perf_counter` pairs, and the next slow entry names its own phase.
+
+### 18.4 What is still open
+
+The hub entry is per-character, not per-map: 290 persistent status effects and
+238 inventory items are walked on every entry, and 488 ms of the 2243 ms is
+spent before the `rekeyed 238 inventory item(s)` line. The character data is
+worth a look on its own -- 290 saved persistent effects is far above what the
+earlier logs carried (`sources=97`) -- before more code is optimised around it.
+
+## 19. `build` is not doing the work it reports (2026-12-04, fourth pass)
+
+The phase split from §18.3 named `build` as the dominant cost of a hub entry:
+
+```
+[06:36:28.386] [Init] 'h0001_hub' initialization took 2564ms [world=127ms, build=1335ms, send=58ms] (scheduled=True)
+[06:36:54.446] [Init] 'h0006_valley_dun' initialization took 1081ms [world=423ms, build=105ms, send=53ms] (scheduled=True)
+```
+
+That also falsified §18.4. The hypothesis there was that 290 persistent status
+effects and 238 inventory items made the hub expensive, but `world` -- the
+phase that loads the encounter and the props -- is only 127 ms on the hub. The
+per-character data is not where the time goes.
+
+### 19.1 `build` was measured, and it is 25 ms of work
+
+Two probes now cover the phase, both against the real static database.
+
+`tools/probe_map_entry_cost.py` times the catalog half plus the assembly:
+
+| step | `pw000_hub` | `h0006_valley_dun` |
+| --- | --- | --- |
+| `load_local_npc_definitions` | 3.2 ms (34 rows) | 3.0 ms (9 rows) |
+| `load_skin_unlock_customizations` | 42.1 ms cold | 3.3 ms |
+| `storage_extension_offers` | 3.3 ms | 3.2 ms |
+| `skill_book_snapshot` | 3.2 ms | 0.1 ms |
+| `release225_mount_quickbar_resources` | 3.7 ms | 0.2 ms |
+| `release225_quickbar_sticker_allowed` x40 | 0.1 ms | 0.3 ms |
+| `load_achievement_catalog` | 11.8 ms cold | -- |
+| `build_local_player_init_commands` | **0.2 ms** (155 commands) | 0.1 ms (105) |
+
+`tools/probe_build_phases.py` times the whole method through a real server,
+character and session, on the fixture's Kingshill hub (`a0200_kingscity`,
+82 NPCs):
+
+```
+-- cold (first call in this process) --     -- warm (repeat) --
+decorate         3.7 ms                     decorate         3.2 ms
+challenge        5.7 ms                     challenge        0.2 ms
+skins            3.5 ms                     skins            3.4 ms
+offers           5.7 ms                     offers           5.9 ms
+skillbook        3.4 ms                     skillbook        0.1 ms
+quickbar         2.0 ms                     quickbar         1.6 ms
+achievements     7.2 ms                     achievements     0.1 ms
+assemble         0.1 ms                     assemble         0.1 ms
+total           31.6 ms                     total           14.8 ms
+```
+
+**`build` costs 15-32 ms.** It cannot be 1335 ms of command assembly, and it
+cannot be hub content either: decoration walks 34 NPCInfo records on the hub
+against 9 in the dungeon, so if that were worth 1230 ms the dungeon would have
+to pay ~330 ms for its 9 -- its entire `build` is 105 ms.
+
+The two entries also differ in a way that is not about the map at all.
+`.env` sets `DSO_MULTIPROCESS_INSTANCES=1`, so every map instance runs in one
+worker: `h0001_hub` is the **first** entry in that process and pays every cold
+cache, and `h0006_valley_dun` 26 s later pays none. `world` shows the same
+shape inverted (127 ms hub, 423 ms dungeon) because the background prewarm
+thread had already loaded the dungeon's encounter.
+
+### 19.2 The prewarm thread was ruled out as the cause
+
+The one thread reliably busy during an entry is `dso-prewarm-<map>`:
+`_prewarm_map_encounter` builds the destination encounter on a daemon thread
+while the receive thread builds the 0x85 batch, and §18.2 caught it at 38.7%
+of samples. `tools/probe_prewarm_contention.py` reproduces exactly that
+overlap and measures the entry underneath it:
+
+| condition | `build` total |
+| --- | --- |
+| entry alone | 31.3 ms |
+| entry while a `h0006_valley_dun` encounter builds on another thread | 23.5 ms |
+
+No slowdown, so plain GIL contention at this scale does not explain 1335 ms.
+`resident_content` was checked for the same reason: its `_lock` guards only
+dict updates, never the multi-hundred-millisecond `backup()`/`read_bytes()`
+calls, so it cannot block an entry behind a large read.
+
+### 19.3 The phase split now separates work from waiting
+
+A phase reporting 1335 ms of wall time may have done 1335 ms of work, or it may
+have been waiting. Those need opposite fixes and wall time alone cannot tell
+them apart -- the 06:36 sampler summary was already pointing at it, with almost
+every thread near zero "share of samples spent working".
+
+`_timed_phase` now records `time.thread_time()` beside the wall time and keeps
+it on a `_PhaseCost` float subclass, so the existing `value * 1000.0`
+formatting is untouched. A phase prints its CPU only when it is both long and
+clearly starved (over 50 ms wall, wall > 1.35x its own CPU):
+
+```
+[Init] 'h0001_hub' initialization took 2564ms [world=127ms, build=1335ms/cpu=95ms, send=58ms]
+```
+
+`build` with `cpu=95ms` means the entry waited ~1.24 s instead of working.
+Without the suffix, `build=1335ms` is 1.3 s of real assembly. `thread_time` is
+quantized to the scheduler tick on Windows (~15.6 ms), which is why the suffix
+is suppressed for short phases rather than printed as `cpu=0ms`.
+
+`_build_initialization_commands` also takes a `phases` dict now and records one
+timing per step, reported as `build.decorate`, `build.questlog`,
+`build.chapter`, `build.challenge`, `build.skins`, `build.offers`,
+`build.skillbook`, `build.quickbar`, `build.stickers`, `build.mounts`,
+`build.achievements`, `build.assemble` and `build.obstacles`, so a busy
+`build` names its own step.
+
+### 19.4 What the next log decides
+
+* **`build=...ms/cpu=` small** -> the entry is waiting, not working. The
+  suspects left after §19.2 are lock holders and disk: the account store and
+  `gameplay_persist_lock` (`_achievement_init_info` takes
+  `store.achievement_lock`), and first-touch page faults on the 478 MB of
+  resident databases that `resident_content.install()` copies at startup.
+* **`build=...ms` without a suffix** -> the cost really is inside `build`, and
+  the new sub-phase labels name it.
+
+### 19.5 Still open
+
+* Neither the sub-phase split nor the CPU suffix has appeared in a real log.
+* `depth=55` on the ingress stall (06:36) against `depth=1` in 06:15: 55
+  commands queued behind `gameplay_mutation_lock` during one entry. Same
+  question -- 55 arrivals during a starved 2.5 s entry, or during 2.5 s of real
+  work.
+* `[StatusEffectWireGuard] effects=290 clamped=290 truncated=258 cap=54` is
+  unchanged and is 3x the `sources=97` of earlier logs. It is clamped on every
+  entry, so the client sees 54 of them; whether 290 saved effects is intended
+  is a gameplay question, not a performance one.
+* The `!stress 250` serial-kill path has not been re-tested since
+  `collect_trigger_rules` stopped being quadratic (§16).
+
+## 20. `build.stickers`: one connection per sticker (2026-12-04, fifth pass)
+
+§19 left `build` unattributed. The sub-phase split answered it on the next
+entry:
+
+```
+[06:56:05.447] [Init] 'h0001_hub' initialization took 1500ms [world=78ms, build=769ms,
+  build.decorate=18ms, ..., build.stickers=676ms, build.mounts=2ms, ..., send=29ms]
+```
+
+`build.stickers` was 676 of the 769 ms. That step is
+``release225_quickbar_sticker_allowed`` once per owned stickerbook entry --
+464 on the reporting character -- and each call opened its own SQLite
+connection:
+
+```python
+def _open_read_only(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+```
+
+A fresh connection makes every statement re-read the schema. Profiling 1235
+live identifiers (`tools/profile_sticker_filter.py`):
+
+| | before | after |
+| --- | --- | --- |
+| cold pass, 1235 ids | 3007.8 ms (2.44 ms each) | **105.0 ms** (0.09 ms each) |
+| `sqlite3.execute` total | 2.265 s over 2775 calls | 0.049 s |
+| `sqlite3.connect` calls | 1235 | 1 |
+
+Routing `_open_read_only` through the shared per-thread
+``static_schema_compat.read_only_connection`` is a **28.6x** improvement, and
+the same fix went into `player_combat_stats` and `map_difficulty_state`, which
+had the identical helper. `local_map_state` keeps its own opener: half its call
+sites wrap it in ``contextlib.closing``, so handing out a shared connection
+would close it under the next reader.
+
+Confirmed on the next real entry:
+
+```
+[07:01:35.537] [Init] 'h0001_hub' initialization took 1576ms [world=148ms, build=207ms,
+  ..., build.stickers=62ms, ..., send=58ms]
+```
+
+`build.stickers` 676 -> 62 ms, `build` 769 -> 207 ms.
+
+### 20.1 What the entry spends now
+
+`world + build + send` is 413 ms of 1576 ms, so the entry is no longer dominated
+by the command batch. The remaining blocks, from the timestamps:
+
+| block | cost | evidence |
+| --- | --- | --- |
+| `init claimed` -> `rekeyed 240 inventory item(s)` | **645 ms** | 33.961 -> 34.606 |
+| `rekeyed` -> `[Vitals]` | 101 ms | 34.606 -> 34.707 |
+| `world` | 148 ms | reported |
+| `build` | 207 ms | reported |
+| `send` | 58 ms | reported |
+| after `send`, before the `[Init]` line | ~417 ms | remainder |
+
+`_resolve_initialization_character` plus `_resolve_initialization_inventory`
+own the 645 ms. Measured pieces of it are small --
+`repair_skin_source_inventory` 57.9 ms cold, `_item_economy_row` 2.2 ms for 240
+items, `load_skin_unlock_customizations` 3.9 ms -- so the block is spread across
+many per-item lookups rather than one hotspot, and needs its own split before
+anything is rewritten.
+
+## 21. The mob stress test is a bandwidth problem, not a CPU one (2026-12-04)
+
+Killing mobs in bulk still pings. The entry is no longer the cause; the kill
+reply is. Two lines from the stress runs name it:
+
+```
+[06:56:23.379] [RakNet] split oversized reliable 'item-set-kill' for ('25.28.115.18', 51025):
+               1 message(s) of 6899 bytes exceed the 1232-byte datagram budget; sent as 6 datagrams
+[06:56:23.379] [StatusEffectWireGuard] bodies=2 effects=200 clamped=200 truncated=0 cap=54
+```
+
+Each kill emits the **whole** player status-effect body through
+``_send_player_skill_status_effects`` labelled ``item-set-kill``: 200 entries,
+6899 bytes, 6 datagrams, on the **reliable-ordered** channel. Ordered delivery
+means every later reliable message waits behind those six, so a fast kill chain
+queues thousands of datagrams and the client sees rising ping while the server
+CPU is idle. That matches the 06:36 hotspot summary, where every thread sat
+near zero "share of samples spent working".
+
+The payload is also larger than it needs to be. The wire guard clamps causer
+level and value widths but never drops entries, so all 200 are encoded and the
+client keeps ``cap=54`` of them. On entry the same body reports
+``effects=290 clamped=290 truncated=258 cap=54`` -- 290 saved persistent effects
+against ``sources=97`` in the earliest logs, so the set has grown ~3x. Every
+kill then re-encodes that inflated body.
+
+Not yet done, in the order the evidence supports:
+
+1. Split the block that owns the 645 ms pre-world cost (§20.1).
+2. Stop re-encoding the full status body per kill: send only entries that
+   changed, or coalesce kills within one tick into a single snapshot.
+3. Find out why the character carries 290 persistent effects -- duplicated
+   item-set/socket grants would be a gameplay bug, not a performance one.
+
+### 21.1 Correction: `cap=54` is a causer level, not an entry limit
+
+§21 read the wire guard's ``cap=54`` as a client-side entry cap and inferred
+that most of a 200-entry body was discarded. That is wrong.
+``_write_status_effect_body`` clamps ``field_1c`` -- the causer level passed to
+``CreateCustomEffectInstanceFromId`` -- to ``STATUS_EFFECT_CAUSER_LEVEL_CAP``.
+``clamped=200`` therefore only means "every entry was level 55". The guard
+never drops an entry, so all 200 reach the client.
+
+The entry cost is linear and can be read off directly
+(`tools/probe_status_stack_refresh_cost.py`):
+
+| stacks | bytes | datagrams |
+| ---: | ---: | ---: |
+| 1 | 60 | 1 |
+| 10 | 488 | 1 |
+| 50 | 2388 | 2 |
+| 100 | 4763 | 4 |
+| 200 | 9513 | 8 |
+
+So 6899 bytes is a ~200-entry body and 290 entries is ~13.8 KB. One entry is
+~34 bytes on the wire, and the cost of a kill is the size of the live set of
+whatever effect that kill touches.
+
+## 22. Duplicate status instances: the map actor id the lookup could not see (2026-12-04, sixth pass)
+
+``_running_player_status_effect`` and ``_running_player_status_effect_stacks``
+decide whether a buff is already on the player, and therefore whether a grant
+replaces an instance or adds one. Both filtered on
+
+```python
+int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID   # == 1
+```
+
+but ``field_20`` is not always the local sentinel. ``sticker_status_entry``,
+the talent database, ``reconcile_collector_effects`` and the item-set/socket
+reconcilers all stamp the character's **map** actor id
+(``_player_world_actor_id``), which is a real network id such as ``132049``.
+Entries written by those producers were invisible to the lookup, so re-granting
+one of their buffs always created a fresh instance and left the previous one
+alive.
+
+The saved state of the stress-test character shows the accumulation directly.
+Of 32 ``active_status_effects``, 18 are three effect ids repeated:
+
+```
+sb_mounts_eggs_increase_ride_speed    x10   (MaxStackSize 1)
+sb_pets_increased_block_01             x5   (MaxStackSize 200)
+sb_pets_increased_resistance_01        x3   (MaxStackSize 200)
+```
+
+Each copy differs only in ``field_04``; ``field_0c``, ``field_10``,
+``field_18``, ``field_1c`` and ``field_20`` are identical. That is not stacking
+-- it is the same permanent buff granted repeatedly. ``item_set_persistence``
+already treats one occurrence per effect as the contract
+(``selected[entry.effect_id] = ...``, "One occurrence per effect"), so the
+extra copies were never intended and are silently repaired at the next map
+entry. Until then they cost wire time, because every refresh re-announces the
+whole live set of the effect it touches.
+
+The fix is one predicate, used by both lookups:
+
+```python
+def _player_status_owner_ids(session: Session) -> frozenset[int]:
+    return frozenset((LOCAL_PLAYER_ACTOR_ID, _player_world_actor_id(session)))
+```
+
+Measured effect, on the invariant rather than on a wall clock:
+
+| | before | after |
+| --- | ---: | ---: |
+| live instances after 10 kills, map-stamped buff seeded | 2 | 1 |
+| live instances after 10 kills, no seed | 1 | 1 |
+| superseded instance announced as a removal | no | yes |
+
+The second row is why this had to be tested with a seeded instance: when the
+skill path creates the instance itself it stamps ``LOCAL_PLAYER_ACTOR_ID``, and
+that case already worked. The leak only appears once a map-stamped producer has
+written the first copy.
+
+### 22.1 A status body now names the effect it is made of
+
+The stress log said ``effects=200`` but never which effect. The wire-guard
+summary now carries one more field, printed only when a single effect id holds
+more than 24 entries in one body (a handful of stacks is ordinary play and
+stays quiet):
+
+```
+[StatusEffectWireGuard] bodies=1 effects=200 clamped=0 truncated=0 cap=54
+    levels=- values=- repeated=4244x200 effect_ids=4244
+```
+
+``repeated=4244x200`` says the 6899-byte message is one effect's stack list --
+``sb_pets_increased_hitpoints_01``, whose authored ``MaxStackSize`` is 200 --
+and not 200 different effects. That is a data question (should one pet bonus
+stack 200 deep?) rather than a serializer question, and the next stress log
+will say so without a verbose per-entry trace.
+
+### 22.2 What is still open
+
+The remaining per-kill cost is the cap refresh at the top of
+``_send_player_skill_status_effects``: when a ``reset_run_time`` effect already
+sits at ``MaxStackSize``, every live stack gets a fresh expiry and all of them
+are re-announced as one command. At 200 stacks that is the 6899 bytes. Making
+it cheaper means changing what a reset at the cap does -- refreshing only the
+occurrence that expires first, as the non-reset branch already does -- and that
+shortens the buff's total duration, so it is a balance decision, not a
+serializer one.
+
+Next measurement, in the order the evidence supports:
+
+1. Re-run the stress test and compare ``effects=`` per ``item-set-kill`` body
+   before and after §22. Duplicate copies should stop appearing in it.
+2. Read ``repeated=`` from the same line to name the dominant effect.
+3. Only then decide whether that effect's ``MaxStackSize`` or the cap-refresh
+   rule is the thing to change.
+
+## 23. The 6899-byte kill body, reconstructed exactly (2026-12-04, seventh pass)
+
+The `repeated=` field added in §22.1 named the offender on the first run:
+
+```
+[07:28:46.195] [StatusEffectWireGuard] bodies=2 effects=200 clamped=200 truncated=0
+               cap=54 levels=55->54x200 values=- repeated=3757x100,3759x100
+               effect_ids=3757,3759
+[07:28:46.196] [RakNet] split oversized reliable 'item-set-kill' ... 6899 bytes ... 6 datagrams
+```
+
+Two commands, each holding 100 entries of one effect. `_Template_StatusEffect`
+rowids:
+
+| id | resource | MaxStackSize | duration | ResetRunTime | Persistent | Exclusivity |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 3757 | `item_lortac_set_01_bonus` | **1** | 5 s | 0 | 0 | Replace |
+| 3759 | `item_unique_all_gloves_premium_02` | **100** | 60 s | 1 | 1 | Replace |
+
+Encoding that body with the fields the saved character actually carried
+(`field_0c=2689, field_10=1500, field_14=25, field_18=0, field_1c=55,
+field_20=1`, no details) reproduces **6899 bytes / 6 datagrams exactly**, so
+the reconstruction is not an approximation.
+
+### 23.1 `item_lortac_set_01_bonus` cannot legitimately hold 100 copies
+
+> **Corrected in §24.** The ids in this section are read one `_Template_StatusEffect`
+> row too high; the two 100-entry lists are `item_unique_all_belt_premium` and
+> `item_unique_all_ring_premium_01`, both authored `MaxStackSize` 100, so 100
+> live stacks is the cap and not an accumulation bug. The two code fixes below
+> are still correct on their own terms, but they were not what made the 6899-byte
+> body. Read §24 for the actual cause and the measurement.
+
+It has `MaxStackSize` 1, a 5 s duration and `ExclusivityType=Replace`: every
+application must replace its single occurrence. A saved state showed 100 live
+copies with distinct instance ids, interleaved with the gloves buff
+(216120/3757, 216121/3759, 216122/3757, …), all with `field_18=0`.
+
+The replace path searches for an existing occurrence with
+`_running_player_status_effect`, which only read `gameplay_runtime_status_effects`.
+A timed persistent buff lives in `gameplay_persistent_status_effects` and never
+in the runtime dict, so the lookup never saw it, the branch took the "no
+previous instance" route, and every application added another copy. The
+removal side had the matching hole: it popped only the runtime dict, so even
+when an instance was found in the persistent store it stayed live next to its
+replacement.
+
+Both halves are fixed:
+
+```python
+# _running_player_status_effect now also searches the persistent store,
+# and the replace path pops the superseded instance from both stores
+# plus gameplay_timed_status_effect_expiries.
+```
+
+The epoch is read through `hasattr(time, "time")` for the same reason the
+apply path already does: `tests/test_mage_skills_and_talents.py` replaces this
+module's `time` with a perf-counter stub.
+
+### 23.2 One event, one application
+
+A kill collects definitions from equipped items, set rules and talent sources,
+so the same effect can be listed once per source. Applying each of them is what
+produced 100 entries of one effect in one command. `_unique_status_definitions`
+now keeps the first occurrence per `(effect_id, resource_id)` and reports the
+collapse once per minute:
+
+```
+[StatusEffect] collapsed 99 duplicate definition(s) in one 'item-set-kill' event (100 -> 1)
+```
+
+Stacking is decided across events by `MaxStackSize`, never by listing the same
+effect twice in one call, so this cannot change what the player ends up with.
+
+### 23.3 Measured
+
+> **Corrected in §24.2.** This table measures a synthetic session seeded with a
+> single occurrence of each effect. The real character carries 100 live stacks
+> of each, so the kill body stayed at 6899 bytes; see §24.2 for the measurement
+> that uses its saved state.
+
+| | bytes | datagrams |
+| --- | ---: | ---: |
+| before (100 + 100 entries) | 6899 | 6 |
+| after (one occurrence per effect) | 92 | 1 |
+
+That is 75x less traffic per kill and, more importantly, one datagram instead
+of six on the reliable-ordered channel, so later frames no longer queue behind
+a split.
+
+### 23.4 What is left
+
+`item_unique_all_gloves_premium_02` is authored to stack to 100 (`MaxStackSize`
+100, `ResetRunTime` 1, 60 s, `0.0015` relative resistance per stack). If a
+character really holds 100 stacks, a cap refresh legitimately re-announces 100
+entries -- about 3.4 KB, 3 datagrams -- and nothing in the serializer can make
+that smaller without changing the wire format or the authored cap. Watch the
+`repeated=` field on the next stress run: it should stop naming 3757, and if
+3759 still appears at 100 the remaining choice is a data decision
+(`MaxStackSize`) rather than a code one.
+
+## 24. Correction: the 100-copy lists were the cap, not corruption (2026-12-04, eighth pass)
+
+§23.1 read the two effect ids one row too high. The wire id of a status effect
+is `_Template_StatusEffect.rowid - 1` -- the convention `status_runtime_catalog`,
+`status_modifier_runtime` and `player_combat_stats` all use -- so the body was
+made of:
+
+| wire id | `_Template_StatusEffect` row | resource | MaxStackSize | duration | ResetRunTime | Persistent |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 3757 | 3758 | `item_unique_all_belt_premium` | **100** | 60 s | 1 | 1 |
+| 3759 | 3760 | `item_unique_all_ring_premium_01` | **100** | 60 s | 1 | 1 |
+
+The saved `status_effect_names` agree: instance 217075, which carries effect id
+3757, is named `item_unique_all_belt_premium`. Both bonuses are authored to
+stack to 100, the character was wearing both uniques, and it had been killing
+long enough to reach the cap. **100 live stacks is the authored design**, not an
+accumulation bug.
+
+So the fixes in §23 are still right on their own terms -- a timed persistent
+buff really was invisible to the runtime-only replace lookup, and one event
+really was listing the same effect once per source -- but neither of them was
+what made the 6899-byte body. A character with two MaxStackSize-100 bonuses at
+the cap re-announces 200 entries per kill no matter how clean the replace path
+is. `tools/probe_status_kill_body_from_save.py` loads that character's real
+saved set and reproduces the log line exactly:
+
+```
+before: re-announce every live stack per application
+  bytes per kill        first= 6899 max= 6899
+  entries per kill      first=  200 max=  200
+```
+
+### 24.1 The refresh must happen; the announcement does not
+
+At `MaxStackSize` with `ResetRunTime`, every application restarts the whole
+stack list. That is correct and cannot be skipped -- the buff never drains while
+the player keeps killing, so skipping the refresh would silently shorten it.
+
+The *announcement* is a different question. The client counts down on its own
+from the duration it was last given; it only needs to hear about a refresh it
+can no longer infer. `_status_refresh_is_due` therefore announces a capped
+refresh at most once per second per effect, while the server state is refreshed
+on every application as before:
+
+```python
+STATUS_REFRESH_ANNOUNCE_INTERVAL_SECONDS = 1.0
+```
+
+The client display can lag the true expiry by at most one interval.
+
+### 24.2 Measured on the real saved character
+
+250 kills at 20/s -- the `!stress 250` shape -- through
+`tools/probe_status_kill_body_from_save.py`:
+
+| | bytes | datagrams | kills that sent anything |
+| --- | ---: | ---: | ---: |
+| before | 1 724 750 | 1400 | 250 |
+| after | 124 182 | 101 | 18 |
+
+Every one of those 250 messages used to be a 6-datagram split on the
+reliable-ordered channel. 14x less traffic and 14x fewer ordered datagrams for
+the same gameplay, with the buff duration unchanged.
+
+### 24.3 A saved surplus is trimmed on load
+
+The write side no longer produces surplus copies (§22, §23.1), but a character
+saved with them keeps them forever, and every copy costs a wire entry whenever
+its effect is refreshed. `trim_status_effect_stacks` runs once per map
+initialization, before the expiries are rebased, and keeps at most
+`MaxStackSize` instances per effect -- the highest instance ids, which are the
+most recently applied stacks:
+
+```
+[StatusEffect] trimmed 99 saved instance(s) above MaxStackSize for 'character-200000017' (232 -> 133)
+```
+
+A healthy save is returned unchanged: the belt and ring bonuses in §24 are at
+the cap, not above it, so this character is not trimmed. The guard exists for
+the `sb_mounts_*` / `sb_pets_*` class of accumulation, which is authored
+`MaxStackSize` 1 and really did hold ten and five copies.
+
+## 25. The kill body is gone; the guard was the next log flood (2026-12-04, ninth pass)
+
+The 08:09 startup log contains **no** `[RakNet] split oversized reliable
+'item-set-kill'` line at all. The §24 interval gate holds: a full hub entry, a
+map handoff and a fight in `h0006_valley_dun` produced zero split bodies.
+
+`repeated=3757x100,3759x100` still appears, but only twice and both times from
+`local-player-initialization-split-31/194` -- the one-time 290-entry status
+snapshot inside the 233 765-byte `0x85` initialization batch. That is the map
+entry, not a kill.
+
+### 25.1 One guard line per status body
+
+With the kill body fixed, the next most frequent line in the log was the guard
+itself:
+
+```
+[08:09:55.053] [StatusEffectWireGuard] bodies=1 effects=1 clamped=1 ... effect_ids=3805
+[08:09:55.053] [StatusEffectWireGuard] bodies=1 effects=1 clamped=1 ... effect_ids=3805
+[08:09:55.067] [StatusEffectWireGuard] bodies=3 effects=3 clamped=3 ...
+[08:09:55.067] [StatusEffectWireGuard] bodies=1 ... effect_ids=3375
+[08:09:55.068] [StatusEffectWireGuard] bodies=1 ... effect_ids=3567
+[08:09:55.068] [StatusEffectWireGuard] bodies=1 ... effect_ids=3807
+[08:09:56.049] [StatusEffectWireGuard] bodies=1 ... effect_ids=3375
+[08:09:56.049] [StatusEffectWireGuard] bodies=1 ... effect_ids=3567
+[08:09:56.049] [StatusEffectWireGuard] bodies=1 ... effect_ids=3567
+[08:09:56.050] [StatusEffectWireGuard] bodies=1 ... effect_ids=3375
+```
+
+Ten lines in one second of ordinary fighting. A level-55 character trips the
+causer-level clamp on *every* effect, so `clamped=1` is true for every body --
+and the guard emitted whenever `clamped` was non-zero. Each emission also
+appended to `data/diagnostics/status-effect-causer-level.log`, opening and
+closing the file per line.
+
+Bodies that only clamped are now merged into a rolling report and emitted once
+per `_WIRE_GUARD_REPORT_SECONDS` (5 s):
+
+| | lines for 10 clamped bodies |
+| --- | ---: |
+| before (per body) | 10 |
+| after (rolling window) | 1 |
+
+A body that names one effect more than `_WIRE_GUARD_REPEAT_THRESHOLD` times is
+still emitted immediately and keeps its own counters, because that is the
+signal the guard exists for. `[StatusEffectWireGuard]` counts therefore now
+read as "bodies over the last window" rather than "bodies in one command".
+
+### 25.2 The `[Init]` breakdown did not add up
+
+`'h0001_hub' initialization took 866ms [world=76ms, build=96ms, ... send=28ms]`
+accounts for 200 ms of 866 ms. `'h0006_valley_dun'` accounts for 330 ms of
+629 ms. The unmeasured remainder is the state resolution that runs *before*
+the world load and the follow-up block that runs *after* `send`.
+
+Four phases were added so the next log answers where the time went:
+
+| phase | covers |
+| --- | --- |
+| `state` | saved character to resolved session: dungeon instance, inventory rekey, talents, persistent effects, vitals, respawn state |
+| `followups` | initialization follow-ups, town-rest vitals, consumable/talent-cooldown timers, summary |
+| `persist` | `_persist_gameplay_session(flush=True)` |
+| `entry` | the post-`PlayerReady` block: equipment skins, event spawns, presence, map-entered hooks, loot visibility |
+
+Nothing about the order or the work changed -- only what gets a clock. The
+state-resolution block moved into `_resolve_initialization_state` so it could
+be wrapped; the follow-up block into a local `send_followups`.
+
+### 25.3 `DSO_NPC_TRACE` is on, and it is not free
+
+Every map entry prints the full `enabled_sets=[...]` (roughly 400 integers),
+the `QuestLogInfo` line (about 250 quests), and the decorated `NPCInfo` table
+-- four multi-kilobyte lines on `h0001_hub`, and the first two again on every
+`NPCRequest` during play (twice within 30 ms at 08:09:53.140 and 08:09:53.169).
+This is a debug switch, not a normal-play setting. Turn it off with
+`DSO_NPC_TRACE=0` when collecting a performance log, or the log measures the
+tracer.
+
+## 26. `state` split, and the two sites the stress fight actually burns (2026-12-04, tenth pass)
+
+The 08:17 log ended with one open question: `[Init]` reported
+`state=596ms` for `a0200_kingscity` and nothing inside it. Section 25 added
+the phase to the line; this pass adds the nine calls inside it, and the 08:46
+log -- the first run with the new line, `DSO_NPC_TRACE` still on -- answers
+the question and raises a bigger one about combat.
+
+### 26.1 `state` was 320 ms of inventory, once
+
+```
+[Init] 'h0001_hub'       901ms [state=389ms, state.inventory=320ms, state.effects=41ms,
+                               state.vitals=17ms, state.respawn=3ms, ...]
+[Init] 'h0006_valley_dun' 658ms [state=42ms,  state.inventory=18ms,  state.effects=6ms, ...]
+```
+
+Same character, same 243 items, one map apart. So the cost is not the item
+count: the first entry of a session pays a one-off repair, the second one
+does not. `state.inventory` now records a timestamp at each of its twelve
+passes and the `[Init]` line prints the ones over 5 ms, so the next log names
+the pass instead of the phase.
+
+Two of those passes were already removable and are gone:
+
+* `encode_bootstrap_inventory_info` + `decode_inventory_info` built and
+  decoded a starter inventory on **every** entry, and both branches that can
+  follow (`route_inventory`, `persisted_state.inventory`) overwrite it. It is
+  now only built when neither exists -- 2-6 ms and two static queries per
+  entry.
+* `repair_skin_source_inventory` ran a three-way join between
+  `_Template_EquipmentSkin` and two roles of `_Template_Item` on every entry.
+  The join depends only on the database and the class, so it is cached
+  against the database revision: 3.3 ms -> 0.02 ms.
+
+Warm `state.inventory` measured 43.9 ms before this pass and 9.2 ms after.
+
+### 26.2 The stress fight is one stat lookup, not the wire
+
+`[Hotspots] 131 samples over 2.0s after monster tick at 4.8/s` during the
+250-mob stress test:
+
+```
+ 50.4%  gameplay-deadline  gameplay/group_talents.py group_talent_effect_ids
+                       <- services/monster_combat.py:2227 _active_skill_modifier_sources
+ 41.2%  outbound          runtime/outbound.py _drain
+ 30.5%  udp-dispatcher    runtime/udp_dispatcher.py _run_loop
+ 20.6%  gameplay-deadline  persistence/static_schema_compat.py columns <- :146 table_exists
+  9.9%  gameplay-deadline  persistence/static_schema_compat.py prepare_legacy_map_views <- readonly_db.py:41 connect
+  9.2%  gameplay-ingress   local_combat_state.py _load_victim_status_effects_uncached
+```
+
+`_active_skill_modifier_sources` calls `group_talent_effect_ids` for every
+damage event while no group member is within 20 m -- which is every hit of a
+solo fight. The catalog was already `lru_cache`d; only its key was being
+rebuilt, with `Path.resolve()` plus `stat()`, on each call: **66.9 us**. It now
+takes the key from `runtime/file_revisions.py`, the same table the other
+content loaders use, and measures **1.56 us** -- 43x, and 641 000 calls/s.
+
+The two schema sites are the same story one level down. `PRAGMA table_info`
+re-parses the CREATE statement per call: 12 us for a 4-column view, 46 us for
+`_Template_MapConfig`, 106 us for the 98-column `_Template_Monster`. A static
+database's schema cannot change while a connection is open, so `columns()`
+memoises per connection (`attach_schema_memo`), and both shared-connection
+registries -- `read_only_connection` and `readonly_db.connect` -- attach one.
+`readonly_db.connect` also keyed its cache by the path *as given*, so the
+same file opened through a `Path` and through a `str` produced two
+connections that each paid `prepare_legacy_map_views`; `os.fspath` collapses
+them for free.
+
+Measured: `columns('_Template_MapConfig')` 41.1 us -> 0.21 us, and a cold
+`h0006_valley_dun` encounter build 719 -> 688 statements.
+
+### 26.3 A prewarm must not compete with a map entry
+
+The 08:17 entry reported `build=408ms/cpu=203ms` and `world=141ms/cpu=78ms`
+while `dso-prewarm-h0006_valley_dun` held 29% of the process: about 270 ms of
+a 1592 ms entry went to waiting for a build of a map nobody was in yet. An
+A/B on this machine (a cold `h0006_valley_dun` build on a daemon thread, a
+GIL-bound loop on the main thread) puts the foreground cost at **x2.07 median
+and a 153 ms tail on a 0.17 ms operation**.
+
+`_prewarm_map_encounter` now takes a process-wide build lock (one prewarm at
+a time -- two of them halve each other and neither is ready in time) and
+waits for `wait_for_initialization_idle`, which is fed by
+`begin_initialization_window`/`end_initialization_window` around every entry.
+Both waits are bounded at 5 s and the build then runs anyway, because a
+prewarm that never runs hands the whole build back to the entry it exists to
+spare.
+
+### 26.4 What the log still says
+
+* `[Progression] kill XP waited 742 ms; backlog=12` and
+  `input queue wait p95 270.11 n=502` are the 250-mob kill burst, not the
+  entry: 250 deaths resolve their rewards on the progression worker.
+* `[LocationEffectWireGuard]` prints up to six lines per aura per second,
+  each appending to `data/diagnostics/`. Same class of flood as the status
+  guard in section 25.1, and the same fix applies if it shows up again.
+* `state.inventory` on a first entry is still unexplained. The new pass
+  labels are there to name it.
+
+## 27. The taunt scan was quadratic, and `columns` was not (2026-12-04, eleventh pass)
+
+The 08:55 log is the first one produced with section 26's code. It shows the
+previous pass landing and hands over the next site:
+
+```
+ 56.8%  dso-monsters-60630   (whole thread)
+ 14.2%  dso-monsters-60630  gameplay/local_combat_state.py
+                            _monster_mind_control_taunt_radius <- :12595 advance_monsters
+  8.0%  dso-monsters-60630  gameplay/local_combat_state.py
+                            _active_monster_modifier_sources <- :10525 _active_mind_control_effect
+  4.3%  dso-monsters-60630  gameplay/local_combat_state.py
+                            _active_mind_control_effect <- :10564 _monster_mind_control_taunt_radius
+ 13.0%  dso-monsters-60630  persistence/static_schema_compat.py columns <- table_exists
+```
+
+`group_talent_effect_ids` is gone from the list (it was 50.4%), and
+`input 0x00e9` p95 fell from 625.29 ms to **0.81 ms**. The two new lines are
+one site counted twice: the taunt scan asks "can this actor pull the pack onto
+itself" for *every* actor, from inside the loop over *every* actor. A 250
+monster pull is 62 500 verdicts per tick, and each one re-parses that actor's
+status programs.
+
+### 27.1 One verdict per actor per tick
+
+The answer is a property of the effects, not of the geometry, so it does not
+change while the tick walks. `advance_monsters` now resolves the set once,
+before the loop:
+
+```python
+mind_controlled_ids = frozenset(
+    other for other in self.living_actor_ids
+    if self._monster_is_mind_controlled(other, now=current_time)
+)
+taunt_radius_by_actor = { ... }   # only for the mind-controlled ones
+```
+
+and the per-actor scan becomes a loop over that map, which is empty in an
+ordinary fight. The scan also computed each pair's distance twice (once for
+the tuple, once for the filter); it now computes it once.
+
+The memo behind those two calls is keyed by the tick's own clock, so
+`advance_monsters` and `maybe_start_monster_attacks` -- which share one `now`
+per tick -- resolve each actor once between them. A tick applies its own
+effects before it moves anything, so every write path drops the verdict for
+that actor (`_forget_control_verdict`): recording an effect, expiring one,
+resetting a monster, expiring a summon.
+
+Measured on this machine, 252 living actors, 60 ticks, one `advance_monsters`
+call per tick:
+
+| | median | p95 | max |
+|---|---|---|---|
+| before | 30.513 ms | 32.782 ms | 41.909 ms |
+| after | 12.742 ms | 15.053 ms | 26.394 ms |
+
+At 25 Hz the tick budget is 40 ms, so the pull went from leaving 9 ms for
+everything else to leaving 27 ms. `tools/probe_columns_callers.py` is the
+companion diagnostic; the bench shape is in section 26's probes.
+
+### 27.2 `columns` is not a per-tick cost, and the log overstated it
+
+The 13.0% share survives in the log but does not reproduce. Counting every
+`columns()` call on a faithful stress shape (252 actors, 20 ticks of
+`advance_monsters` plus `maybe_start_monster_attacks`, then 50 monster loads)
+gives **zero**. The only calls in an encounter build are:
+
+```
+       32  hit   local_monster_state.py:1650 _load_monster_template_values
+       22  miss  static_schema_compat.py:172 table_exists <- :285 prepare_legacy_map_views
+```
+
+and those 22 are `prepare_legacy_map_views`' own two probes on each new
+connection -- they run *before* the memo can be attached, because the memo is
+only sound once the temp views exist. A 13% sampled share from a function that
+runs 22 times per connection is one burst inside the sample window, most
+likely the `!stress 250` spawn or a concurrent build, not a recurring cost.
+Nothing was changed for it.
+
+### 27.3 `state.inventory.skins` is first-touch I/O, not the join
+
+The 08:55 entry reported `state.inventory=287ms` with
+`state.inventory.skins=266ms`, on an entry that also reported
+`state.inventory=17ms` for the next map. With the sub-phase labels in place
+the same call measures:
+
+| pass | cold | warm |
+|---|---|---|
+| `inventory.start` | 22.3 ms | 5.8 ms |
+| `inventory.loot_cache` | 41.8 ms | 0.0 ms |
+| `inventory.skins` | 3.3 ms | 0.0 ms |
+
+The skin join itself is 3.3 ms cold and 0.0 ms warm; the 266 ms in the log is
+the first read of a large static database from disk, paid by whichever phase
+touches it first. `loot_cache` and `effects` (85 ms) pay the same bill in this
+run. There is nothing to optimise in the code path, and the labels now say so.
+
+### 27.4 What the next log should settle
+
+* Whether `input queue wait` p95 follows the tick cost down. It was 226.01 ms
+  with the old scan; the tick it waits on is now 2.4x cheaper.
+* `progression job` p95 went 59.91 -> 222.03 between the two logs. That is
+  backlog from 250 deaths resolving rewards on one worker, not the tick, and
+  it is the next thing to measure if the kill burst still lags.

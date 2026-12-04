@@ -253,6 +253,13 @@ class MonsterCombatService(
         resolutions = []
         killed_monsters = []
         with combat.lock:
+            # Index the periodic status damage by owner once. Scanning the
+            # whole table for every actor made the GM kill quadratic in the
+            # map population, which is exactly the stress case this command
+            # exists for (250 spawned monsters).
+            status_damage_by_actor: dict[int, list] = {}
+            for key in combat.monster_status_damage:
+                status_damage_by_actor.setdefault(int(key[0]), []).append(key)
             for actor_id in combat.alive_actor_ids:
                 monster = combat.monsters[actor_id]
                 if str(monster.template_id).casefold().startswith("damage_doll"):
@@ -263,9 +270,8 @@ class MonsterCombatService(
                 combat.monster_health[actor_id] = 0
                 combat.pending_monster_attacks.pop(actor_id, None)
                 combat.monster_status_effects.pop(actor_id, None)
-                for key in tuple(combat.monster_status_damage):
-                    if int(key[0]) == int(actor_id):
-                        combat.monster_status_damage.pop(key, None)
+                for key in status_damage_by_actor.pop(int(actor_id), ()):
+                    combat.monster_status_damage.pop(key, None)
                 combat.monster_target_actor_ids.pop(actor_id, None)
                 resolutions.append(DamageResolution(
                     target_actor_id=int(actor_id),

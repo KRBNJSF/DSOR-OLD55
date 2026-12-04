@@ -2110,6 +2110,17 @@ class LocalCombatState:
         # per actor becomes visible on densely populated event maps.
         self._monster_action_lock_cache_at: float | None = None
         self._monster_action_lock_cache: dict[int, str | None] = {}
+        # The taunt scan asks every actor about every other actor, so a 250
+        # monster pull re-parses the same status programs 62 500 times in one
+        # tick. The verdict only changes when the actor's effects change, so
+        # one answer per actor per tick is enough; the caches are stamped with
+        # the tick's own clock and dropped the moment an effect is recorded.
+        self._mind_control_cache_at: float | None = None
+        self._mind_control_effect_cache: dict[
+            int, VictimStatusEffectDefinition | None
+        ] = {}
+        self._taunt_radius_cache_at: float | None = None
+        self._taunt_radius_cache: dict[int, float] = {}
         # Simulation heartbeat. A client-visible freeze has to be attributed
         # to either "the simulation stopped producing" or "it produced and the
         # client never showed it", and only a running count separates them.
@@ -2769,6 +2780,7 @@ class LocalCombatState:
             self.monsters[actor_id] = combatant
             self.monster_health[actor_id] = combatant.maximum_health
             self.monster_status_effects[actor_id] = {}
+            self._forget_control_verdict(actor_id)
             self.monster_positions[actor_id] = combatant.position
             try:
                 navigation_ground = self.encounter.navigation.project_position(
@@ -2935,6 +2947,7 @@ class LocalCombatState:
                 monster = self.monsters[actor_id]
                 self.monster_health[actor_id] = monster.maximum_health
                 self.monster_status_effects[actor_id].clear()
+                self._forget_control_verdict(actor_id)
                 self.monster_status_immunities.pop(actor_id, None)
                 self.monster_positions[actor_id] = monster.position
                 self.monster_yaws[actor_id] = self._monster_spawn_yaws.get(actor_id, 0.0)
@@ -7180,6 +7193,7 @@ class LocalCombatState:
         self.monster_status_effects.pop(actor_id, None)
         self.monster_status_immunities.pop(actor_id, None)
         self._monster_action_lock_cache.pop(actor_id, None)
+        self._forget_control_verdict(actor_id)
         for key in tuple(self.monster_status_damage):
             if key[0] == actor_id:
                 self.monster_status_damage.pop(key, None)
@@ -10381,8 +10395,10 @@ class LocalCombatState:
                 self.monster_status_damage.pop(
                     (actor_id, resource_id), None
                 )
+                self._forget_control_verdict(actor_id)
         if not active:
             self.monster_status_effects.pop(actor_id, None)
+            self._forget_control_verdict(actor_id)
             return ()
         return tuple(definition for definition, _expires_at in active.values())
 
@@ -10489,6 +10505,18 @@ class LocalCombatState:
         self._monster_action_lock_cache[actor_id] = reason
         return reason
 
+    def _forget_control_verdict(self, actor_id: int) -> None:
+        """Drop the per-tick mind-control and taunt verdict for one actor.
+
+        The memo above is keyed by the tick clock, and a tick applies its own
+        effects before it moves anything, so a verdict computed before the
+        effect landed would otherwise survive to the end of that tick.
+        """
+
+        actor_id = int(actor_id)
+        self._mind_control_effect_cache.pop(actor_id, None)
+        self._taunt_radius_cache.pop(actor_id, None)
+
     def _record_control_transition(
         self, actor_id: int, reason: str | None
     ) -> None:
@@ -10522,8 +10550,28 @@ class LocalCombatState:
     def _active_mind_control_effect(
         self, actor_id: int, *, now: float | None = None
     ) -> VictimStatusEffectDefinition | None:
+        if now is None:
+            # No tick clock to key the memo on: the answer is only valid for
+            # this instant, so resolve it for this instant.
+            return self._resolve_mind_control_effect(
+                actor_id, time.perf_counter()
+            )
+        current_time = float(now)
+        if self._mind_control_cache_at != current_time:
+            self._mind_control_cache_at = current_time
+            self._mind_control_effect_cache.clear()
+        actor_id = int(actor_id)
+        if actor_id in self._mind_control_effect_cache:
+            return self._mind_control_effect_cache[actor_id]
+        effect = self._resolve_mind_control_effect(actor_id, current_time)
+        self._mind_control_effect_cache[actor_id] = effect
+        return effect
+
+    def _resolve_mind_control_effect(
+        self, actor_id: int, current_time: float
+    ) -> VictimStatusEffectDefinition | None:
         for effect in self._active_monster_modifier_sources(
-            actor_id, now=now
+            actor_id, now=current_time
         ):
             if effect.resource_id.casefold() in {
                 "skill_mindcontrol_effect",
@@ -10561,10 +10609,27 @@ class LocalCombatState:
     def _monster_mind_control_taunt_radius(
         self, actor_id: int, *, now: float | None = None
     ) -> float:
-        controlled = self._active_mind_control_effect(actor_id, now=now)
+        if now is None:
+            return self._resolve_taunt_radius(actor_id, time.perf_counter())
+        current_time = float(now)
+        if self._taunt_radius_cache_at != current_time:
+            self._taunt_radius_cache_at = current_time
+            self._taunt_radius_cache.clear()
+        actor_id = int(actor_id)
+        cached = self._taunt_radius_cache.get(actor_id)
+        if cached is not None:
+            return cached
+        radius = self._resolve_taunt_radius(actor_id, current_time)
+        self._taunt_radius_cache[actor_id] = radius
+        return radius
+
+    def _resolve_taunt_radius(self, actor_id: int, current_time: float) -> float:
+        controlled = self._active_mind_control_effect(
+            actor_id, now=current_time
+        )
         if controlled is None:
             return 0.0
-        authored = self._actor_taunt_aura_radius(actor_id, now=now)
+        authored = self._actor_taunt_aura_radius(actor_id, now=current_time)
         if authored > 0.0:
             return authored
         if controlled.resource_id.casefold() in {
@@ -10740,6 +10805,7 @@ class LocalCombatState:
         critical_damage_multiplier: float = 2.0,
     ) -> None:
         active = self.monster_status_effects.setdefault(int(actor_id), {})
+        self._forget_control_verdict(actor_id)
         expanded: list[VictimStatusEffectDefinition] = []
         for definition in definitions:
             expanded.append(definition)
@@ -12450,6 +12516,31 @@ class LocalCombatState:
             actors = actors[cursor:] + actors[:cursor]
             self._route_actor_cursor = (cursor + 2) % len(actors)
         viewer_position = player_position
+        # Which actors are mind controlled, and which of those can pull a pack
+        # onto themselves, is a property of the effects, not of the geometry,
+        # so it is resolved once per tick instead of once per pair. On a 250
+        # monster pull the per-pair form asked this question 62 500 times a
+        # tick and re-parsed every actor's status programs each time.
+        mind_controlled_ids = frozenset(
+            other
+            for other in self.living_actor_ids
+            if self._monster_is_mind_controlled(other, now=current_time)
+        )
+        # Sorted once for the whole tick: ``living_actor_ids`` rebuilds a
+        # sorted tuple on every access, and the per-pair scan below used to
+        # read it once per actor. Nothing dies inside this loop, so the
+        # membership is fixed for the tick.
+        living_ids = self.living_actor_ids
+        taunt_radius_by_actor = {}
+        if mind_controlled_ids:
+            for other in mind_controlled_ids:
+                if other not in self.monster_positions:
+                    continue
+                radius = self._monster_mind_control_taunt_radius(
+                    other, now=current_time
+                )
+                if radius > 0.0:
+                    taunt_radius_by_actor[other] = radius
         for actor_id in actors:
             # Each actor's own target below (a viewer, or the monster a mind
             # controlled one turns on) must not leak into the next actor's.
@@ -12557,7 +12648,7 @@ class LocalCombatState:
                                 previous_yaw, False, int(server_tick) & 0xFFFFFFFF))
                         occupied.append(start)
                         continue
-            if self._monster_is_mind_controlled(actor_id, now=current_time):
+            if actor_id in mind_controlled_ids:
                 # Mind control turns it against its own kind for the effect's
                 # 10 s: it walks to the nearest uncontrolled monster within its
                 # aggro range (maybe_start_monster_attacks already retargets
@@ -12566,12 +12657,10 @@ class LocalCombatState:
                 reach = max(1.0, float(monster.aggro_range))
                 enemies = sorted(
                     (self._distance(start, self.monster_positions[other]), other)
-                    for other in self.living_actor_ids
+                    for other in living_ids
                     if other != actor_id
                     and other in self.monster_positions
-                    and not self._monster_is_mind_controlled(
-                        other, now=current_time
-                    )
+                    and other not in mind_controlled_ids
                 )
                 enemies = [entry for entry in enemies if entry[0] <= reach]
                 if not enemies:
@@ -12586,15 +12675,16 @@ class LocalCombatState:
                 player_position = self.monster_positions[enemies[0][1]]
                 direct_distance = enemies[0][0]
                 player_home_distance = self._distance(player_position, home)
-            else:
-                taunted_targets = [
-                    (self._distance(start, self.monster_positions[other]), other)
-                    for other in self.living_actor_ids
-                    if other != actor_id
-                    and other in self.monster_positions
-                    and (taunt_r := self._monster_mind_control_taunt_radius(other, now=current_time)) > 0.0
-                    and self._distance(start, self.monster_positions[other]) <= taunt_r
-                ]
+            elif taunt_radius_by_actor:
+                taunted_targets = []
+                for other, taunt_r in taunt_radius_by_actor.items():
+                    if other == actor_id:
+                        continue
+                    taunted_distance = self._distance(
+                        start, self.monster_positions[other]
+                    )
+                    if taunted_distance <= taunt_r:
+                        taunted_targets.append((taunted_distance, other))
                 if taunted_targets:
                     taunted_dist, taunted_id = min(taunted_targets)
                     player_position = self.monster_positions[taunted_id]
@@ -16522,6 +16612,7 @@ class LocalCombatState:
                 skill_index=pending.skill_index,
             )
         self._monster_action_lock_cache.pop(int(monster.actor_id), None)
+        self._forget_control_verdict(monster.actor_id)
         disabled = self._monster_action_lock_reason(
             monster.actor_id, now=current_time
         ) is not None

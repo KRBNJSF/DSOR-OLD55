@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 import sqlite3
 
-from dso_server.runtime import resident_content
+from dso_server.runtime import file_revisions, resident_content
 from dso_server.protocol.inventory_codec import (
     InventoryInfo,
     R225_MAX_BANK_STORAGE_SLOTS,
@@ -46,23 +47,22 @@ def load_skin_unlock_customizations(
     )
 
 
-def repair_skin_source_inventory(
-    inventory: InventoryInfo,
-    *,
-    static_database_path: str | Path,
-    class_name: str,
-) -> InventoryInfo:
-    """Remove invalid source records from older unlock attempts.
+@lru_cache(maxsize=16)
+def _skin_source_templates(
+    path: str, mtime_ns: int, size: int, class_name: str,
+) -> frozenset[str]:
+    """Item templates that a class's visible skins resolve to.
 
-    Every item in InventoryInfo needs a concrete equipment or storage slot.
-    Previous attempts expanded the bank beyond the native limit and later
-    left some source records unallocated; both shapes crash the client while
-    processing inventory setup.
+    A three-way join between ``_Template_EquipmentSkin`` and two
+    ``_Template_Item`` roles: 14 ms of every map entry, for a character whose
+    skins were already repaired by the previous entry. The answer depends only
+    on the database and the class, so it is cached against the database
+    revision the way the other content loaders are.
     """
 
-    class_name = str(class_name).strip().lower()
+    del mtime_ns, size
     database = sqlite3.connect(
-        resident_content.resolved(static_database_path).as_uri() + "?mode=ro",
+        resident_content.resolved(path).as_uri() + "?mode=ro",
         uri=True,
     )
     try:
@@ -82,8 +82,31 @@ def repair_skin_source_inventory(
         ).fetchall()
     finally:
         database.close()
+    return frozenset(str(row[2]) for row in rows if row[2])
 
-    source_templates = {str(row[2]) for row in rows if row[2]}
+
+def repair_skin_source_inventory(
+    inventory: InventoryInfo,
+    *,
+    static_database_path: str | Path,
+    class_name: str,
+) -> InventoryInfo:
+    """Remove invalid source records from older unlock attempts.
+
+    Every item in InventoryInfo needs a concrete equipment or storage slot.
+    Previous attempts expanded the bank beyond the native limit and later
+    left some source records unallocated; both shapes crash the client while
+    processing inventory setup.
+    """
+
+    class_name = str(class_name).strip().lower()
+    revision = file_revisions.observed_revision(static_database_path)
+    if revision is None:
+        source_templates = frozenset()
+    else:
+        source_templates = _skin_source_templates(
+            str(static_database_path), *revision, class_name,
+        )
     # Earlier builds omitted the five base slots and capped the bank at 135,
     # leaving Box VII's last row disabled. Promote that old maximum in saved
     # inventories, then keep other purchased capacities within the native cap.

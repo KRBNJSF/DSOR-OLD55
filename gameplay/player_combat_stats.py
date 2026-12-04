@@ -21,6 +21,8 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import sqlite3
+
+from dso_server.persistence.static_schema_compat import read_only_connection
 import threading
 import time
 
@@ -425,7 +427,13 @@ def _plain_enchantment_ids(value: object) -> tuple[str, ...]:
 
 
 def _open_read_only(path: Path) -> sqlite3.Connection:
-    database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    """A reused read-only connection; see ``read_only_connection``.
+
+    A bare connection per call makes every statement re-read the schema, which
+    is measurable whenever a loader runs several queries over one database.
+    """
+
+    database = read_only_connection(path)
     database.row_factory = sqlite3.Row
     return database
 

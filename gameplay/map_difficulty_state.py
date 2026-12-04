@@ -158,8 +158,12 @@ class MapAccessSelection:
 
 
 def _open_read_only(path: str | Path) -> sqlite3.Connection:
-    path = Path(path)
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    """A reused read-only connection; see ``compat.read_only_connection``.
+
+    A bare connection per call makes every statement re-read the schema.
+    """
+
+    return compat.read_only_connection(Path(path))
 
 
 def is_concrete_map_access(

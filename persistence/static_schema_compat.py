@@ -24,7 +24,10 @@ change of meaning rather than of spelling.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import threading
+from pathlib import Path
 
 __all__ = [
     "columns",
@@ -33,6 +36,9 @@ __all__ = [
     "has_columns",
     "map_template_query",
     "map_template_row_query",
+    "prepare_legacy_map_views",
+    "connect_with_legacy_maps",
+    "read_only_connection",
 ]
 
 # ``_Template_MapConfig`` is the legacy ancestor of ``_Template_MapTemplate``.
@@ -89,13 +95,75 @@ def _legacy_area_type_sql() -> str:
     )
 
 
+# ``PRAGMA table_info`` re-parses the CREATE statement on every call: 12 us for
+# a 4-column view, 46 us for the 34-column ``_Template_MapConfig`` and 106 us
+# for the 98-column ``_Template_Monster``. The 08:46 stress log put
+# ``columns <- table_exists`` at 20.6% of the gameplay-deadline thread while
+# 250 monsters fought, and the answer it kept recomputing is a constant: a
+# static database's schema cannot change while a connection is open.
+#
+# ``sqlite3.Connection`` carries no attribute dictionary and cannot be weakly
+# referenced, so the memo lives beside the connection in a registry keyed by
+# ``id()`` that also stores the connection. Holding the connection is what
+# makes the key sound: an id can never be matched to a different object while
+# its entry keeps the original alive. Only long-lived shared connections are
+# registered (``read_only_connection`` and ``readonly_db.connect``); a
+# connection opened for one query keeps paying the PRAGMA, which is the price
+# of never answering from a memo that belongs to a different database.
+_MEMOS: dict[int, tuple[sqlite3.Connection, dict]] = {}
+_MEMOS_LOCK = threading.Lock()
+
+
+def attach_schema_memo(connection: sqlite3.Connection) -> None:
+    """Memoise :func:`columns` for a connection that outlives one query.
+
+    Call this only after any DDL the connection needs has run -- for the
+    static database that is ``prepare_legacy_map_views`` -- and pair it with
+    :func:`forget_schema_memo` when the connection is closed.
+    """
+
+    with _MEMOS_LOCK:
+        _MEMOS[id(connection)] = (connection, {})
+
+
+def forget_schema_memo(connection: sqlite3.Connection) -> None:
+    """Stop memoising :func:`columns` for ``connection``."""
+
+    with _MEMOS_LOCK:
+        _MEMOS.pop(id(connection), None)
+
+
+def _schema_memo(connection: sqlite3.Connection) -> dict | None:
+    """The column memo owned by ``connection``, if it has one."""
+
+    with _MEMOS_LOCK:
+        entry = _MEMOS.get(id(connection))
+    if entry is None or entry[0] is not connection:
+        return None
+    return entry[1]
+
+
+def _forget_columns(connection: sqlite3.Connection) -> None:
+    """Drop ``connection``'s memo, for callers that change its schema."""
+
+    forget_schema_memo(connection)
+
+
 def columns(connection: sqlite3.Connection, table: str) -> frozenset[str]:
     """Column names of ``table``, or an empty set when it does not exist."""
 
+    memo = _schema_memo(connection)
+    if memo is not None:
+        cached = memo.get(table)
+        if cached is not None:
+            return cached
     # PRAGMA cannot be parameterised, and the table names here are module-level
     # literals rather than anything reaching this from a client.
     rows = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
-    return frozenset(str(row[1]) for row in rows)
+    present = frozenset(str(row[1]) for row in rows)
+    if memo is not None:
+        memo[table] = present
+    return present
 
 
 def table_exists(connection: sqlite3.Connection, table: str) -> bool:
@@ -216,6 +284,10 @@ def prepare_legacy_map_views(connection: sqlite3.Connection) -> sqlite3.Connecti
     """
     if table_exists(connection, MAP_TEMPLATE_TABLE) or not table_exists(connection, MAP_CONFIG_TABLE):
         return connection
+    # This is the only DDL any static connection ever sees, and it lands
+    # between the two probes above and the first content query. Drop any memo
+    # so a view cannot be reported absent by an answer given before it existed.
+    _forget_columns(connection)
     connection.execute("""
         CREATE TEMP VIEW IF NOT EXISTS _Template_MapAccessGroup AS
         SELECT rowid AS rowid, Id,
@@ -243,3 +315,69 @@ def connect_with_legacy_maps(database, *args, **kwargs):
     except Exception:
         connection.close()
         raise
+
+
+# One read-only connection per thread and database file. Per-template lookups
+# used to open their own, and every open pays prepare_legacy_map_views: two
+# PRAGMA table_info probes plus two CREATE TEMP VIEW statements. A cold
+# monster-encounter build opened 237 connections, so 1002 of the 1676
+# statements it ran were that per-open work rather than content reads.
+_READ_ONLY_CONNECTIONS = threading.local()
+_READ_ONLY_CONNECTION_LIMIT = 8
+
+
+def read_only_connection(database) -> sqlite3.Connection:
+    """A reusable read-only connection to ``database``.
+
+    The caller must treat it as read-only and must not close it: it is shared
+    by every lookup on this thread that reads the same file. The entry is
+    revalidated against the file's stat signature, so a rewritten or replaced
+    database -- which is how the fixtures swap content -- gets a fresh
+    connection instead of a stale one.
+    """
+
+    path = Path(os.fspath(database))
+    try:
+        info = path.stat()
+        signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+    except OSError:
+        signature = None
+    cache = getattr(_READ_ONLY_CONNECTIONS, "entries", None)
+    if cache is None:
+        cache = _READ_ONLY_CONNECTIONS.entries = {}
+    key = path.as_posix()
+    cached = cache.get(key)
+    if cached is not None and signature is not None and cached[0] == signature:
+        return cached[1]
+    connection = connect_with_legacy_maps(
+        f"file:{key}?mode=ro", uri=True
+    )
+    # The temp views must outlive this call. They are created in autocommit
+    # mode, but committing makes that explicit now that the connection is
+    # shared instead of discarded after a single ``with`` block.
+    connection.commit()
+    if signature is None:
+        return connection
+    if cached is not None:
+        _discard_connection(cached[1])
+    cache[key] = (signature, connection)
+    # The views already exist, so every answer this connection gives from here
+    # on is stable.
+    attach_schema_memo(connection)
+    while len(cache) > _READ_ONLY_CONNECTION_LIMIT:
+        stale_key = next(iter(cache))
+        if stale_key == key:
+            break
+        _, stale = cache.pop(stale_key)
+        _discard_connection(stale)
+    return connection
+
+
+def _discard_connection(connection: sqlite3.Connection) -> None:
+    """Close an evicted shared connection and drop its schema memo."""
+
+    forget_schema_memo(connection)
+    try:
+        connection.close()
+    except sqlite3.Error:
+        pass

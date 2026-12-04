@@ -244,6 +244,121 @@ class PlayerInitializationState:
     resource_regeneration_delay: float = 0.0
 
 
+_STATUS_STACK_TRIM_REPORT_SECONDS = 60.0
+_status_stack_trim_reported_at: dict[str, float] = {}
+
+
+# ---------------------------------------------------------------------------
+# Initialization windows
+# ---------------------------------------------------------------------------
+#
+# A map entry and a background prewarm are both CPU-bound Python in one
+# interpreter, so while both are running the GIL gives each about half its
+# turns. The 08:17 ``a0200_kingscity`` entry reported ``build=408ms`` against
+# ``cpu=203ms`` and ``world=141ms`` against ``cpu=78ms`` while
+# ``dso-prewarm-h0006_valley_dun`` held 29% of the process -- about 270 ms of
+# that entry went to waiting for a build of a map nobody was in yet.
+#
+# The entry is what the players are looking at, so it goes first: a prewarm
+# waits for any entry to finish, and only one prewarm builds at a time. Both
+# waits are bounded, because a prewarm that never runs would push the whole
+# build back onto the entry it was meant to spare.
+_PREWARM_BUILD_LOCK = threading.Lock()
+_PREWARM_QUEUE_SECONDS = 5.0
+_PREWARM_DEFER_SECONDS = 5.0
+_INITIALIZATION_GATE = threading.Condition()
+_INITIALIZATION_DEPTH = 0
+
+
+def begin_initialization_window() -> None:
+    """Mark this thread as inside a map entry, for the prewarm to yield to."""
+
+    global _INITIALIZATION_DEPTH
+    with _INITIALIZATION_GATE:
+        _INITIALIZATION_DEPTH += 1
+
+
+def end_initialization_window() -> None:
+    """Release the entry marked by :func:`begin_initialization_window`."""
+
+    global _INITIALIZATION_DEPTH
+    with _INITIALIZATION_GATE:
+        _INITIALIZATION_DEPTH = max(0, _INITIALIZATION_DEPTH - 1)
+        _INITIALIZATION_GATE.notify_all()
+
+
+def wait_for_initialization_idle(timeout: float) -> bool:
+    """Wait up to ``timeout`` for every map entry to finish.
+
+    Returns ``True`` when the process was idle, ``False`` when the deadline
+    passed with an entry still running.
+    """
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with _INITIALIZATION_GATE:
+        while _INITIALIZATION_DEPTH > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False
+            _INITIALIZATION_GATE.wait(remaining)
+        return True
+
+
+def initialization_in_flight() -> bool:
+    """Whether any map entry is currently running in this process."""
+
+    with _INITIALIZATION_GATE:
+        return _INITIALIZATION_DEPTH > 0
+
+
+def trim_status_effect_stacks(
+    effects: dict, max_stack_sizes, *, label: str,
+) -> dict:
+    """Keep at most ``MaxStackSize`` saved instances of each effect.
+
+    The replace path used to search only the runtime store, so a buff granted
+    by a map-actor-stamped producer gained one more live instance on every
+    application while the previous ones stayed alive. A saved character
+    showed the result as ten, five and three live copies of ``sb_mounts_*``
+    and ``sb_pets_*`` bonuses, all authored with ``MaxStackSize`` 1. The
+    write side no longer produces that surplus, but a character saved with it
+    keeps it until something trims it, and every copy costs a wire entry
+    whenever its effect is refreshed.
+
+    Instance ids are handed out in increasing order, so the highest ones are
+    the most recently applied stacks and those are the ones kept. A healthy
+    save is returned unchanged -- effects that legitimately stack to
+    ``MaxStackSize`` (the unique-item and sticker-book bonuses authored at
+    100 and 200) are already at or below the cap.
+    """
+
+    if not effects:
+        return effects
+    grouped: dict[int, list[int]] = {}
+    for instance_id, effect in effects.items():
+        grouped.setdefault(int(effect.effect_id), []).append(int(instance_id))
+    kept = dict(effects)
+    dropped = 0
+    for effect_id, instance_ids in grouped.items():
+        limit = max(1, int(max_stack_sizes.get(effect_id, 1)))
+        if len(instance_ids) <= limit:
+            continue
+        for instance_id in sorted(instance_ids)[:-limit]:
+            kept.pop(instance_id, None)
+            dropped += 1
+    if dropped:
+        now = time.perf_counter()
+        last = _status_stack_trim_reported_at.get(label, -1e9)
+        if now - last >= _STATUS_STACK_TRIM_REPORT_SECONDS:
+            _status_stack_trim_reported_at[label] = now
+            print(
+                f"[StatusEffect] trimmed {dropped} saved instance(s) above "
+                f"MaxStackSize for {label!r} "
+                f"({len(effects)} -> {len(kept)})"
+            )
+    return kept
+
+
 class PlayerInitializationStateService:
     """Derive and commit the session state one initialization depends on."""
 
@@ -333,13 +448,38 @@ class PlayerInitializationStateService:
         loading the map, so the work is started here and the cache is warm by
         the time gameplay command 0x006f arrives.  If it is still running,
         initialization waits on that same build instead of starting a second.
+
+        Two bounds keep that speculation from being paid for by live play:
+
+        * Only one build runs at a time. Two prewarms halve each other and
+          neither is ready in time, so the second one returns instead.
+        * A build never starts while a map entry is in progress. Both are
+          CPU-bound Python in one interpreter, so the GIL gives each of them
+          about half its turns: the 08:17 entry reported ``build=408ms``
+          against ``cpu=203ms`` and ``world=141ms`` against ``cpu=78ms`` while
+          a prewarm ran, i.e. roughly 270 ms of that entry was spent waiting
+          for a thread that was warming a map nobody was in yet.
+
+        The wait is bounded because a prewarm that never runs is how the
+        entry ends up paying the whole build itself, which is what this
+        method exists to prevent.
         """
 
         if character is None:
             return
 
         def warm() -> None:
+            if not _PREWARM_BUILD_LOCK.acquire(timeout=_PREWARM_QUEUE_SECONDS):
+                # Another map is already warming. Building a second one now
+                # would slow both down and neither would be ready in time.
+                return
             try:
+                if not wait_for_initialization_idle(_PREWARM_DEFER_SECONDS):
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] pre-warming {map_name} "
+                        f"while a map entry is still running "
+                        f"({_PREWARM_DEFER_SECONDS:.0f}s)"
+                    )
                 account_store = getattr(self, 'account_store', None)
                 persisted_state = (
                     account_store.get(
@@ -380,6 +520,8 @@ class PlayerInitializationStateService:
                     f"[{GAMEPLAY_SERVICE_NAME}] could not pre-warm "
                     f"{map_name}: {type(exc).__name__}: {exc}"
                 )
+            finally:
+                _PREWARM_BUILD_LOCK.release()
 
         threading.Thread(
             target=warm,
@@ -623,23 +765,27 @@ class PlayerInitializationStateService:
 
     def _resolve_initialization_inventory(
             self, state: PlayerInitializationState,
-            session: Session | None = None) -> None:
-        """Bootstrap, restore, repair and rekey the local player's inventory."""
+            session: Session | None = None,
+            phases: dict | None = None) -> None:
+        """Bootstrap, restore, repair and rekey the local player's inventory.
 
+        ``phases`` receives one timing per repair pass, but only the passes
+        worth naming: the 08:46 log reported ``state.inventory=320ms`` on the
+        first entry of a session and 18 ms on the second, which says the cost
+        is a one-off repair rather than the item count. Twelve labels would
+        bury the answer, so the caller keeps the ones over 5 ms.
+        """
+
+        marks: list[tuple[str, float]] = []
+
+        def mark(label: str) -> None:
+            if phases is not None:
+                marks.append((label, time.perf_counter()))
+
+        mark("start")
         character = state.character
         persisted_state = state.persisted_state
         actor_id = state.local_actor_id
-        # An equipment allocation (InventoryAllocation type 1) is the native
-        # client trigger for RebuildInventoryUI.  That event constructs the
-        # complete FixedArray<UI::Slot> before InventoryWidget can be opened.
-        # This command is serialized from typed data and does not replay the
-        # captured character's inventory.
-        inventory_packet, inventory_bits = encode_bootstrap_inventory_info(
-            actor_id=actor_id,
-            class_name=CLASS_NAMES[int(character.class_id)],
-            item_level=max(1, int(character.level)),
-        )
-        inventory = decode_inventory_info(inventory_packet, inventory_bits)
         route_inventory = getattr(character, "route_inventory", None)
         if isinstance(route_inventory, InventoryInfo):
             inventory = copy.deepcopy(route_inventory)
@@ -647,12 +793,31 @@ class PlayerInitializationStateService:
         elif persisted_state is not None:
             inventory = copy.deepcopy(persisted_state.inventory)
             inventory.actor_id = actor_id
+        else:
+            # An equipment allocation (InventoryAllocation type 1) is the
+            # native client trigger for RebuildInventoryUI.  That event
+            # constructs the complete FixedArray<UI::Slot> before
+            # InventoryWidget can be opened.  This command is serialized from
+            # typed data and does not replay the captured character's
+            # inventory.
+            #
+            # Only a character with neither a routed nor a saved inventory
+            # needs it: the encode/decode pair is a static-database starter
+            # lookup (2-6 ms) whose result the two branches above discard.
+            inventory_packet, inventory_bits = encode_bootstrap_inventory_info(
+                actor_id=actor_id,
+                class_name=CLASS_NAMES[int(character.class_id)],
+                item_level=max(1, int(character.level)),
+            )
+            inventory = decode_inventory_info(inventory_packet, inventory_bits)
+        mark("restore")
         # Recover saves that picked up templates from another client build (a
         # CMS starter grant mismatch): drop items the client cannot resolve so
         # map initialization never fails.
         repaired_unknown_items = repair_unknown_inventory_items(
             inventory, self.static_database_path
         )
+        mark("unknown")
         if repaired_unknown_items:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] removed "
@@ -670,6 +835,7 @@ class PlayerInitializationStateService:
                 static_database_path=self.static_database_path,
             )
         )
+        mark("upgrades")
         state.upgraded_item_levels_normalized = normalized_item_ids
         if normalized_item_ids:
             print(
@@ -679,6 +845,7 @@ class PlayerInitializationStateService:
         moved_to_bag, unslotted_ids = reconcile_r225_ingredient_bag(
             inventory, self.static_database_path
         )
+        mark("ingredient_bag")
         if moved_to_bag or unslotted_ids:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] character {character.character_id}: "
@@ -689,6 +856,7 @@ class PlayerInitializationStateService:
         removed_r225_starters = remove_unsupported_r225_starter_items(
             inventory
         )
+        mark("starter_items")
         if removed_r225_starters:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] removed "
@@ -701,6 +869,7 @@ class PlayerInitializationStateService:
         inventory, relocated_consumables = repair_consumable_slot_allocations(
             inventory
         )
+        mark("slot_allocations")
         repaired_two_hand_weapons = repair_r225_two_hand_weapon_allocations(
             inventory, self.static_database_path
         )
@@ -726,6 +895,7 @@ class PlayerInitializationStateService:
             )
         class_name = CLASS_NAMES[int(character.class_id)]
         loot_cache = prime_world_loot_cache(self.static_database_path)
+        mark("loot_cache")
         mercenary_equipment_categories = {
             "MercenaryJewelry",
             "MercenaryDefenseBackitem",
@@ -788,10 +958,12 @@ class PlayerInitializationStateService:
             static_database_path=self.static_database_path,
             class_name=CLASS_NAMES[int(character.class_id)],
         )
+        mark("skins")
         refresh_inventory_economy_values(
             self.static_database_path,
             inventory,
         )
+        mark("economy")
         rekeyed_next_item_id = None
         if persisted_state is not None:
             inventory_next_item_id = max(
@@ -851,6 +1023,10 @@ class PlayerInitializationStateService:
                 )
         state.inventory = inventory
         state.rekeyed_next_item_id = rekeyed_next_item_id
+        if phases is not None:
+            mark("rekey")
+            for (label, started), (_, finished) in zip(marks, marks[1:]):
+                phases[label] = finished - started
 
     def _encode_initialization_new_player(
             self, state: PlayerInitializationState,
@@ -1292,6 +1468,18 @@ class PlayerInitializationStateService:
                 )
         persistent_status_effects = restore_admin_effects(
             persistent_status_effects, status_catalog,
+        )
+        # Trim before the expiry rebase below so the expiries of the dropped
+        # duplicates are dropped with them instead of lingering as orphans.
+        persistent_status_effects = trim_status_effect_stacks(
+            persistent_status_effects,
+            prime_player_combat_database(
+                self.static_database_path
+            ).status_effect_max_stack_sizes,
+            label=(
+                f"character-{int(character.character_id)}"
+                if character is not None else "character-init"
+            ),
         )
         now_epoch = time.time()
         timed_status_effect_expiries = {}

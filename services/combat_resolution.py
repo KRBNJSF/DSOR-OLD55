@@ -33,6 +33,18 @@ from dso_server.gameplay.status_modifier_runtime import (
 
 COMBAT_BATCH_COMMAND_BUDGET = 16
 WIRE_UINT32_MAX = 0xFFFFFFFF
+# A ResetRunTime stack that is already at MaxStackSize refreshes every live
+# stack to the same new expiry. Re-announcing all of them costs one 34-byte
+# wire entry per stack -- 6899 bytes and six datagrams for a character holding
+# two unique-item bonuses at their authored 100 stacks, which the stress log
+# printed once per kill. Ordered delivery makes every later frame wait behind
+# such a split, so a kill burst turned into the "mobs arrive in a burst and
+# then drop at once, skills do not register" report. The refresh itself has to
+# happen on every application: the buff never drains while the player keeps
+# killing. The announcement does not -- the client counts down on its own from
+# the duration it was last given -- so announce at most once per interval per
+# effect and let the client lag the true expiry by at most that much.
+STATUS_REFRESH_ANNOUNCE_INTERVAL_SECONDS = 1.0
 ATTACK_SPEED_BONUS_STACK = "AttacksPerSecondBonus_stack"
 SECOND_CHANCE_EVENT_EFFECT_RESOURCE_ID = (
     "trait_wisdom_all_death_trigger_effect"
@@ -47,6 +59,64 @@ def _player_world_actor_id(session: Session) -> int:
     if character is None:
         return LOCAL_PLAYER_ACTOR_ID
     return int(CharacterService._remote_actor_id(character.character_id))
+
+
+def _player_status_owner_ids(session: Session) -> frozenset[int]:
+    """Actor ids that mean "this player" inside a status entry's ``field_20``.
+
+    The skill path stamps ``LOCAL_PLAYER_ACTOR_ID`` while the talent,
+    item-set, sticker-book and consumable grants stamp the character's map
+    actor id. Both denote the same player, so the "is this effect already
+    running" lookups have to accept either one. They used to accept only the
+    local sentinel, which made every map-stamped buff invisible to the
+    replace path: re-granting one added a fresh instance and left the previous
+    one alive. A saved character shows the result -- ``sb_pets_*`` bonuses held
+    ten, five and three live copies that differed only in ``field_04``, while
+    ``item_set_persistence`` restores one occurrence per effect, so the extra
+    copies were never intended. Live copies also cost wire time: every status
+    refresh re-announces the whole live set of the effect it touches.
+    """
+
+    return frozenset((LOCAL_PLAYER_ACTOR_ID, _player_world_actor_id(session)))
+
+
+# An event that names the same effect many times is a collection artefact, not
+# a request to apply it that many times: the caller walks equipped items, set
+# rules and talent sources and can return one definition per source. Applying
+# each of them turned a single kill into 100 entries of one effect in the
+# reliable-ordered status body. The throttle keeps the report to one line per
+# minute so a noisy label cannot bury the rest of the log.
+_DUPLICATE_DEFINITION_REPORT_SECONDS = 60.0
+_duplicate_definition_reported_at: dict[str, float] = {}
+
+
+def _unique_status_definitions(definitions, *, label: str) -> list:
+    """Keep one definition per effect, preserving the first occurrence.
+
+    Stacking is decided across events by ``MaxStackSize``, never by listing the
+    same effect twice in one call, so collapsing the duplicates cannot change
+    what the player ends up with.
+    """
+
+    unique = {}
+    duplicates = 0
+    for definition in definitions:
+        key = (int(definition.effect_id), str(definition.resource_id))
+        if key in unique:
+            duplicates += 1
+            continue
+        unique[key] = definition
+    if duplicates:
+        now = time.perf_counter()
+        last = _duplicate_definition_reported_at.get(label, -1e9)
+        if now - last >= _DUPLICATE_DEFINITION_REPORT_SECONDS:
+            _duplicate_definition_reported_at[label] = now
+            print(
+                f"[StatusEffect] collapsed {duplicates} duplicate "
+                f"definition(s) in one {label!r} event "
+                f"({len(definitions)} -> {len(unique)})"
+            )
+    return list(unique.values())
 
 
 @lru_cache(maxsize=4)
@@ -2807,15 +2877,54 @@ class CombatResolutionService:
         )
 
     @staticmethod
+    def _status_refresh_is_due(
+            s: Session, effect_id: int, *, now: float) -> bool:
+        """True when a capped stack refresh is worth re-announcing.
+
+        The refresh itself runs on every application -- a ResetRunTime buff
+        never drains while the player keeps killing, so skipping it would
+        shorten the buff. The announcement is a different question: the client
+        counts down from the duration it was last given, so it only needs to
+        hear about a refresh it can no longer infer. Once per interval keeps
+        its display within one interval of the truth while taking a kill burst
+        from one split body per kill down to one per interval.
+        """
+
+        announced_at = getattr(
+            s, "gameplay_status_refresh_announced_at", None,
+        )
+        if announced_at is None:
+            announced_at = {}
+            s.gameplay_status_refresh_announced_at = announced_at
+        key = int(effect_id)
+        previous = announced_at.get(key)
+        if (
+            previous is not None
+            and float(now) - float(previous)
+            < STATUS_REFRESH_ANNOUNCE_INTERVAL_SECONDS
+        ):
+            return False
+        announced_at[key] = float(now)
+        return True
+
+    @staticmethod
     def _running_player_status_effect(
             s: Session, effect_id: int, *, now: float):
         """Return ``(instance_id, entry)`` of a still-running player effect.
 
         Expired instances are dropped on the way, mirroring the sweep in
-        ``_active_skill_modifier_sources``.
+        ``_active_skill_modifier_sources``. Both live stores are searched:
+        a timed persistent buff lives in ``gameplay_persistent_status_effects``
+        and never in the runtime dict, so a lookup that only read the runtime
+        dict never recognised it as already running. The replace path below
+        then added another instance on every application and left the previous
+        one alive -- a MaxStackSize-1 set bonus (`item_lortac_set_01_bonus`)
+        reached 100 live copies that way, and every kill re-announced all of
+        them.
         """
 
         effect_id = int(effect_id)
+        owners = _player_status_owner_ids(s)
         running = None
         for instance_id, (entry, expires_at) in list(
             s.gameplay_runtime_status_effects.items()
@@ -2826,10 +2935,31 @@ class CombatResolutionService:
             if (
                 running is None
                 and int(entry.effect_id) == effect_id
-                and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
+                and int(entry.field_20) in owners
             ):
                 running = (instance_id, entry)
-        return running
+        if running is not None:
+            return running
+        persistent = getattr(s, "gameplay_persistent_status_effects", {})
+        expiries = getattr(s, "gameplay_timed_status_effect_expiries", {})
+        # Persistent expiries are epoch seconds while ``now`` is a perf
+        # counter. Tests replace this module's ``time`` with a perf-counter
+        # stub, so the epoch is optional exactly as it is in the apply path.
+        epoch = time.time() if hasattr(time, "time") else None
+        for instance_id, entry in persistent.items():
+            if int(entry.effect_id) != effect_id:
+                continue
+            if int(entry.field_20) not in owners:
+                continue
+            expires_at = expiries.get(int(instance_id))
+            if (
+                epoch is not None
+                and expires_at is not None
+                and float(expires_at) <= float(epoch)
+            ):
+                continue
+            return (int(instance_id), entry)
+        return None
 
     @staticmethod
     def _running_player_status_effect_stacks(
@@ -2845,6 +2975,7 @@ class CombatResolutionService:
         """
 
         effect_id = int(effect_id)
+        owners = _player_status_owner_ids(s)
         if include_persistent:
             persistent = getattr(s, "gameplay_persistent_status_effects", {})
             expiries = getattr(s, "gameplay_timed_status_effect_expiries", {})
@@ -2853,7 +2984,7 @@ class CombatResolutionService:
                 (int(instance_id), entry, expiries.get(int(instance_id)))
                 for instance_id, entry in persistent.items()
                 if int(entry.effect_id) == effect_id
-                and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
+                and int(entry.field_20) in owners
                 and (
                     expiries.get(int(instance_id)) is None
                     or float(expiries[int(instance_id)]) > epoch
@@ -2865,7 +2996,7 @@ class CombatResolutionService:
                 for instance_id, (entry, expires_at)
                 in s.gameplay_runtime_status_effects.items()
                 if int(entry.effect_id) == effect_id
-                and int(entry.field_20) == LOCAL_PLAYER_ACTOR_ID
+                and int(entry.field_20) in owners
                 and (expires_at is None or float(expires_at) > float(now))
             )
         return sorted(items, key=lambda item: (int(item[1].field_18), item[0]))
@@ -2921,7 +3052,7 @@ class CombatResolutionService:
                 return
         if getattr(s, "gameplay_item_set_programs", None):
             CharacterService._expire_runtime_status_effects(s)
-        definitions = list(definitions)
+        definitions = _unique_status_definitions(definitions, label=label)
         # Heavy Blow's localized contract is 10% per hit for five seconds.
         # The shipped victim column still supplies 5%; skill modifiers can
         # further change that parameter before this causer-hosted buff lands.
@@ -3144,23 +3275,26 @@ class CombatResolutionService:
                             )
                         refreshed_entries.append(refreshed_entry)
                     if len(active_stacks) >= max_stack_size:
-                        commands.append(
-                            StatusEffectServerCommand(
-                                StatusEffect(
-                                    False,
-                                    tuple(
-                                        replace(
-                                            refreshed,
-                                            field_25=True,
-                                            has_details=False,
-                                            values=(),
-                                        )
-                                        for refreshed in refreshed_entries
+                        if CharacterService._status_refresh_is_due(
+                            s, int(definition.effect_id), now=applied_at,
+                        ):
+                            commands.append(
+                                StatusEffectServerCommand(
+                                    StatusEffect(
+                                        False,
+                                        tuple(
+                                            replace(
+                                                refreshed,
+                                                field_25=True,
+                                                has_details=False,
+                                                values=(),
+                                            )
+                                            for refreshed in refreshed_entries
+                                        ),
                                     ),
-                                ),
-                                LOCAL_PLAYER_ACTOR_ID,
+                                    LOCAL_PLAYER_ACTOR_ID,
+                                )
                             )
-                        )
                         apply_skill_cooldown_effect_locked(
                             s,
                             refreshed_entries[-1],
@@ -3318,6 +3452,18 @@ class CombatResolutionService:
                     s.gameplay_runtime_status_effects.pop(
                         int(previous_id), None
                     )
+                    # The superseded instance may have been a timed persistent
+                    # buff; leaving it in that store kept it live next to its
+                    # replacement, so the same effect accumulated one copy per
+                    # application.
+                    if getattr(s, "gameplay_persistent_status_effects", None):
+                        s.gameplay_persistent_status_effects.pop(
+                            int(previous_id), None,
+                        )
+                    if getattr(s, "gameplay_timed_status_effect_expiries", None):
+                        s.gameplay_timed_status_effect_expiries.pop(
+                            int(previous_id), None,
+                        )
                     old_timer = s.gameplay_projectile_timers.pop(
                         ("player-status-tick", int(previous_id)), None
                     )

@@ -16,6 +16,7 @@ from typing import Iterable
 
 from dso_server.gameplay.local_combat_state import LocalCombatState
 from dso_server.persistence.readonly_db import connect
+from dso_server.runtime import file_revisions
 from dso_server.protocol.player_init_protocol import (
     StatusEffectEntry,
     TalentSelectionEntry,
@@ -47,13 +48,23 @@ def _group_talent_effect_ids_cached(
 
 
 def group_talent_effect_ids(database_path: str | Path) -> frozenset[int]:
-    """Wire ids for Group-tree effects, used to gate them by party range."""
+    """Wire ids for Group-tree effects, used to gate them by party range.
 
-    path = Path(database_path).resolve()
-    stat = path.stat()
-    return _group_talent_effect_ids_cached(
-        str(path), int(stat.st_mtime_ns), int(stat.st_size),
-    )
+    ``_active_skill_modifier_sources`` calls this for every damage event while
+    no group is in range, which is every hit of a solo fight. Resolving the
+    path and stat()-ing the database on each call cost 67 us, and the 08:46
+    stress log made it the single hottest site in the process: 50.4% of the
+    gameplay-deadline thread, ahead of the outbound drain. The catalog is
+    already cached; only the key was being recomputed, so take the key from
+    the shared revision table (runtime/file_revisions.py) the way the other
+    content loaders do.
+    """
+
+    resolved = file_revisions.resolved_path(str(database_path))
+    revision = file_revisions.observed_revision(resolved)
+    if revision is None:
+        return frozenset()
+    return _group_talent_effect_ids_cached(str(resolved), *revision)
 
 
 def _actor_variable_updates(

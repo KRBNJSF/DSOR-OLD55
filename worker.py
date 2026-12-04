@@ -178,6 +178,9 @@ def main() -> int:
         AccountStateStore,
         SocialStateStore,
     )
+    from dso_server.runtime.content_warmup import (
+        warm_content_catalogs_in_background,
+    )
     from dso_server.runtime.resident_content import install as install_resident_content
     from dso_server.runtime.timer_resolution import raise_timer_resolution
 
@@ -446,6 +449,13 @@ def main() -> int:
         server.start()
         saver.start()
         control_thread.start()
+        # The worker now answers the parent's ready handshake, so warming the
+        # shared catalogs here cannot delay it. Do it before any player is
+        # routed in: a cold first map entry paid 345-395 ms of catalog
+        # parsing on the receive thread, holding gameplay_mutation_lock.
+        warm_content_catalogs_in_background(
+            args.static_db, name=f"map-worker-warmup-{args.port}",
+        )
         if args.parent_pid > 0:
             threading.Thread(
                 target=_watch_parent,

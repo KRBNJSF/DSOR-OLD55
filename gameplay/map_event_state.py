@@ -1358,13 +1358,20 @@ class MapEventContent:
             )
         else:
             map_clear_sets = set(self.event_sets)
-        return frozenset(
-            int(row) for row in map_clear_sets
-            if any(
-                spawn.event_set_row == int(row)
-                and spawn.template_id.casefold() in candidate_templates
-                for spawn in self.spawn_rows
+        # Each candidate row was tested against every spawn row, so a map with
+        # ~1.7k event sets and ~2k spawn rows evaluated 3.5 million generator
+        # steps per cold load: 0.35 s of the 1.5 s map-entry stall on
+        # h0006_valley_dun. Bucket the spawn rows by their set once and use
+        # set membership instead -- same answer in len(spawn_rows) work.
+        templates_by_set: dict[int, set[str]] = {}
+        for spawn in self.spawn_rows:
+            templates_by_set.setdefault(int(spawn.event_set_row), set()).add(
+                spawn.template_id.casefold()
             )
+        return frozenset(
+            row for row, templates in templates_by_set.items()
+            if row in map_clear_sets
+            and not templates.isdisjoint(candidate_templates)
         )
 
     def a_mighty_threat_spawn_event_keys(self, catalog) -> frozenset[str]:

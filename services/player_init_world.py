@@ -83,6 +83,25 @@ _CURRENCY_TRACE_ENV = "DSO_CURRENCY_TRACE"
 _CURRENCY_NOTIFY_ENV = "DSO_CURRENCY_SNAPSHOT_NOTIFY"
 _SKIP_STRUCTURAL = (NEW_PLAYER_COMMAND, PLAYER_READY_COMMAND)
 
+# The 0x85 batch of a level-capped character is ~220 KB, i.e. ~185 split
+# fragments, and it is handed to the socket as one burst.
+#
+# Pacing those fragments was tried and measured on 2026-12-04; it is off by
+# default because it made the reliable backlog worse, not better. The pending
+# table is filled at enqueue time, not at transmit time, so a paced batch keeps
+# ~185 entries "pending" for the whole pacing window. Two map entries of nearly
+# identical size:
+#
+#   burst   227281 B, recovered 0.019 s, peak 189, max_ack 42.7 ms
+#   paced   222636 B, recovered 0.574 s, peak 314, max_ack 81.7 ms
+#
+# The 0.574 s is the pacing window itself (185 x 3.07 ms = 0.568 s); every
+# follow-up snapshot queues behind it and the soft-limit suppression that stops
+# optional monster traffic stays armed for that whole time. `DSO_INIT_PACE_KBPS`
+# remains as an A/B switch for links where the burst really is the problem.
+_INIT_PACE_ENV = "DSO_INIT_PACE_KBPS"
+_INIT_PACE_DEFAULT_KBPS = 0.0
+
 
 def _init_command_label(command_id: int) -> str:
     """Return a short, greppable name for an initialization command."""
@@ -98,6 +117,27 @@ def _switch_enabled(name: str) -> bool:
     return os.getenv(name, "0").strip().lower() not in {
         "0", "false", "no", "off", "",
     }
+
+
+def _initialization_pace_seconds() -> float:
+    """Per-fragment send spacing for the 0x85 batch, in seconds.
+
+    ``DSO_INIT_PACE_KBPS`` is a byte-rate budget in KiB/s. The default ``0``
+    disables pacing and keeps the single burst: pacing lengthened the reliable
+    backlog window from 19 ms to 574 ms on a real entry (see the constant
+    above). A non-zero value spreads the fragments over the loading screen
+    without reordering them -- order indexes are still allocated in one atomic
+    transaction and only the send deadline moves.
+    """
+
+    raw = os.getenv(_INIT_PACE_ENV, "").strip()
+    try:
+        kbps = float(raw) if raw else _INIT_PACE_DEFAULT_KBPS
+    except ValueError:
+        kbps = _INIT_PACE_DEFAULT_KBPS
+    if not kbps > 0:
+        return 0.0
+    return FRAG_SIZE / (kbps * 1024.0)
 
 
 def _currency_snapshot_notify() -> bool:
@@ -1023,8 +1063,18 @@ class PlayerInitializationWorldService:
 
     def _build_initialization_commands(
             self, s: Session, state: PlayerInitializationState,
-            world: PlayerInitializationWorld) -> tuple:
-        """Construct the client-supported command list and pin QuickSlots."""
+            world: PlayerInitializationWorld,
+            phases: dict | None = None) -> tuple:
+        """Construct the client-supported command list and pin QuickSlots.
+
+        ``phases`` receives one timing per catalog load and decoration step.
+        The whole phase is the largest single cost of a hub entry (1335 ms of
+        2564 ms) while a dungeon entry spends 105 ms here, so the difference
+        has to be attributed per step instead of guessed from the map type.
+        """
+
+        def phase(label: str, call):
+            return CharacterService._timed_phase(phases, label, call)
 
         character = state.character
         persisted_state = state.persisted_state
@@ -1216,39 +1266,57 @@ class PlayerInitializationWorldService:
                 if slot.kind == 0 and slot.resource_id else None
                 for slot in active_bar[:10]
             )
-        commands = list(build_local_player_init_commands(
-            state.new_player,
-            state.inventory,
-            CharacterService._quest_decorate_map_commands(
+        # Each catalog below is a separate SQLite read against the static
+        # database, and the quest decoration walks every NPCInfo of the map.
+        # Time them apart: on the hub they are the whole cost of the phase.
+        map_commands = phase(
+            "decorate",
+            lambda: CharacterService._quest_decorate_map_commands(
                 self, s, world.map_commands,
             ),
-            exit_info=world.exit_info,
-            event_bound_exit_guids=world.event_bound_exit_guids,
-            actor_id=actor_id,
-            player_level=max(1, int(character.level)),
-            quest_log=CharacterService._quest_log_info(self, s),
-            chapter_progress=CharacterService._quest_chapter_progress(self, s),
-            timed_challenges=CharacterService._daily_challenge_initialization_info(self, s),
-            item_customizations=load_skin_unlock_customizations(
+        )
+        quest_log = phase(
+            "questlog", lambda: CharacterService._quest_log_info(self, s),
+        )
+        chapter_progress = phase(
+            "chapter",
+            lambda: CharacterService._quest_chapter_progress(self, s),
+        )
+        timed_challenges = phase(
+            "challenge",
+            lambda: CharacterService._daily_challenge_initialization_info(
+                self, s
+            ),
+        )
+        item_customizations = phase(
+            "skins",
+            lambda: load_skin_unlock_customizations(
                 self.static_database_path,
                 class_name=class_name,
             ),
-            special_offer=(
-                daily_login_offers(
+        )
+        if DAILY_LOGIN_REWARDS_ENABLED:
+            special_offer = phase(
+                "offers",
+                lambda: daily_login_offers(
                     self.static_database_path,
                     class_name,
                     storage_upgrade=state.inventory.storage_upgrade,
                     bank_storage_upgrade=state.inventory.bank_storage_upgrade,
-                )
-                if DAILY_LOGIN_REWARDS_ENABLED
-                else storage_extension_offers(
+                ),
+            )
+        else:
+            special_offer = phase(
+                "offers",
+                lambda: storage_extension_offers(
                     self.static_database_path,
                     state.inventory.storage_upgrade,
                     state.inventory.bank_storage_upgrade,
-                )
-            ),
-            skill_book_ids=world.skill_book_ids,
-            skill_book=(
+                ),
+            )
+        skill_book = phase(
+            "skillbook",
+            lambda: (
                 None if route_map_handoff else
                 skill_book_snapshot(
                     self.static_database_path,
@@ -1256,80 +1324,114 @@ class PlayerInitializationWorldService:
                     character.level,
                 )
             ),
-            include_skill_book_info=False,
-            quickbar_skill_slots=self.static_database.quickbar_skill_slots(
+        )
+        quickbar_slots = phase(
+            "quickbar",
+            lambda: self.static_database.quickbar_skill_slots(
                 character.class_id,
                 character.level,
                 saved_quickbar_skill_slots,
             ),
-            quick_slots_info=quick_slots_info,
-            active_mount_resource_id=(
-                state.mount_ride.definition.stickerbook_resource_id
-                if state.mount_ride is not None else None
+        )
+        allowed_sticker_ids = phase(
+            "stickers",
+            lambda: tuple(
+                resource_id
+                for resource_id in s.gameplay_stickerbook_entries
+                if release225_quickbar_sticker_allowed(
+                    self.static_database_path, resource_id
+                )
             ),
-            allowed_quickbar_sticker_ids=(
-                tuple(
-                    resource_id
-                    for resource_id in s.gameplay_stickerbook_entries
-                    if release225_quickbar_sticker_allowed(
-                        self.static_database_path, resource_id
+        )
+        allowed_mount_ids = phase(
+            "mounts",
+            lambda: release225_mount_quickbar_resources(
+                self.static_database_path,
+                tuple(s.gameplay_stickerbook_entries),
+            ),
+        )
+        achievements = phase(
+            "achievements",
+            lambda: CharacterService._achievement_init_info(self, s),
+        )
+        commands = list(phase(
+            "assemble",
+            lambda: build_local_player_init_commands(
+                state.new_player,
+                state.inventory,
+                map_commands,
+                exit_info=world.exit_info,
+                event_bound_exit_guids=world.event_bound_exit_guids,
+                actor_id=actor_id,
+                player_level=max(1, int(character.level)),
+                quest_log=quest_log,
+                chapter_progress=chapter_progress,
+                timed_challenges=timed_challenges,
+                item_customizations=item_customizations,
+                special_offer=special_offer,
+                skill_book_ids=world.skill_book_ids,
+                skill_book=skill_book,
+                include_skill_book_info=False,
+                quickbar_skill_slots=quickbar_slots,
+                quick_slots_info=quick_slots_info,
+                active_mount_resource_id=(
+                    state.mount_ride.definition.stickerbook_resource_id
+                    if state.mount_ride is not None else None
+                ),
+                allowed_quickbar_sticker_ids=allowed_sticker_ids,
+                allowed_mount_slot_ids=allowed_mount_ids,
+                static_database_path=self.static_database_path,
+                stickerbook_entries=tuple(
+                    s.gameplay_stickerbook_entries[key]
+                    for key in sorted(s.gameplay_stickerbook_entries)
+                ),
+                recipe_book=RecipeBookInfo(tuple(
+                    RecipeBookEntry(resource_id, resource_id)
+                    for resource_id in s.gameplay_recipe_book_resources
+                )),
+                # Replay earned progress and the original completion stamps.
+                achievements=achievements,
+                persistent_status_effects=(
+                    tuple(
+                        s.gameplay_persistent_status_effects[key]
+                        for key in sorted(
+                            s.gameplay_persistent_status_effects
+                        )
                     )
-                )
-            ),
-            allowed_mount_slot_ids=(
-                release225_mount_quickbar_resources(
-                    self.static_database_path,
-                    tuple(s.gameplay_stickerbook_entries),
-                )
-            ),
-            static_database_path=self.static_database_path,
-            stickerbook_entries=tuple(
-                s.gameplay_stickerbook_entries[key]
-                for key in sorted(s.gameplay_stickerbook_entries)
-            ),
-            recipe_book=RecipeBookInfo(tuple(
-                RecipeBookEntry(resource_id, resource_id)
-                for resource_id in s.gameplay_recipe_book_resources
-            )),
-            # Replay earned progress and the original completion stamps.
-            achievements=CharacterService._achievement_init_info(self, s),
-            persistent_status_effects=(
-                tuple(
-                    s.gameplay_persistent_status_effects[key]
-                    for key in sorted(
-                        s.gameplay_persistent_status_effects
+                    + tuple(
+                        s.gameplay_item_set_effects[key]
+                        for key in sorted(s.gameplay_item_set_effects)
                     )
-                )
-                + tuple(
-                    s.gameplay_item_set_effects[key]
-                    for key in sorted(s.gameplay_item_set_effects)
-                )
-                + tuple(
-                    s.gameplay_socket_effects[key]
-                    for key in sorted(s.gameplay_socket_effects)
-                )
+                    + tuple(
+                        s.gameplay_socket_effects[key]
+                        for key in sorted(s.gameplay_socket_effects)
+                    )
+                ),
+                talent_categories=state.talent_categories,
+                talent_category_points=state.talent_category_points,
+                unlocked_skill_presets=0,
+                prop_info=world.crafting_props,
+                notifications=notifications,
+                activity_signin_calendar=ActivitySigninCalendar(
+                    tuple(activity_days[-32:])
+                ),
+                membership_update=membership_update_from_expiry(
+                    state.membership_expires_at,
+                    membership_type=state.membership_type,
+                    active=state.membership_active,
+                ),
+                event_update=event_update,
+                event_progress_info=event_progress_info,
+                event_participation_info=event_participation_info,
             ),
-            talent_categories=state.talent_categories,
-            talent_category_points=state.talent_category_points,
-            unlocked_skill_presets=0,
-            prop_info=world.crafting_props,
-            notifications=notifications,
-            activity_signin_calendar=ActivitySigninCalendar(
-                tuple(activity_days[-32:])
-            ),
-            membership_update=membership_update_from_expiry(
-                state.membership_expires_at,
-                membership_type=state.membership_type,
-                active=state.membership_active,
-            ),
-            event_update=event_update,
-            event_progress_info=event_progress_info,
-            event_participation_info=event_participation_info,
         ))
         # Restore obstacle collision before PlayerReady, alongside the quest
         # EventUpdate. Scene visibility alone does not open physical gates.
-        obstacles = CharacterService._quest_obstacle_update(
-            self, s, state.gameplay_map,
+        obstacles = phase(
+            "obstacles",
+            lambda: CharacterService._quest_obstacle_update(
+                self, s, state.gameplay_map,
+            ),
         )
         from dso_server.gameplay.map_difficulty_state import (
             secret_lair_obstacle_id,
@@ -1468,11 +1570,20 @@ class PlayerInitializationWorldService:
         initialization, initialization_bits = encode_player_init_prefix(
             commands, include_terminator=True
         )
+        # Only the queued outbound sender can honour a send deadline. Without
+        # one, `send_split` would sleep on this thread instead, so the direct
+        # socket path keeps its single burst.
+        pace_seconds = (
+            _initialization_pace_seconds()
+            if getattr(s, "outbound_sender", None) is not None
+            else 0.0
+        )
         s.send_reliable_ordered_split(
             initialization,
             total_bit_length=initialization_bits,
             track=True,
             label_prefix='local-player-initialization-split',
+            pace_seconds=pace_seconds,
         )
         return initialization
 
