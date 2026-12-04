@@ -102,6 +102,37 @@ def _status_effects_disabled(name: str) -> bool:
     }
 
 
+def _impact_aura_delay_ticks(resource_id: str, authored_ticks: int) -> int:
+    """Keep one tick of ordering slack for known projectile impact blasts.
+
+    These damage auras are authored with DE=0.1, which the 25 Hz server
+    rounds to two ticks (80 ms) after projectile contact. Their primary hit
+    has already been resolved, so one tick (40 ms) leaves ordering slack
+    before the secondary blast while reducing the extra wait. Other authored
+    effect delays remain untouched.
+    """
+
+    resource = str(resource_id).casefold()
+    is_frozen_orb_blast = (
+        (
+            "frozen_orb_final_explosion" in resource
+            or "frozenorb_final_explosion" in resource
+        )
+        and "mana_talent" not in resource
+    )
+    is_known_impact_blast = (
+        is_frozen_orb_blast
+        or "ranger_explosive_shot_damage_aura" in resource
+        or (
+            resource.startswith("ammunition_damage_")
+            and "_dwarf_coveringfireturret_dmg_aura" in resource
+        )
+    )
+    if is_known_impact_blast and int(authored_ticks) > 1:
+        return 1
+    return max(0, int(authored_ticks))
+
+
 @lru_cache(maxsize=8)
 def _hidden_skill_unlock_resources(
     static_database_path: str,
@@ -737,6 +768,12 @@ def _star_beam_spec(
     )
 
 
+_DRAGAN_ENERGY_BEAM_AURA_ID = "item_e_dragan_energy_beam_aura"
+_DRAGAN_ENERGY_BEAM_EFFECT_ID = "item_e_dragan_energy_beam_effect"
+_DRAGAN_ENERGY_BEAM_SPEC = (8.0, 1.0, 0.0, 60.0, 360.0)
+DRAGAN_BEAM_TRACE = _status_effects_disabled("DSO_TRACE_DRAGAN_BEAM")
+
+
 @lru_cache(maxsize=256)
 def _star_beam_aura(
     static_database_path: str, effect_id: str,
@@ -759,6 +796,45 @@ def _star_beam_aura(
     if row is None or str(row[0]).strip().casefold() != "enemies":
         return None
     return spec
+
+
+def _star_beam_trace_geometry(
+    centre: tuple[float, float, float],
+    base_yaw: float,
+    point: tuple[float, float, float],
+    now: float,
+    starts_at: float,
+    *,
+    radius: float,
+    width: float,
+    start_angle: float,
+    rotation_speed: float,
+    spacing: float,
+    reach: float,
+) -> tuple[bool, float, float, float, float]:
+    """Return contact and the closest beam's angle/segment-distance details."""
+
+    dx = float(point[0]) - float(centre[0])
+    dz = float(point[2]) - float(centre[2])
+    turned = start_angle + rotation_speed * max(0.0, now - starts_at)
+    half_width_reach = width * 0.5 + reach
+    closest: tuple[float, float, float] | None = None
+    for index in range(max(1, round(360.0 / spacing))):
+        # Forward is -Z at yaw 0, turning as the server turns OX/OZ.
+        yaw = float(base_yaw) + math.radians(turned + index * spacing)
+        ux, uz = -math.sin(yaw), -math.cos(yaw)
+        along = min(radius, max(0.0, dx * ux + dz * uz))
+        lateral = math.hypot(dx - ux * along, dz - uz * along)
+        if closest is None or lateral < closest[0]:
+            closest = (
+                lateral,
+                (math.degrees(float(base_yaw)) + turned + index * spacing)
+                % 360.0,
+                along,
+            )
+    assert closest is not None
+    lateral, beam_angle, along = closest
+    return lateral <= half_width_reach, beam_angle, along, lateral, half_width_reach
 
 
 def _star_beam_touches(
@@ -2129,6 +2205,8 @@ class LocalCombatState:
         self.published_attacks = 0
         self._heartbeat_started_at = 0.0
         self._last_tick_inputs: dict | None = None
+        self._dragan_beam_trace_contacts: dict[tuple[int, int], bool] = {}
+        self._player_status_aura_yaws: dict[int, tuple[int, int, float]] = {}
         # Published positions the client cannot have walked to in the elapsed
         # time. Those are what a player sees as a monster teleporting.
         self._teleport_reports: list[tuple[int, float, float, int]] = []
@@ -4947,6 +5025,12 @@ class LocalCombatState:
             ),
         )
         live_visual_ids = {int(visual.instance_id) for visual in visuals}
+        if DRAGAN_BEAM_TRACE:
+            self._dragan_beam_trace_contacts = {
+                key: touching
+                for key, touching in self._dragan_beam_trace_contacts.items()
+                if key[0] in live_visual_ids
+            }
         living = set(self.living_actor_ids) | set(self.player_summons)
         self.player_location_aura_members = {
             key
@@ -5010,21 +5094,52 @@ class LocalCombatState:
                 and int(server_tick) < int(visual.starts_tick)
             ):
                 continue
+            resource_id = str(
+                getattr(visual.definition, "resource_id", "")
+            ).casefold()
+            is_dragan_energy_beam = (
+                resource_id == _DRAGAN_ENERGY_BEAM_AURA_ID
+                or any(
+                    str(effect.resource_id).casefold()
+                    == _DRAGAN_ENERGY_BEAM_EFFECT_ID
+                    for effect in visual.receiver_status_effects
+                )
+            )
             if visual.follows_owner:
                 position = (player_positions or {}).get(visual.owner_actor_id)
                 if position is None:
                     continue
-                yaw = (
-                    float(player_yaws[visual.owner_actor_id])
-                    if player_yaws is not None and visual.owner_actor_id in player_yaws
-                    else visual.yaw
-                )
+                # The Dragan beam's Star starts from the cast orientation and
+                # advances by AuraRotationSpeed. Replacing that base yaw with
+                # every MoveCommand yaw adds player-turn/teleport corrections
+                # on top of the beam phase; a sudden heading change can move
+                # the server ray away from the beam the client is rendering.
+                yaw = visual.yaw
+                if (
+                    not is_dragan_energy_beam
+                    and player_yaws is not None
+                    and visual.owner_actor_id in player_yaws
+                ):
+                    yaw = float(player_yaws[visual.owner_actor_id])
                 visual = replace(visual, position=position, yaw=yaw)
             radius = max(0.0, float(visual.definition.aura_radius))
             star_beam = _star_beam_spec(
                 str(self.encounter.static_database_path),
-                str(getattr(visual.definition, "resource_id", "")),
+                resource_id,
             )
+            if star_beam is None and (
+                resource_id == _DRAGAN_ENERGY_BEAM_AURA_ID
+                or any(
+                    str(effect.resource_id).casefold()
+                    == _DRAGAN_ENERGY_BEAM_EFFECT_ID
+                    for effect in visual.receiver_status_effects
+                )
+            ):
+                # The Dragan status has a spherical AuraRadius for reach, but
+                # its damage child belongs to the rotating laser itself. Keep
+                # enforcing beam contact if a visual enters through a status
+                # alias that cannot be resolved by its root resource ID.
+                star_beam = _DRAGAN_ENERGY_BEAM_SPEC
             beam_starts_at = (
                 float(visual.starts_at)
                 if visual.starts_at is not None
@@ -5435,21 +5550,87 @@ class LocalCombatState:
                 )
                 collision_radius = max(0.0, monster.collision_radius)
                 if monster_distance > radius + collision_radius:
+                    if DRAGAN_BEAM_TRACE and is_dragan_energy_beam:
+                        trace_key = (int(visual.instance_id), int(actor_id))
+                        if self._dragan_beam_trace_contacts.pop(
+                            trace_key, False
+                        ):
+                            print(
+                                "[DraganBeamTrace] event=contact_exit "
+                                f"instance={trace_key[0]} target={actor_id} "
+                                "reason=outside_aura_radius"
+                            )
                     continue
-                if star_beam is not None and not _star_beam_touches(
-                    visual.position,
-                    visual.yaw,
-                    monster_position,
-                    current_time,
-                    beam_starts_at,
-                    radius=radius,
-                    width=star_beam[1],
-                    start_angle=star_beam[2],
-                    rotation_speed=star_beam[3],
-                    spacing=star_beam[4],
-                    reach=collision_radius,
-                ):
-                    continue
+                beam_geometry = None
+                if star_beam is not None:
+                    if DRAGAN_BEAM_TRACE and is_dragan_energy_beam:
+                        beam_geometry = _star_beam_trace_geometry(
+                            visual.position,
+                            visual.yaw,
+                            monster_position,
+                            current_time,
+                            beam_starts_at,
+                            radius=radius,
+                            width=star_beam[1],
+                            start_angle=star_beam[2],
+                            rotation_speed=star_beam[3],
+                            spacing=star_beam[4],
+                            reach=collision_radius,
+                        )
+                        beam_touches, beam_angle, along, lateral, tolerance = (
+                            beam_geometry
+                        )
+                        trace_key = (int(visual.instance_id), int(actor_id))
+                        previous_contact = self._dragan_beam_trace_contacts.get(
+                            trace_key
+                        )
+                        if previous_contact is None or previous_contact != beam_touches:
+                            contact_event = (
+                                "contact_enter"
+                                if beam_touches
+                                else (
+                                    "contact_miss"
+                                    if previous_contact is None
+                                    else "contact_exit"
+                                )
+                            )
+                            centre = tuple(
+                                round(float(value), 3)
+                                for value in visual.position
+                            )
+                            target = tuple(
+                                round(float(value), 3)
+                                for value in monster_position
+                            )
+                            print(
+                                "[DraganBeamTrace] "
+                                f"event={contact_event} "
+                                f"instance={trace_key[0]} owner={int(visual.owner_actor_id)} "
+                                f"target={int(actor_id)} contact={int(beam_touches)} "
+                                f"centre={centre} target_pos={target} "
+                                f"yaw_deg={math.degrees(float(visual.yaw)) % 360.0:.2f} "
+                                f"ray_deg={beam_angle:.2f} range={radius:.3f} "
+                                f"distance={monster_distance:.3f} along={along:.3f} "
+                                f"lateral={lateral:.3f} limit={tolerance:.3f} "
+                                f"height_delta={float(monster_position[1]) - float(visual.position[1]):.3f}"
+                            )
+                        self._dragan_beam_trace_contacts[trace_key] = beam_touches
+                    else:
+                        beam_touches = _star_beam_touches(
+                            visual.position,
+                            visual.yaw,
+                            monster_position,
+                            current_time,
+                            beam_starts_at,
+                            radius=radius,
+                            width=star_beam[1],
+                            start_angle=star_beam[2],
+                            rotation_speed=star_beam[3],
+                            spacing=star_beam[4],
+                            reach=collision_radius,
+                        )
+                    if not beam_touches:
+                        continue
                 if (
                     not targets_relative_to_monster
                     and not self.monster_hostile_to_player(
@@ -5476,10 +5657,22 @@ class LocalCombatState:
                 self.player_location_aura_refresh_at[key] = current_time + 0.5
                 scaled_definitions = tuple(
                     _gradient_scaled(
-                        replace(effect, duration_ticks=(
-                            min(30, max(1, round((visual.expires_at - current_time) * SERVER_TICKS_PER_SECOND)))
-                            if visual.follows_owner else 30
-                        ))
+                        replace(
+                            effect,
+                            duration_ticks=(
+                                1
+                                if is_dragan_energy_beam
+                                and str(effect.resource_id).casefold()
+                                == _DRAGAN_ENERGY_BEAM_EFFECT_ID
+                                else (
+                                    min(30, max(1, round(
+                                        (visual.expires_at - current_time)
+                                        * SERVER_TICKS_PER_SECOND
+                                    )))
+                                    if visual.follows_owner else 30
+                                )
+                            ),
+                        )
                         if visual.managed_aura else effect,
                         monster_distance,
                         radius,
@@ -5491,6 +5684,18 @@ class LocalCombatState:
                     scaled_definitions,
                     now=current_time,
                 )
+                if DRAGAN_BEAM_TRACE and is_dragan_energy_beam:
+                    _touch, beam_angle, along, lateral, tolerance = (
+                        beam_geometry
+                    )
+                    print(
+                        "[DraganBeamTrace] event=receiver_check "
+                        f"instance={int(visual.instance_id)} target={int(actor_id)} "
+                        f"contact=1 ray_deg={beam_angle:.2f} along={along:.3f} "
+                        f"lateral={lateral:.3f} limit={tolerance:.3f} "
+                        "accepted_ids="
+                        f"{','.join(str(effect.effect_id) for effect in definitions)}"
+                    )
                 if not definitions:
                     continue
                 monster_definitions = tuple(
@@ -5604,11 +5809,13 @@ class LocalCombatState:
                             ),
                         )
                 previous = self.monster_health.get(actor_id, 0)
+                applied_damage = 0
                 if (damage > 0 or causer_definitions) and previous > 0:
                     if damage > 0:
                         current, killed = _monster_health_after_damage(
                             monster, previous, damage
                         )
+                        applied_damage = previous - current
                         self.monster_health[actor_id] = current
                         events = ["damaged"]
                         threshold = max(1, round(monster.maximum_health / 3.0))
@@ -5631,6 +5838,13 @@ class LocalCombatState:
                         current, killed = previous, False
                         death_location_effects = []
                         incident_effects = ()
+                    if DRAGAN_BEAM_TRACE and is_dragan_energy_beam:
+                        print(
+                            "[DraganBeamTrace] event=damage_result "
+                            f"instance={int(visual.instance_id)} target={int(actor_id)} "
+                            f"damage={applied_damage} hp={previous}->{current} "
+                            f"killed={int(killed)}"
+                        )
                     resolutions.append(
                         DamageResolution(
                             target_actor_id=actor_id,
@@ -5714,10 +5928,12 @@ class LocalCombatState:
         statuses_by_actor: dict[int, tuple[tuple[object, float], ...]],
         player_positions: dict[int, tuple[float, float, float]],
         *, now: float, server_tick: int,
+        player_yaws: dict[int, float] | None = None,
     ) -> tuple[PlayerLocationVisual, ...]:
         """Materialize active player-held victim auras around their wearer."""
 
         visuals = []
+        live_visual_ids: set[int] = set()
         for actor_id, status_entries in statuses_by_actor.items():
             position = player_positions.get(int(actor_id))
             if position is None:
@@ -5784,6 +6000,32 @@ class LocalCombatState:
                     (int(actor_id) * 65_537 + int(entry.effect_id))
                     & 0x3FFFFFFF
                 )
+                effect_start_tick = int(getattr(
+                    entry, "field_08", server_tick,
+                )) & 0xFFFFFFFF
+                cast_id = int(entry.field_04)
+                beam_aura = (
+                    str(resource_id).casefold()
+                    == _DRAGAN_ENERGY_BEAM_AURA_ID
+                    or any(
+                        str(effect.resource_id).casefold()
+                        == _DRAGAN_ENERGY_BEAM_EFFECT_ID
+                        for effect in receivers
+                    )
+                )
+                yaw = float((player_yaws or {}).get(int(actor_id), 0.0))
+                live_visual_ids.add(visual_id)
+                if beam_aura:
+                    cached_yaw = self._player_status_aura_yaws.get(visual_id)
+                    if (
+                        cached_yaw is None
+                        or cached_yaw[:2] != (cast_id, effect_start_tick)
+                    ):
+                        self._player_status_aura_yaws[visual_id] = (
+                            cast_id, effect_start_tick, yaw,
+                        )
+                    else:
+                        yaw = cached_yaw[2]
                 owner_actor_id = int(getattr(entry, "field_20", 0))
                 # Player self-buffs are serialized with the recipient's local
                 # actor id (1), while the map simulation addresses that same
@@ -5791,19 +6033,35 @@ class LocalCombatState:
                 # their real causer id in this field.
                 if owner_actor_id in {0, 1}:
                     owner_actor_id = int(actor_id)
+                elapsed_ticks = (
+                    int(server_tick) - effect_start_tick
+                ) & 0xFFFFFFFF
+                if elapsed_ticks >= 0x80000000:
+                    elapsed_ticks = 0
+                effect_started_at = (
+                    float(now)
+                    - elapsed_ticks / SERVER_TICKS_PER_SECOND
+                )
                 visuals.append(PlayerLocationVisual(
                     instance_id=visual_id,
                     definition=definition,
-                    position=tuple(position), yaw=0.0,
+                    position=tuple(position),
+                    yaw=yaw,
                     starts_tick=int(server_tick) & 0xFFFFFFFF,
                     expires_tick=(int(server_tick) + remaining) & 0xFFFFFFFF,
                     owner_actor_id=owner_actor_id,
                     expires_at=float(expires_at),
-                    cast_id=int(entry.field_04),
+                    starts_at=effect_started_at,
+                    cast_id=cast_id,
                     receiver_status_effects=tuple(receivers),
                     source_actor_id=owner_actor_id,
                     managed_aura=True,
                 ))
+        self._player_status_aura_yaws = {
+            visual_id: state
+            for visual_id, state in self._player_status_aura_yaws.items()
+            if visual_id in live_visual_ids
+        }
         return tuple(visuals)
 
     def _active_monster_status_aura_visuals(
@@ -8036,11 +8294,14 @@ class LocalCombatState:
                         parameter_variables.get(index, "")
                         for index in range(value_count)
                     ),
-                    delay_ticks=max(
-                        0,
-                        round(
-                            max(0.0, delay_seconds)
-                            * SERVER_TICKS_PER_SECOND
+                    delay_ticks=_impact_aura_delay_ticks(
+                        parts[0],
+                        max(
+                            0,
+                            round(
+                                max(0.0, delay_seconds)
+                                * SERVER_TICKS_PER_SECOND
+                            ),
                         ),
                     ),
                     offset=tuple(

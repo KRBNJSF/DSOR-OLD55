@@ -234,15 +234,16 @@ def test_dragan_energy_beam_aura_only_strikes_monsters_touched_by_rotating_beam(
     assert [r.target_actor_id for r in res_t60] == [ahead]
     assert combat.monster_health[ahead] < ahead_hp_before
 
-    # Turning the owner (yaw = +90 deg -> -X) turns the beam onto (-4, 0, 0).
+    # The visual follows the owner position, while its rotating beam retains
+    # the cast orientation. Turning the owner must not rebase the beam phase.
     combat.monster_positions[side] = (-4.0, 0.0, 0.0)
     side_hp_before = combat.monster_health[side]
     res_turned, _ = combat.apply_player_location_auras(
         now=clock.value, server_tick=651,
         player_positions=positions, player_yaws={owner_id: math.pi * 0.5},
     )
-    assert [r.target_actor_id for r in res_turned] == [side]
-    assert combat.monster_health[side] < side_hp_before
+    assert res_turned == ()
+    assert combat.monster_health[side] == side_hp_before
 
 
 @pytest.mark.parametrize("set_id,class_name,scopes,resource", [

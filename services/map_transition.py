@@ -15,7 +15,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
-from dso_server.persistence.static_schema_compat import connect_with_legacy_maps
+from dso_server.persistence.static_schema_compat import read_only_connection
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
@@ -1839,8 +1839,14 @@ class MapTransitionService:
         stone_price = 0
         if getattr(request, "travel_point_id", "") and required_item_id is None:
             try:
-                with connect_with_legacy_maps(f"file:{Path(self.static_database_path).as_posix()}?mode=ro", uri=True) as db:
-                    row = db.execute("SELECT PriceVC FROM _Template_TravelCosts WHERE Id=?", (map_id,)).fetchone()
+                # This is immutable static content. Reuse the worker-local
+                # connection so every travel command does not reopen SQLite
+                # and repeat the legacy-schema PRAGMA/view setup.
+                db = read_only_connection(self.static_database_path)
+                row = db.execute(
+                    "SELECT PriceVC FROM _Template_TravelCosts WHERE Id=?",
+                    (map_id,),
+                ).fetchone()
                 stone_price = max(0, int(row[0] or 0)) if row else 0
             except sqlite3.Error:
                 stone_price = 0

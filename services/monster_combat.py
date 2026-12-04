@@ -945,6 +945,7 @@ class MonsterCombatService(
             player_world_positions,
             now=now,
             server_tick=int(owner_snapshot.server_tick),
+            player_yaws=player_world_yaws,
         )
         player_status_aura_visuals = tuple(
             replace(

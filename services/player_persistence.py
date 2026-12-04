@@ -51,6 +51,15 @@ PRE_RECONCILED_INVENTORY_SAVE_REASONS = frozenset({
     "quest failed",
     "quest defense result",
 })
+ACCOUNT_SAVE_REASONS_WITHOUT_BAG_REFRESH = frozenset({
+    "skill resource changed",
+    "quick slots changed",
+})
+ASYNC_IMMEDIATE_ACCOUNT_SAVE_REASONS = frozenset({
+    # Capture a used consumable immediately, but let the SQLite writer commit
+    # it asynchronously so the next combat input is not held behind disk I/O.
+    "consumable item used",
+})
 
 
 class PlayerPersistenceService:
@@ -623,7 +632,11 @@ class PlayerPersistenceService:
             return False
         # Trade reconciles both participants before committing either side.
         # Its durable boundary must not emit a bag/status notification first.
-        if reason not in PRE_RECONCILED_INVENTORY_SAVE_REASONS and achievement_catalog is None:
+        if (
+            reason not in PRE_RECONCILED_INVENTORY_SAVE_REASONS
+            and reason not in ACCOUNT_SAVE_REASONS_WITHOUT_BAG_REFRESH
+            and achievement_catalog is None
+        ):
             CharacterService._refresh_premium_bags(s)
         state = CharacterService._capture_account_state(self, s)
         if state is None:
@@ -716,7 +729,10 @@ class PlayerPersistenceService:
 
         # The trade preflight already reconciled bags; post-commit saves must
         # complete even when the participant's outbound queue is full.
-        if reason not in PRE_RECONCILED_INVENTORY_SAVE_REASONS:
+        if (
+            reason not in PRE_RECONCILED_INVENTORY_SAVE_REASONS
+            and reason not in ACCOUNT_SAVE_REASONS_WITHOUT_BAG_REFRESH
+        ):
             CharacterService._refresh_premium_bags(s)
         callback = s.gameplay_persist_callback
         if callback is None:
@@ -729,7 +745,11 @@ class PlayerPersistenceService:
                     s.gameplay_coalesced_saves_skipped += 1
                     return False
                 s.gameplay_last_coalesced_save_at = now
-        if not flush and progression_queue.active() is not None:
+        if (
+            not flush
+            and reason not in ASYNC_IMMEDIATE_ACCOUNT_SAVE_REASONS
+            and progression_queue.active() is not None
+        ):
             # A loose save only has to capture the latest state soon, not on
             # the packet handler's thread: one queued capture per session
             # absorbs every request made before it runs.

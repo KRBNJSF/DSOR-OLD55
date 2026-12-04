@@ -909,6 +909,7 @@ class PlayerInitializationStateService:
                 ).get("ItemCategory") in mercenary_equipment_categories
             )
         )
+        mark("mercenary_scan")
         if mercenary_item_ids:
             enchanted_mercenary_ids = roll_new_equipment_enchantments(
                 self.static_database_path,
@@ -923,6 +924,7 @@ class PlayerInitializationStateService:
                     f"and base values on {len(enchanted_mercenary_ids)} "
                     f"mercenary equipment item(s): {enchanted_mercenary_ids}"
                 )
+        mark("mercenary_enchants")
         if class_name == "dwarf":
             inventory, enchanted_item_ids = (
                 backfill_missing_equipment_enchantments(
@@ -938,6 +940,7 @@ class PlayerInitializationStateService:
                     f"enchantments to {len(enchanted_item_ids)} legacy "
                     f"dwarf equipment item(s): {enchanted_item_ids}"
                 )
+        mark("dwarf_enchants")
         if FORCE_LOOT_DROPS_FOR_TESTING:
             inventory, promoted_item_ids = (
                 promote_local_loot_equipment_levels(
@@ -953,12 +956,13 @@ class PlayerInitializationStateService:
                     f"item(s) to level {max(1, int(character.level))}: "
                     f"{promoted_item_ids}"
                 )
+        mark("forced_loot")
         inventory = repair_skin_source_inventory(
             inventory,
             static_database_path=self.static_database_path,
             class_name=CLASS_NAMES[int(character.class_id)],
         )
-        mark("skins")
+        mark("skin_repair")
         refresh_inventory_economy_values(
             self.static_database_path,
             inventory,

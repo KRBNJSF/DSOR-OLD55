@@ -53,6 +53,10 @@ _PERSISTENT_SCRIPTED_ACTORS = frozenset({
 WORLD_LOOT_LOCK_WAIT_SECONDS: Final = max(
     0.01, float(os.environ.get("DSO_WORLD_LOOT_LOCK_WAIT_SECONDS", "0.2"))
 )
+WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS: Final = max(
+    0.001,
+    float(os.environ.get("DSO_WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS", "0.01")),
+)
 _WORLD_LOOT_LOCK_SKIP_LOG_INTERVAL_SECONDS: Final = 2.0
 # Silver Essence and Shining Silver Essence are event ammunition in static.db4
 # and are authored with AutoPickUp=None. Let active Premium/Deluxe accounts
@@ -1177,6 +1181,7 @@ class WorldService:
         CharacterService._reconcile_world_loot_visibility(
             s,
             move.relative_position,
+            wait_seconds=WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS,
         )
         CharacterService._pickup_nearby_auto_loot(
             s, move.relative_position
@@ -1194,34 +1199,35 @@ class WorldService:
             combat = s.gameplay_combat_state
             last_move = s.gameplay_last_move
 
+        actor_id = int(decoded.value)
         if combat is not None:
             with combat.lock:
-                alive_actor_ids = set(combat.alive_actor_ids)
-                current_positions = dict(combat.monster_positions)
+                actor_is_alive = combat.monster_health.get(actor_id, 0) > 0
+                actor_position = combat.monster_positions.get(actor_id)
+                original_group = combat.group_for_actor(actor_id)
         else:
-            alive_actor_ids = (
-                set(encounter.actor_ids)
-                if encounter is not None
-                else set()
+            original_group = (
+                encounter.group_for_actor(actor_id)
+                if encounter is not None else None
             )
-            current_positions = {}
-        original_group = (
-            combat.group_for_actor(decoded.value)
-            if combat is not None
-            else encounter.group_for_actor(decoded.value)
-            if encounter is not None
-            else None
-        )
+            actor_is_alive = bool(
+                original_group is not None
+                and actor_id in original_group.actor_ids
+            )
+            actor_position = None
         if decoded.value in CharacterService._pending_entrance_actor_ids(s, combat):
             return
         requested_group = (
             original_group.runtime_subset(
-                {int(decoded.value)},
-                positions=current_positions or None,
+                {actor_id},
+                positions=(
+                    {actor_id: actor_position}
+                    if actor_position is not None else None
+                ),
             )
             if (
                 original_group is not None
-                and int(decoded.value) in alive_actor_ids
+                and actor_is_alive
             )
             else None
         )
@@ -1239,7 +1245,6 @@ class WorldService:
             and decoded.value in requested_group.actor_ids
             and player_world is not None
         ):
-            actor_position = current_positions.get(decoded.value)
             if actor_position is not None:
                 actor_is_near = (
                     (float(actor_position[0]) - float(player_world[0])) ** 2
@@ -1258,7 +1263,7 @@ class WorldService:
                 rejected_for_distance = True
             elif (
                 original_group is not None
-                and decoded.value not in alive_actor_ids
+                and not actor_is_alive
             ):
                 # Dead map-world actors remain dead until the encounter is
                 # explicitly reset. A late client ActorRequest must not
@@ -1454,7 +1459,7 @@ class WorldService:
                     ))
             CharacterService._start_monster_chase(s)
         requested_monster = (
-            combat.monsters.get(int(decoded.value))
+            combat.monsters.get(actor_id)
             if combat is not None
             else None
         )
@@ -1620,12 +1625,13 @@ class WorldService:
             wire_position: tuple[float, float, float] | None = None,
             *,
             label: str = "world-loot-vicinity",
+            wait_seconds: float = WORLD_LOOT_LOCK_WAIT_SECONDS,
     ) -> tuple[tuple[int, ...], tuple[int, ...]]:
         # Item registration and pickup both mutate the client's ItemManager.
         # Serialize their complete reliable writes so a pickup response cannot
         # overtake the NewItem that makes its DiscardItem valid on the client.
         with CharacterService._world_loot_lock_section(
-            s, label=label, wait_seconds=WORLD_LOOT_LOCK_WAIT_SECONDS,
+            s, label=label, wait_seconds=wait_seconds,
         ) as locked:
             if not locked:
                 return (), ()
@@ -1725,7 +1731,10 @@ class WorldService:
         )
         with CharacterService._world_loot_lock_section(
             s, label=f"world-loot-pickup:{int(item_id)}",
-            wait_seconds=WORLD_LOOT_LOCK_WAIT_SECONDS,
+            wait_seconds=(
+                WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS
+                if automatic else WORLD_LOOT_LOCK_WAIT_SECONDS
+            ),
         ) as locked:
             if not locked:
                 # The drop stays authoritative and on the ground; auto pickup

@@ -491,11 +491,13 @@ class InventoryInteractionService:
             # not a new account mutation.
             return
         CharacterService._accept_gameplay_state_command(s, 0x0051)
-        CharacterService._request_account_save(
-            s, "quick slots changed", flush=True
-        )
+        # QuickSlotsCommand can echo a full bar snapshot for every bar during
+        # map/bootstrap recovery. AccountStateStore already writes snapshots
+        # on its background writer and coalesces them by character; waiting for
+        # SQLite here would stall this session's ordered gameplay-input queue.
+        CharacterService._request_account_save(s, "quick slots changed")
         print(
-            f"[{GAMEPLAY_SERVICE_NAME}] saved {slot_count} quick slots for "
+            f"[{GAMEPLAY_SERVICE_NAME}] queued {slot_count} quick slots for "
             f"bar {bar_index}"
             + (
                 " (discarded unsupported entries: "

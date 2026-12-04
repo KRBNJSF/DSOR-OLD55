@@ -1329,6 +1329,22 @@ class LocalMonsterEncounter:
     quest_clear_regions: Mapping[str, ClearRegionSpawn] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    _group_by_actor: Mapping[int, MonsterSpawnGroup] = field(
+        init=False, repr=False, compare=False,
+        default_factory=lambda: MappingProxyType({}),
+    )
+
+    def __post_init__(self) -> None:
+        # ActorRequest runs on the same ordered input path as skills. Build
+        # this immutable lookup while the encounter loads so each request does
+        # not scan every authored spawn group before it can activate a monster.
+        groups_by_actor = {}
+        for group in self.groups:
+            for actor_id in group.actor_ids:
+                groups_by_actor.setdefault(int(actor_id), group)
+        object.__setattr__(
+            self, "_group_by_actor", MappingProxyType(groups_by_actor)
+        )
 
     def player_is_near(self, position: tuple[float, float, float]) -> bool:
         position = self.coordinate_frame.wire_to_world(position)
@@ -1410,13 +1426,7 @@ class LocalMonsterEncounter:
         return tuple(result)
 
     def group_for_actor(self, actor_id: int) -> MonsterSpawnGroup | None:
-        return next(
-            (
-                group for group in self.groups
-                if int(actor_id) in group.actor_ids
-            ),
-            None,
-        )
+        return self._group_by_actor.get(int(actor_id))
 
     def runtime_for_actor(self, actor_id: int) -> MonsterRuntimeDefinition:
         for definition in self.runtime_definitions:

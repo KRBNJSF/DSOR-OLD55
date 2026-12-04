@@ -18,6 +18,7 @@ from dso_server.protocol.gameplay_protocol import (
 )
 
 from dso_server.runtime.context import *
+from dso_server.runtime import latency_stats
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.local_combat_state import damage_type_ids
 from dso_server.gameplay.player_skill_timing import apply_skill_cooldown_effect_locked
@@ -1140,6 +1141,10 @@ class CombatResolutionService:
                     f"wire_attacker={hit_attacker_actor_id} "
                     f"wire_source={hit_source_actor_id} wire_impact=0.0 "
                     f"wire_damage_type={hit_damage_type} "
+                    f"skill_index={int(getattr(resolution, 'skill_index', 0))} "
+                    f"cast_id={int(getattr(resolution, 'cast_id', 0))} "
+                    f"location_aura_hit={bool(getattr(resolution, 'location_aura_hit', False))} "
+                    f"periodic={bool(getattr(resolution, 'periodic_damage', False))} "
                     f"hp={resolution.current_health}/{resolution.maximum_health} "
                     f"killed={bool(getattr(resolution, 'killed', False))} "
                     f"tick={resolution.server_tick}"
@@ -2321,9 +2326,9 @@ class CombatResolutionService:
                         "caster",
                     ))
         for definition, target, resolution, center_position, target_context in explosions:
-            # Preserve the authored DE on projectile blasts. Explosive Arrow's
-            # 0.1 s (two server ticks) gives the direct-hit packet and impact
-            # location effect time to arrive before the explosion damage.
+            # Known projectile impact-damage auras retain one server tick of
+            # DE at geometry load time. This gives the direct-hit event room
+            # to dispatch before the blast while cutting the two-tick wait.
             delay_ticks = max(0, int(definition.delay_ticks))
             delay = delay_ticks / float(SERVER_TICKS_PER_SECOND)
             arguments = (s, s.gameplay_chase_generation, combat, definition, target,
@@ -2336,11 +2341,15 @@ class CombatResolutionService:
                     *arguments, None, None, target_context, critical_seed
                 )
                 continue
+            expected_due_at = time.perf_counter() + delay
             with s.flow_lock:
                 key = ("receiver-hosted-aura", object())
                 timer = s.gameplay_deadline_timer(
                     delay, CharacterService._explode_receiver_hosted_aura,
-                    args=(*arguments, None, key, target_context, critical_seed))
+                    args=(
+                        *arguments, None, key, target_context, critical_seed,
+                        expected_due_at,
+                    ))
                 timer.daemon = True
                 s.gameplay_projectile_timers[key] = timer
             timer.start()
@@ -2470,12 +2479,16 @@ class CombatResolutionService:
                 int(projectile_index),
                 int(definition.effect_id),
             )
+            expected_due_at = time.perf_counter() + delay
             with s.flow_lock:
                 old_timer = s.gameplay_projectile_timers.pop(key, None)
                 timer = s.gameplay_deadline_timer(
                     delay,
                     CharacterService._explode_receiver_hosted_aura,
-                    args=(*arguments, key, "caster", critical_seed),
+                    args=(
+                        *arguments, key, "caster", critical_seed,
+                        expected_due_at,
+                    ),
                 )
                 timer.daemon = True
                 s.gameplay_projectile_timers[key] = timer
@@ -2490,7 +2503,9 @@ class CombatResolutionService:
                                       receivers_override=None,
                                       timer_key=None,
                                       target_context="host",
-                                      critical_seed=0) -> None:
+                                       critical_seed=0,
+                                       expected_due_at=None) -> None:
+        callback_started_at = time.perf_counter()
         with s.flow_lock:
             if timer_key is not None and s.gameplay_projectile_timers.pop(timer_key, None) is None:
                 return
@@ -2499,6 +2514,11 @@ class CombatResolutionService:
                 return
             character = s.gameplay_character
             inventory = s.gameplay_inventory
+        if expected_due_at is not None:
+            latency_stats.record(
+                "impact aura callback lateness",
+                max(0.0, callback_started_at - float(expected_due_at)),
+            )
         if character is None:
             return
         owner_actor_id = int(
@@ -2580,6 +2600,11 @@ class CombatResolutionService:
                 )
                 if target_tokens.intersection(monster_target_tokens)
                 else ()
+            )
+        if expected_due_at is not None and resolutions:
+            latency_stats.record(
+                "impact aura damage-resolution lateness",
+                max(0.0, time.perf_counter() - float(expected_due_at)),
             )
         if target_tokens.intersection(monster_target_tokens) and s.gameplay_pvp_enabled:
             callback = s.gameplay_presence_callback
@@ -3114,6 +3139,20 @@ class CombatResolutionService:
             for definition in definitions:
                 combat = s.gameplay_combat_state
                 duration = int(definition.duration_ticks)
+                # Item-set cooldown effects are proc gates as well as visible
+                # status effects. Replacing a live gate would rerun its
+                # StartModifiers (and trigger its child proc) on every cast,
+                # defeating the cooldown. Keep the first instance until it
+                # expires, then allow the next proc to start a new cooldown.
+                if (
+                    definition.item_set_program
+                    and duration > 0
+                    and str(definition.resource_id).casefold().endswith("_cooldown")
+                    and CharacterService._running_player_status_effect(
+                        s, definition.effect_id, now=applied_at,
+                    ) is not None
+                ):
+                    continue
                 cooldown_phase = (
                     cooldown_modifier_phase(
                         definition.effect_id, cooldown_catalog, instant=True,

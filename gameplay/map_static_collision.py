@@ -183,8 +183,9 @@ class StaticLineOfSight:
     """World-space wall triangles bucketed in a coarse X/Z grid."""
 
     def __init__(self, triangles) -> None:
-        # Flat float64 rows of 11: a, edge1, edge2 and the triangle's Y span
-        # (a 100k-triangle dungeon stays near 10 MB).
+        # Flat float64 rows of 15: a, edge1, edge2, the triangle's Y span and
+        # its X/Z bounds. The bounds cheaply reject cell candidates that are
+        # nowhere near this particular ray segment.
         self._triangles = array("d")
         count = 0
         cells: dict[tuple[int, int], list[int]] = {}
@@ -198,16 +199,17 @@ class StaticLineOfSight:
             length = math.sqrt(nx * nx + ny * ny + nz * nz)
             if length <= 1e-8 or abs(ny) / length > MAXIMUM_WALL_UPWARD_NORMAL_RATIO:
                 continue
+            min_x, max_x = min(a[0], b[0], c[0]), max(a[0], b[0], c[0])
+            min_y, max_y = min(a[1], b[1], c[1]), max(a[1], b[1], c[1])
+            min_z, max_z = min(a[2], b[2], c[2]), max(a[2], b[2], c[2])
             index = count
             count += 1
             self._triangles.extend((
                 a[0], a[1], a[2], e1[0], e1[1], e1[2], e2[0], e2[1], e2[2],
-                min(a[1], b[1], c[1]), max(a[1], b[1], c[1]),
+                min_y, max_y, min_x, max_x, min_z, max_z,
             ))
-            for x in range(math.floor(min(a[0], b[0], c[0]) / size),
-                           math.floor(max(a[0], b[0], c[0]) / size) + 1):
-                for z in range(math.floor(min(a[2], b[2], c[2]) / size),
-                               math.floor(max(a[2], b[2], c[2]) / size) + 1):
+            for x in range(math.floor(min_x / size), math.floor(max_x / size) + 1):
+                for z in range(math.floor(min_z / size), math.floor(max_z / size) + 1):
                     cells.setdefault((x, z), []).append(index)
         self._count = count
         self._cells = {cell: array("i", ids) for cell, ids in cells.items()}
@@ -238,21 +240,41 @@ class StaticLineOfSight:
 
     def first_hit(self, start, end) -> float | None:
         """Fraction (0..1] of the segment ``start -> end`` before a wall."""
-        ox, oy, oz = (float(value) for value in start[:3])
-        dx, dy, dz = (float(end[i]) - (ox, oy, oz)[i] for i in range(3))
+        ox, oy, oz = (float(start[0]), float(start[1]), float(start[2]))
+        ex, ey, ez = (float(end[0]), float(end[1]), float(end[2]))
+        dx, dy, dz = ex - ox, ey - oy, ez - oz
         low, high = min(oy, oy + dy), max(oy, oy + dy)
         best = None
         seen = set()
         triangles = self._triangles
-        for *cell, exit_t in self._cells_along(ox, oz, ox + dx, oz + dz):
-            for index in self._cells.get(tuple(cell), ()):
+        cell_enter_t = 0.0
+        for cx, cz, exit_t in self._cells_along(ox, oz, ox + dx, oz + dz):
+            segment_end_t = min(1.0, exit_t)
+            x0, x1 = ox + dx * cell_enter_t, ox + dx * segment_end_t
+            z0, z1 = oz + dz * cell_enter_t, oz + dz * segment_end_t
+            segment_min_x, segment_max_x = min(x0, x1), max(x0, x1)
+            segment_min_z, segment_max_z = min(z0, z1), max(z0, z1)
+            for index in self._cells.get((cx, cz), ()):
                 if index in seen:
                     continue
-                seen.add(index)
-                row = index * 11
+                row = index * 15
                 if triangles[row + 10] < low or triangles[row + 9] > high:
+                    seen.add(index)
                     continue
-                ax, ay, az, e1x, e1y, e1z, e2x, e2y, e2z = triangles[row:row + 9]
+                # A triangle can occupy several cells. Do not mark it seen
+                # until its bounds overlap this cell's part of the ray, or a
+                # later cell containing the actual intersection would skip it.
+                if (
+                    triangles[row + 12] < segment_min_x
+                    or triangles[row + 11] > segment_max_x
+                    or triangles[row + 14] < segment_min_z
+                    or triangles[row + 13] > segment_max_z
+                ):
+                    continue
+                seen.add(index)
+                ax, ay, az = triangles[row], triangles[row + 1], triangles[row + 2]
+                e1x, e1y, e1z = triangles[row + 3], triangles[row + 4], triangles[row + 5]
+                e2x, e2y, e2z = triangles[row + 6], triangles[row + 7], triangles[row + 8]
                 # Moller-Trumbore, two-sided.
                 px = dy * e2z - dz * e2y
                 py = dz * e2x - dx * e2z
@@ -278,6 +300,7 @@ class StaticLineOfSight:
                 # Cells are visited in order along the segment: every later
                 # cell starts beyond this hit.
                 return best
+            cell_enter_t = exit_t
         return best
 
     def blocked(self, start, end) -> bool:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 from dso_server.runtime.context import *
+from dso_server.runtime import latency_stats
 from dso_server.protocol.world_loot_protocol import nearby_ground_loot_positions
 from dso_server.runtime.transport import Session
 
@@ -73,6 +74,7 @@ class PlayerProjectileService:
         loot, status effects, and exact-deadline batching stay centralized.
         """
 
+        callback_started_at = time.perf_counter()
         ordered_keys = tuple(timer_keys)
         replacement_timer = None
         selected_key = None
@@ -149,6 +151,10 @@ class PlayerProjectileService:
                 replacement_timer.cancel()
                 return
         else:
+            latency_stats.record(
+                "projectile deadline callback lateness",
+                max(0.0, callback_started_at - float(due_at)),
+            )
             with s.flow_lock:
                 if (
                     not s.connected
@@ -281,6 +287,17 @@ class PlayerProjectileService:
                         candidate_key for candidate_key, _ in due_candidates
                     )
                     resolution_state = 'resolved'
+
+        if (
+            source_actor_id is not None
+            and resolution_state == 'resolved'
+            and pending is not None
+            and resolved_pairs
+        ):
+            latency_stats.record(
+                "projectile impact resolution lateness",
+                max(0.0, time.perf_counter() - float(pending.due_at)),
+            )
 
         if resolution_state == 'reschedule':
             replacement_timer = s.gameplay_deadline_timer(

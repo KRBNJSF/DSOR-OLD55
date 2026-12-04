@@ -5,6 +5,7 @@ from __future__ import annotations
 from dso_server.persistence.account_registry import UnknownAccountError
 from dso_server.persistence.character_roster import load_character_roster
 from dso_server.protocol.map_packets import client_area_ruleset
+from dso_server.protocol.character_selection import CLASS_NAMES
 
 from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
@@ -64,6 +65,7 @@ class LifecycleService:
         from dso_server.gameplay.map_event_state import load_map_signal_catalog
         from dso_server.gameplay.map_unlocks import map_unlock_catalog
         from dso_server.gameplay.skin_collection import load_skin_catalog
+        from dso_server.gameplay.skin_unlocks import warm_skin_source_templates
         from dso_server.gameplay.stickerbook_state import load_sticker_definition
         from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
         from dso_server.protocol.consumable_protocol import load_consumable_catalog
@@ -78,6 +80,10 @@ class LifecycleService:
             ("map unlocks", lambda: map_unlock_catalog(str(path))),
             ("events", self._event_catalog),
             ("skins", lambda: load_skin_catalog(path)),
+            (
+                "skin source templates",
+                lambda: warm_skin_source_templates(path, CLASS_NAMES.values()),
+            ),
             ("status runtime", lambda: load_status_runtime_catalog(path)),
             ("sticker book", lambda: load_sticker_definition(path, "")),
         ):

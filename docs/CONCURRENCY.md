@@ -18,10 +18,15 @@ Gameplay currently enters the same state from several execution contexts:
 Queued gameplay handlers hold the session's plain `gameplay_mutation_lock`
 transaction gate. This is separate from the short-lived `session_flow` and
 `map_combat` state locks: handler I/O waits run on workers while reception
-continues. Trade elects one executor under its registry lock, freezes accepted
-offers, releases the registry lock, and reserves both participants' mutation
-gates. Other trade commands observe `busy` and return instead of waiting for
-the executor while retaining a participant gate. Session-targeted CMS actions
+continues. Ingress acquires the transaction gate without blocking; if map
+initialization or another long transaction owns it, the FIFO head is restored
+and retried by the scheduler after 10 ms. This prevents a busy player's
+transaction from occupying a shared ingress worker, and measured queue wait
+includes time spent waiting for the gate. Trade elects one executor under its
+registry lock, freezes accepted offers, releases the registry lock, and reserves
+both participants' mutation gates. Other trade commands observe `busy` and
+return instead of waiting for the executor while retaining a participant gate.
+Session-targeted CMS actions
 and final retirement persistence use the same gate.
 
 Retiring endpoints remain reserved until their cleanup worker has finished the
@@ -119,12 +124,13 @@ branch on them.
 pickup response must never interleave, or the client rejects the discard.
 
 It is not a state domain, so the domain policy above does not apply, but it has
-its own rule: **acquisitions are bounded**. `CharacterService._world_loot_lock_section`
-waits at most `DSO_WORLD_LOOT_LOCK_WAIT_SECONDS` (default 0.2 s) and then
-reports contention instead of acquiring. A skipped section is always safe:
-registration/pickup publishing is idempotent and is repeated by the next
-movement tick, while waiting could park the session's ingress worker behind a
-holder for as long as that holder needed.
+its own rule: **acquisitions are bounded**. Movement reconciliation and
+automatic pickups wait at most `DSO_WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS`
+(default 0.01 s); other world-item actions use
+`DSO_WORLD_LOOT_LOCK_WAIT_SECONDS` (default 0.2 s). A skipped section is
+always safe: registration/pickup publishing is idempotent and is repeated by
+the next movement tick, while a long wait could park the session's ingress
+worker and queue every later cast behind it.
 
 The holder is expected to be short. Persistence and presence publication for a
 pickup run in `_pickup_world_item`, after the lock is released, because
@@ -168,6 +174,7 @@ returns `False`: timeout raises `LockAcquisitionTimeout`.
 | `DSO_GAMEPLAY_INGRESS_WORKERS` | `4` | movement/skill ingress worker count, isolated from deadline callbacks; valid range is 1..32 |
 | `DSO_GAMEPLAY_INITIALIZATION_WORKERS` | `1` | local-player initialization workers; the 0x006f handler no longer runs initialization on the receive thread; valid range is 1..8 |
 | `DSO_WORLD_LOOT_LOCK_WAIT_SECONDS` | `0.2` | maximum wait for the world-item serialization lock; a contended section is skipped and retried on the next movement tick |
+| `DSO_WORLD_LOOT_MOVEMENT_LOCK_WAIT_SECONDS` | `0.01` | maximum wait for movement reconciliation and automatic pickups before they yield to the next movement |
 
 The configured timeout must be positive and finite and is capped at 300
 seconds. Invalid configuration fails during import.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 import sqlite3
@@ -83,6 +84,32 @@ def _skin_source_templates(
     finally:
         database.close()
     return frozenset(str(row[2]) for row in rows if row[2])
+
+
+def warm_skin_source_templates(
+        static_database_path: str | Path,
+        class_names: Iterable[str],
+) -> tuple[str, ...]:
+    """Prime the cold per-class skin-source cache before a player enters.
+
+    The first inventory repair otherwise runs the three-table lookup while
+    map initialization holds the player's input transaction gate. Later map
+    entries use the cached result, so doing this once during catalog warm-up
+    moves that one-time cost out of the player's ingress queue.
+    """
+
+    revision = file_revisions.observed_revision(static_database_path)
+    if revision is None:
+        return ()
+    path = str(static_database_path)
+    warmed = []
+    for class_name in dict.fromkeys(
+            str(value).strip().lower() for value in class_names):
+        if not class_name:
+            continue
+        _skin_source_templates(path, *revision, class_name)
+        warmed.append(class_name)
+    return tuple(warmed)
 
 
 def repair_skin_source_inventory(

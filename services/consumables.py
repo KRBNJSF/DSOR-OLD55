@@ -1240,8 +1240,11 @@ class ConsumableService:
             definition,
             database_path=self.static_database_path,
         )
+        # The inventory is already authoritative in memory. Queue its snapshot
+        # for the database writer instead of waiting for disk sync in the
+        # per-session input FIFO, which otherwise holds up the next skill.
         CharacterService._request_account_save(
-            s, "consumable item used", flush=True
+            s, "consumable item used", flush=False
         )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] consumed {item.template_id!r}; "

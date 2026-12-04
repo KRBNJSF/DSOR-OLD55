@@ -93,6 +93,7 @@ _GAMEPLAY_MOVE_COMMAND = MOVE_COMMAND
 _GAMEPLAY_ACTOR_REQUEST_COMMAND = ACTOR_REQUEST_COMMAND
 _GAMEPLAY_SKILL_DISPATCH_BATCH_LIMIT = 8
 _GAMEPLAY_SKILL_DISPATCH_QUEUE_LIMIT = 512
+_GAMEPLAY_SKILL_DISPATCH_MUTATION_RETRY_SECONDS = 0.010
 _GAMEPLAY_SKILL_DISPATCH_STALL_SECONDS = 0.500
 _GAMEPLAY_SKILL_DISPATCH_SLOW_COMMAND_SECONDS = 0.050
 _GAMEPLAY_SKILL_DISPATCH_STALL_LOG_INTERVAL_SECONDS = 2.0
@@ -158,12 +159,12 @@ class DispatchService:
         return token
 
     def _schedule_gameplay_skill_dispatch(
-            self, s: Session, token: int) -> None:
+            self, s: Session, token: int, *, delay_seconds: float = 0.0) -> None:
         """Schedule one bounded queue slice without holding a state lock."""
 
         try:
             timer = s.gameplay_ingress_timer(
-                0.0,
+                max(0.0, float(delay_seconds)),
                 self._drain_gameplay_skill_dispatch,
                 args=(s, token),
             )
@@ -389,6 +390,7 @@ class DispatchService:
         """Execute an ordered, bounded slice and isolate command failures."""
 
         processed = 0
+        deferred_for_mutation_lock = False
         batch_combat = s.gameplay_combat_state
         with s.gameplay_remote_skill_batch_lock:
             s.gameplay_remote_skill_batch = []
@@ -419,26 +421,59 @@ class DispatchService:
                 if command_id not in _GAMEPLAY_BULLET_SKILL_COMMANDS:
                     CharacterService._flush_remote_player_skill_batch(s)
                 self._wait_for_prior_progression(s, command_id)
+                # Map initialization and a handful of administrative writes
+                # hold this gate for much longer than an input command. Never
+                # park a fixed ingress worker on that lock: keep this FIFO head
+                # in place and retry it from the scheduler so another player's
+                # input can use the worker in the meantime.
+                mutation_lock = s.gameplay_mutation_lock
+                if not mutation_lock.acquire(blocking=False):
+                    can_requeue = (
+                        queued_generation == generation
+                        and self._gameplay_skill_dispatch_session_is_current(
+                            s, context, command_id
+                        )
+                    )
+                    with s.gameplay_skill_dispatch_lock:
+                        if (
+                            can_requeue
+                            and s.gameplay_skill_dispatch_scheduled_token == token
+                            and s.gameplay_skill_dispatch_generation == generation
+                        ):
+                            s.gameplay_skill_dispatch_queue.appendleft((
+                                queued_generation,
+                                context,
+                                command_id,
+                                payload,
+                                bit_length,
+                                queued_at,
+                            ))
+                            deferred_for_mutation_lock = True
+                    if deferred_for_mutation_lock:
+                        break
+                    processed += 1
+                    continue
+
                 previous_bit_length = s.current_message_bit_length
                 s.current_message_bit_length = bit_length
                 s.current_message_received_at = queued_at
                 started_at = time.perf_counter()
-                with s.gameplay_skill_dispatch_lock:
-                    s.gameplay_skill_dispatch_running_since = started_at
-                    s.gameplay_skill_dispatch_worker_ident = (
-                        threading.get_ident()
-                    )
-                    s.gameplay_skill_dispatch_current_command = command_id
                 try:
+                    with s.gameplay_skill_dispatch_lock:
+                        s.gameplay_skill_dispatch_running_since = started_at
+                        s.gameplay_skill_dispatch_worker_ident = (
+                            threading.get_ident()
+                        )
+                        s.gameplay_skill_dispatch_current_command = command_id
                     # Trades reserve both participants' mutation gates. This
                     # gate is distinct from flow_lock: handlers may take short
                     # state snapshots and wait for persistence without holding
                     # a guarded state lock across either operation.
-                    with s.gameplay_mutation_lock:
-                        if self._gameplay_skill_dispatch_session_is_current(s, context, command_id):
-                            self._dispatch_gameplay_skill_command_now(
-                                s, command_id, payload
-                            )
+                    if self._gameplay_skill_dispatch_session_is_current(
+                            s, context, command_id):
+                        self._dispatch_gameplay_skill_command_now(
+                            s, command_id, payload
+                        )
                 except Exception as exc:
                     print(
                         f"[{GAMEPLAY_SERVICE_NAME}] ERROR: queued gameplay "
@@ -448,6 +483,7 @@ class DispatchService:
                     )
                     traceback.print_exc()
                 finally:
+                    mutation_lock.release()
                     s.current_message_bit_length = previous_bit_length
                     s.current_message_received_at = None
                     finished_at = time.perf_counter()
@@ -458,10 +494,17 @@ class DispatchService:
                         s.gameplay_skill_dispatch_current_command = None
                     runtime = finished_at - started_at
                     queue_age = started_at - queued_at
-                    latency_stats.record(latency_stats.command_kind(command_id), runtime)
+                    command_kind = latency_stats.command_kind(command_id)
+                    latency_stats.record(command_kind, runtime)
                     latency_stats.record("input queue wait", queue_age)
+                    latency_stats.record(
+                        f"{command_kind} queue wait", queue_age
+                    )
                     log_slow_command = False
-                    if runtime >= _GAMEPLAY_SKILL_DISPATCH_SLOW_COMMAND_SECONDS:
+                    if (
+                        runtime >= _GAMEPLAY_SKILL_DISPATCH_SLOW_COMMAND_SECONDS
+                        or queue_age >= _GAMEPLAY_SKILL_DISPATCH_SLOW_COMMAND_SECONDS
+                    ):
                         with s.gameplay_skill_dispatch_lock:
                             if (
                                 finished_at
@@ -499,7 +542,16 @@ class DispatchService:
                 CharacterService._send_remote_player_skill_batch(
                     s, queued_remote_skills,
                 )
-            self._finish_gameplay_skill_dispatch_slice(s, token)
+            if deferred_for_mutation_lock:
+                self._schedule_gameplay_skill_dispatch(
+                    s,
+                    token,
+                    delay_seconds=(
+                        _GAMEPLAY_SKILL_DISPATCH_MUTATION_RETRY_SECONDS
+                    ),
+                )
+            else:
+                self._finish_gameplay_skill_dispatch_slice(s, token)
 
     @staticmethod
     def _handle_simple_gameplay_command(
@@ -558,6 +610,14 @@ class DispatchService:
         command_id = (
             int.from_bytes(payload[1:3], 'little') if len(payload) >= 3 else None
         )
+        if (
+            s.gameplay_mode
+            and command_id == GROUP_MEMBER_EQUIPMENT_INFO_COMMAND
+        ):
+            # The R225 client emits this info command repeatedly, but
+            # gameplay dispatch intentionally has no handler or side effect.
+            # Don't let a no-op occupy the ordered input queue ahead of a cast.
+            return
         hot_input = _spatial_input(command_id)
         if (
             s.gameplay_mode and command_id is not None
@@ -595,7 +655,11 @@ class DispatchService:
                 f"presence_ready={s.gameplay_presence_ready}"
             )
         if s.gameplay_mode:
-            if s.gameplay_presence_ready and CharacterService._refresh_premium_bags(s):
+            if (
+                s.gameplay_presence_ready
+                and command_id != QUICK_SLOTS_COMMAND
+                and CharacterService._refresh_premium_bags(s)
+            ):
                 CharacterService._request_account_save(s, "premium bags reconciled", flush=True)
             if command_id == STILL_ALIVE_COMMAND:
                 # UpdateLockedExits() requires localPlayerActor to be valid.

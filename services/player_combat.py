@@ -332,12 +332,15 @@ class PlayerCombatService(PlayerCastTimingService):
 
     @staticmethod
     def _handle_bullet_skill(s: Session, payload: bytes) -> None:
+        command_id = int.from_bytes(payload[1:3], "little")
+        phase = latency_stats.PhaseTimer(
+            latency_stats.command_kind(command_id)
+        )
         CharacterService._cancel_home_teleport(s, "skill cast")
         if CharacterService._player_victim_feature_locked(
             s, "skills", "regularskills"
         ):
             return
-        command_id = int.from_bytes(payload[1:3], "little")
         if command_id == TARGET_BULLET_SKILL_COMMAND:
             client_skill = decode_target_bullet_skill(
                 payload, s.current_message_bit_length
@@ -384,9 +387,9 @@ class PlayerCombatService(PlayerCastTimingService):
             return
         # Using a skill consumes the post-respawn invulnerability shield.
         CharacterService._cancel_respawn_protection(s)
+        phase.mark("decode and admission")
         now = time.perf_counter()
         cast_now = CharacterService._cast_clock_anchor(s, now)
-        phase = latency_stats.PhaseTimer("bullet-skill")
         timers = []
         old_timers = []
         position = None
@@ -568,9 +571,13 @@ class PlayerCombatService(PlayerCastTimingService):
                         ),
                     )
                 return
+        phase.mark("timing gate")
         if rejection is None:
             CharacterService._cancel_mount_cast(s, "combat skill started")
+        phase.mark("mount cast cancel")
+        if rejection is None:
             CharacterService._remove_mount_ride(s, reason="combat skill started")
+        phase.mark("mount ride remove")
         if rejection is None and runtime_cast and combat is not None:
             # The cast is accepted: it burns essence. The damage range above
             # was calculated with the essence still equipped, which is the
@@ -579,7 +586,7 @@ class PlayerCombatService(PlayerCastTimingService):
                 s, combat, skill_index=skill.skill_index
             )
 
-        phase.mark("timing and essence")
+        phase.mark("essence spend")
         # Relay the accepted cast before hit discovery and projectile planning.
         # Remote clients can start its animation while the server resolves the
         # authoritative impact.
@@ -788,6 +795,13 @@ class PlayerCombatService(PlayerCastTimingService):
                     label="player-attack-speed-bonus-stack",
                 )
         phase.mark("skill-start effects")
+        # Projectile hit deadlines are authoritative and already carry an
+        # absolute due_at. Arm them before building the optional trail aura
+        # timers below; a dense trail can take tens of milliseconds to
+        # schedule and must not make a projectile hit late.
+        for timer in timers:
+            timer.start()
+        phase.mark("timers armed")
         if all((runtime_cast, combat, encounter, position, source_actor_id)):
             CharacterService._schedule_player_bullet_trail(
                 s, combat, encounter, skill, client_skill, position,
@@ -851,8 +865,6 @@ class PlayerCombatService(PlayerCastTimingService):
                             remaining_delay=float(flight_delay),
                         )
         phase.mark("trail")
-        for timer in timers:
-            timer.start()
         # A cast is authoritative map activity, so re-arm the simulation owner
         # from the combat path itself. Previously nothing here or on the impact
         # path ever restarted the worker: recovery depended entirely on the
