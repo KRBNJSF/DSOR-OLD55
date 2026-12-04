@@ -125,7 +125,14 @@ def build_item_receipts(
     for grant in grants:
         template_id = str(grant.template_id)
         remaining = int(grant.amount)
-        show_receipt = not is_equipment_item_category(grant.item_category)
+        category = str(grant.item_category or "").strip().casefold()
+        # LootGenItem shares the broad world-drop equipment bucket, but it is
+        # a consumable container. Suppressing its receipt hides daily-login
+        # lootboxes even though they were added to the inventory successfully.
+        show_receipt = (
+            not is_equipment_item_category(category)
+            or category == "lootgenitem"
+        )
         if not template_id or remaining <= 0:
             raise ValueError("item receipt grant is invalid")
         if not grant.materialized:
