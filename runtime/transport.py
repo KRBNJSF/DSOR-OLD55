@@ -976,6 +976,12 @@ class Session:
         self.gameplay_logout_generation = 0
         self.gameplay_ready_sent = False
         self.gameplay_initialization_sent = False
+        # Keep reliable gameplay output on the world order channel while the
+        # local-player bootstrap is in flight. Otherwise the prioritized
+        # remote-player channel can reach the client before it has consumed
+        # NewPlayer and constructed its local GamePlayer.
+        self.gameplay_initialization_order_barrier = False
+        self.gameplay_initialization_order_barrier_queued = False
         # ``gameplay_initialization_sent`` claims the one-shot initialization
         # path before the large local-player batch is assembled.  It therefore
         # must not also mean that this socket is safe to expose to remote
@@ -1378,6 +1384,43 @@ class Session:
             socket_seconds=socket_seconds,
         )
 
+    def begin_gameplay_initialization_order_barrier(self) -> None:
+        """Order post-bootstrap reliable commands behind local NewPlayer."""
+
+        with self.pending_lock:
+            self.gameplay_initialization_order_barrier = True
+            self.gameplay_initialization_order_barrier_queued = False
+
+    def complete_gameplay_initialization_order_barrier_queue(self) -> None:
+        """Mark the bootstrap split fully queued and release it once ACKed."""
+
+        with self.pending_lock:
+            self.gameplay_initialization_order_barrier_queued = True
+            self._release_gameplay_initialization_order_barrier_locked()
+
+    def _release_gameplay_initialization_order_barrier_locked(self) -> None:
+        if (
+            not self.gameplay_initialization_order_barrier
+            or not self.gameplay_initialization_order_barrier_queued
+        ):
+            return
+        if any(
+            str(item.get('label', '')).startswith(
+                'local-player-initialization-split'
+            )
+            for item in self.pending_reliable.values()
+        ):
+            return
+        self.gameplay_initialization_order_barrier = False
+        self.gameplay_initialization_order_barrier_queued = False
+
+    def _ordered_channel(self, label: str, channel: int | None = None) -> int:
+        selected = reliable_channel_for(label) if channel is None else int(channel)
+        with self.pending_lock:
+            if self.gameplay_initialization_order_barrier:
+                return 0
+        return selected
+
     def send_reliable_ordered(
             self, payload, *, track: bool = True,
             label: str = 'reliable', skip_if_busy: bool = False,
@@ -1392,8 +1435,7 @@ class Session:
         """
 
         assert_no_state_locks_held("Session.send_reliable_ordered")
-        if channel is None:
-            channel = reliable_channel_for(label)
+        channel = self._ordered_channel(label, channel)
         priority = reliable_priority_for(channel)
         # Decide before allocating: an order index taken for an unsplit frame
         # and then abandoned would itself stall the ordered stream.
@@ -1574,6 +1616,13 @@ class Session:
         """
 
         assert_no_state_locks_held("Session.send_unreliable_sequenced")
+        with self.pending_lock:
+            if self.gameplay_initialization_order_barrier:
+                # Replaceable actor transforms will be refreshed by later
+                # ticks. Let the reliable NewPlayer batch establish the local
+                # GamePlayer before exposing any other map actor updates.
+                self.skipped_unreliable_sends += 1
+                return None
         if not self.outbound_lock.acquire(blocking=not skip_if_busy):
             self.skipped_unreliable_sends += 1
             return None
@@ -1612,8 +1661,7 @@ class Session:
         '''
 
         assert_no_state_locks_held('Session.send_reliable_ordered_split')
-        if channel is None:
-            channel = reliable_channel_for(label_prefix)
+        channel = self._ordered_channel(label_prefix, channel)
         send_health = []
 
         def send_fragment(data: bytes, label: str) -> None:
@@ -1702,6 +1750,7 @@ class Session:
                         self._sample_round_trip_locked(
                             max(0.0, now - float(item['first_sent_at']))
                         )
+            self._release_gameplay_initialization_order_barrier_locked()
             backlog = len(self.pending_reliable)
             if not backlog:
                 self.reliable_pending_started_at = None

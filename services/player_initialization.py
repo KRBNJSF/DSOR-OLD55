@@ -397,11 +397,24 @@ class PlayerInitializationService(
         if phases is not None:
             for label, value in build_phases.items():
                 phases[f"build.{label}"] = value
-        initialization = CharacterService._timed_phase(
-            phases, "send",
-            lambda: CharacterService._send_initialization_commands(
+        def queue_initialization() -> bytes:
+            begin_order_barrier = getattr(
+                s, "begin_gameplay_initialization_order_barrier", None
+            )
+            if begin_order_barrier is not None:
+                begin_order_barrier()
+            initialization = CharacterService._send_initialization_commands(
                 self, s, commands
-            ),
+            )
+            complete_order_barrier = getattr(
+                s, "complete_gameplay_initialization_order_barrier_queue", None
+            )
+            if complete_order_barrier is not None:
+                complete_order_barrier()
+            return initialization
+
+        initialization = CharacterService._timed_phase(
+            phases, "send", queue_initialization,
         )
 
         def send_followups() -> None:
