@@ -1821,7 +1821,7 @@ def _combine_damage_layers(
     weapon_damage_factor_relative: float,
     damage_absolute: tuple[float, float],
     damage_relative: tuple[float, float],
-    pve_factor: float,
+    pve_factor: tuple[float, float],
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """Apply the native weapon -> equipment -> global damage layers."""
 
@@ -1837,10 +1837,10 @@ def _combine_damage_layers(
     total = (
         (
             class_base + equipment[0] + damage_absolute[0]
-        ) * max(0.0, 1.0 + damage_relative[0]) * pve_factor,
+        ) * max(0.0, 1.0 + damage_relative[0]) * pve_factor[0],
         (
             class_base + equipment[1] + damage_absolute[1]
-        ) * max(0.0, 1.0 + damage_relative[1]) * pve_factor,
+        ) * max(0.0, 1.0 + damage_relative[1]) * pve_factor[1],
     )
     return equipment, total
 
@@ -2370,6 +2370,7 @@ def _combat_item_signature(item, slots) -> tuple:
         tuple(int(slot) for slot in slots),
         str(item.template_id),
         max(1, int(getattr(item, "item_level", 1))),
+        max(0, int(getattr(item, "upgrade_base_level", 0))),
         max(0, int(getattr(item, "field_08", 0))),
         int(getattr(item, "field_18", 0)),
         max(0, int(getattr(item, "field_38", 0))),
@@ -3240,8 +3241,8 @@ def _calculate_player_combat_stats(
     damage_relative = (collector_pet_damage, collector_pet_damage)
     weapon_bonus = 0.0
     weapon_factor_relative = 0.0
-    pve_factor_absolute = 0.0
-    pve_factor_relative = 0.0
+    pve_factor_absolute = (0.0, 0.0)
+    pve_factor_relative = (0.0, 0.0)
     pvp_permeability_absolute = 0.0
     pvp_permeability_relative = 0.0
     critical_value_absolute = equipped_item_critical
@@ -3278,10 +3279,23 @@ def _calculate_player_combat_stats(
                     apply_maximum,
                 )
         elif kind == "damagefactorpve":
+            apply_minimum, apply_maximum = _damage_scope(
+                _scopes(modifier.arguments)
+            )
             if operation == "relative":
-                pve_factor_relative += sum(amount) / 2.0
+                pve_factor_relative = _relative_total(
+                    pve_factor_relative,
+                    amount,
+                    apply_minimum,
+                    apply_maximum,
+                )
             else:
-                pve_factor_absolute += sum(amount) / 2.0
+                pve_factor_absolute = _relative_total(
+                    pve_factor_absolute,
+                    amount,
+                    apply_minimum,
+                    apply_maximum,
+                )
         elif kind == "damagepermeabilitypvp":
             value = sum(amount) / 2.0
             if operation == "relative":
@@ -3345,9 +3359,13 @@ def _calculate_player_combat_stats(
             elif operation == "relative":
                 weapon_factor_relative += value
 
-    pve_factor = max(
-        0.0,
-        (1.0 + pve_factor_absolute) * (1.0 + pve_factor_relative),
+    pve_factor = tuple(
+        max(
+            0.0,
+            (1.0 + pve_factor_absolute[index])
+            * (1.0 + pve_factor_relative[index]),
+        )
+        for index in (0, 1)
     )
     equipment, total = _combine_damage_layers(
         class_base=class_base,
@@ -3367,7 +3385,7 @@ def _calculate_player_combat_stats(
         weapon_damage_factor_relative=weapon_factor_relative,
         damage_absolute=damage_absolute,
         damage_relative=damage_relative,
-        pve_factor=1.0,
+        pve_factor=(1.0, 1.0),
     )
     equipment_minimum, equipment_maximum = equipment
     minimum, maximum = total

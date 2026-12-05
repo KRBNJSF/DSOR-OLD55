@@ -11731,7 +11731,7 @@ class LocalCombatState:
         include_target_statuses: bool = True,
         boss_modifier_only: bool = False,
     ) -> float:
-        """Apply active armor/resistance-break programs to incoming damage.
+        """Apply target armor/resistance and active break effects to damage.
 
         The status-effect database expresses armor as Physical Resistance and
         elemental breaks as Resistance scoped to one or more damage types.
@@ -11744,7 +11744,9 @@ class LocalCombatState:
             if include_target_statuses and not boss_modifier_only else ()
         )
         monster = self.monsters.get(int(actor_id))
-        if monster is not None and monster.is_boss:
+        if monster is not None and (
+            not boss_modifier_only or monster.is_boss
+        ):
             channels = []
             for entry in str(damage_type or "Physical").split(";"):
                 name, separator, raw_weight = entry.partition(":")
@@ -11819,7 +11821,9 @@ class LocalCombatState:
                             relative += float(amount)
                         else:
                             absolute += float(amount)
-                for modifier in boss_modifiers:
+                for modifier in (
+                    boss_modifiers if monster.is_boss else ()
+                ):
                     modifier_kind = str(
                         getattr(modifier, "kind", "")
                     ).casefold()

@@ -46,7 +46,7 @@ def _capability_weights(database_path: str, mtime_ns: int, size: int):
     )
 
 
-def _values(stats: PlayerCombatStats) -> dict[str, float]:
+def _values(stats: PlayerCombatStats, *, pvp: bool = False) -> dict[str, float]:
     resistances = {
         str(name).casefold(): float(value)
         for name, value in stats.resistance_ratings
@@ -54,6 +54,10 @@ def _values(stats: PlayerCombatStats) -> dict[str, float]:
     # In native dro_client64 ComputeScoreForPlayer (0x14093fcb4), damage is
     # multiplied by attack speed to reflect damage per second (DPS).
     attack_speed = max(0.1, float(stats.attack_speed))
+    minimum_damage, maximum_damage = (
+        stats.pvp_damage_range if pvp else
+        (stats.minimum_damage, stats.maximum_damage)
+    )
     return {
         "Armor": float(stats.armor_rating),
         "BlockDamageReduction": float(stats.block_damage_reduction),
@@ -64,9 +68,9 @@ def _values(stats: PlayerCombatStats) -> dict[str, float]:
         "FireResistance": resistances.get("fire", 0.0),
         "IceResistance": resistances.get("ice", 0.0),
         "LightningResistance": resistances.get("lightning", 0.0),
-        "MaxDamage": float(stats.maximum_damage) * attack_speed,
+        "MaxDamage": float(maximum_damage) * attack_speed,
         "MaxHealthPoints": float(stats.maximum_health),
-        "MinDamage": float(stats.minimum_damage) * attack_speed,
+        "MinDamage": float(minimum_damage) * attack_speed,
         "MovementSpeed": float(stats.movement_speed),
         "PoisonResistance": resistances.get("poison", 0.0),
         "SkillExecutionSpeed": float(stats.attack_speed),
@@ -103,7 +107,7 @@ def calculate_fighting_capability(
             modifier_sources=modifier_sources,
         )
 
-    current_values = _values(stats)
+    current_values = _values(stats, pvp=pvp)
     relative_values = dict(stats.fighting_capability_relative_values)
 
     total = 0.0
