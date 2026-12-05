@@ -2789,6 +2789,9 @@ class NewMonster:
     # Full ``_Template_MonsterRanks.Id`` the client must resolve when
     # ``field_e4`` is set. Empty keeps the historical canonical family.
     rank_id: str = ""
+    # Optional client rank row used when the wire presentation must differ
+    # from the server-side rank family.
+    rank_marker_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -2836,7 +2839,11 @@ def _write_new_monster_body(writer: BitWriter, value: NewMonster) -> None:
     for stat in value.stats:
         writer.write_uint8(stat.kind)
         writer.write_float(stat.value)
-    wire_rank = value.rank_id or _canonical_monster_rank(value.rank)
+    wire_rank = (
+        value.rank_marker_id
+        or value.rank_id
+        or _canonical_monster_rank(value.rank)
+    )
     writer.write_uint32_le(int(value.field_88))
     writer.write_uint32_le(int(value.field_9c))
     writer.write_float(float(value.field_a0))

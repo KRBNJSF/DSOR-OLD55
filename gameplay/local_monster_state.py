@@ -1755,33 +1755,46 @@ def _spawn_rank_override(
     requested_rank: str,
     character_set: str,
 ) -> str:
-    """Return the wire rank id that promotes a spawn to an elite rank.
+    """Return the wire rank id that applies a ranked monster's marker.
 
     R225 ignores the NewMonster wire rank unless the rank-override flag is
-    set, and setting the flag also appends the rank's CharacterSetSuffix to
-    the actor. A template that already carries the ``_miniboss`` suffix must
-    not set it again, and a non-elite rank has no visible effect.
+    set. Guardian/Champion/Leader overrides also append ``_miniboss`` to the
+    character set, so avoid adding that suffix twice. Boss and Sentinel use
+    the marker-bearing Sentinel rank row, which has no character-set suffix.
     """
 
-    requested = str(requested_rank or "").strip().replace(
-        "scalingDuneon", "scalingDungeon"
-    )
+    requested = str(requested_rank or "").strip()
     if not requested:
         return ""
-    if _monster_rank_family(requested) not in _ELITE_RANK_FAMILIES:
+    normalized_key = _rank_token(requested).casefold()
+    normalized_key = normalized_key.replace("scalingduneon", "scalingdungeon")
+    normalized_key = normalized_key.replace(" - ", "_")
+    normalized_key = "".join(normalized_key.split())
+    family = _monster_rank_family(normalized_key)
+    if family not in (*_ELITE_RANK_FAMILIES, "boss"):
         return ""
-    if str(character_set or "").casefold().endswith("_miniboss"):
+    if (
+        family in _ELITE_RANK_FAMILIES
+        and str(character_set or "").casefold().endswith("_miniboss")
+    ):
         return ""
     rank_rows = _monster_rank_rows(static_database_path)
-    rank_key = requested.casefold()
-    if rank_key in rank_rows:
-        return rank_rows[rank_key]
-    normalized_key = _rank_token(requested)
     if normalized_key in rank_rows:
         return rank_rows[normalized_key]
+    if family == "boss":
+        # The client database calls its marker-bearing boss category
+        # ``sentinel``; templates and spawn points also author it as ``boss``.
+        sentinel_key = (
+            "sentinel" + normalized_key[len("boss"):]
+            if normalized_key.startswith("boss")
+            else normalized_key
+        )
+        if sentinel_key in rank_rows:
+            return rank_rows[sentinel_key]
+        return rank_rows.get("sentinel", "")
     # A few map SpawnPoint rows use names such as rank_leader without the
     # corresponding _Template_MonsterRanks Id; resolve those to their family.
-    return rank_rows.get(_monster_rank_family(normalized_key), "")
+    return rank_rows.get(family, "")
 
 
 @lru_cache(maxsize=64)
@@ -1867,6 +1880,9 @@ def _load_monster(
     rank_id = _spawn_rank_override(
         Path(static_database_path), rank_override or rank, character_set,
     )
+    # Worldboss rank rows intentionally have no generic RankMarker. Keep that
+    # row as-is; the elemental mark below supplies the visible ground circle.
+    rank_marker_id = rank_id
     is_boss = (
         is_boss_rank(rank)
         or _is_concrete_boss(static_database_path, str(template_id))
@@ -2043,11 +2059,12 @@ def _load_monster(
         field_d8=0,
         field_dc=True,
         field_e0=0xFFFFFFFF,
-        field_e4=bool(rank_id),
+        field_e4=bool(rank_marker_id),
         rank=_canonical_monster_rank(rank_id or rank),
         field_f0="",
         actor_id=actor_id,
         rank_id=rank_id,
+        rank_marker_id=rank_marker_id,
     )
 
 
@@ -2865,15 +2882,135 @@ def _group_dynamic_monsters(
 
 
 @lru_cache(maxsize=16)
-def _elite_rme_effect_ids(static_database_path: Path) -> dict[str, int]:
+def _monster_mark_effects(
+    static_database_path: Path,
+) -> dict[str, tuple[int, int, bool]]:
+    """Return the client mark effects used for ranked monster floor circles."""
+
     with _open_read_only(static_database_path) as database:
         rows = database.execute(
-            "SELECT Id, rowid - 1 FROM _Template_StatusEffect "
-            "WHERE Id IN ("
-            "'rme_fire', 'rme_ice', 'rme_lightning', 'rme_poison', "
-            "'rme_andermight', 'rme_defender', 'rme_enraged')"
+            "SELECT Id, rowid - 1, COALESCE(StatusEffectDuration, 0), "
+            "COALESCE(StartSequence, '') "
+            "FROM _Template_StatusEffect WHERE Id LIKE 'mark_%'"
         ).fetchall()
-        return {str(row[0]): int(row[1]) for row in rows}
+        return {
+            str(row[0]).casefold(): (
+                int(row[1]), max(0, round(float(row[2]) * 25.0)),
+                bool(str(row[3] or "").strip()),
+            )
+            for row in rows
+        }
+
+
+@lru_cache(maxsize=2048)
+def _monster_rme_metadata(
+    static_database_path: Path,
+    template_id: str,
+) -> tuple[str, str, str]:
+    with _open_read_only(static_database_path) as database:
+        row = database.execute(
+            "SELECT COALESCE(RMEType, ''), "
+            "COALESCE(PermanentStatusEffect, ''), "
+            "COALESCE(MarkerSize, '') "
+            "FROM _Template_Monster WHERE Id=? LIMIT 1",
+            (str(template_id),),
+        ).fetchone()
+    if row is None:
+        return "", "", ""
+    return (
+        str(row[0] or "").strip().casefold(),
+        str(row[1] or ""),
+        str(row[2] or "").strip().casefold(),
+    )
+
+
+def _monster_rme_element(rme_type: str, permanent_effects: str) -> str:
+    """Resolve the authored element for a monster's visual enchantment mark."""
+
+    token = (
+        str(rme_type or "").strip().casefold()
+        .replace("andermagic", "andermight")
+    )
+    token = token.replace("frost", "ice")
+    elemental_types = {
+        "fire", "ice", "lightning", "poison", "andermight", "defender",
+    }
+    if token in elemental_types:
+        return token
+    type_parts = set(token.replace("-", "_").split("_"))
+    for element in ("fire", "ice", "lightning", "poison", "andermight", "defender"):
+        if element in type_parts:
+            return element
+
+    # Many authored elite templates use a family RMEType (for example
+    # ``guardian``) and keep their actual element in this UI marker.
+    for effect in str(permanent_effects or "").casefold().split(";"):
+        effect_id = effect.partition(",")[0].strip()
+        for marker, element in (
+            ("ui_monster_mark_buff_fire", "fire"),
+            ("ui_monster_mark_buff_ice", "ice"),
+            ("ui_monster_mark_buff_lightning", "lightning"),
+            ("ui_monster_mark_buff_poison", "poison"),
+            ("ui_monster_mark_buff_andermagic", "andermight"),
+        ):
+            if effect_id == marker:
+                return element
+        effect_tokens = set(effect_id.replace("-", "_").split("_"))
+        for element in (
+            "fire", "ice", "lightning", "poison", "andermight", "defender",
+        ):
+            if element in effect_tokens:
+                return element
+    return ""
+
+
+def _rank_circle_effect(
+    static_database_path: Path,
+    monster: NewMonster,
+) -> tuple[int, int, bool] | None:
+    """Find the authored rank/element/size mark that draws the ground circle."""
+
+    family = _monster_rank_family(monster.rank)
+    if family in {"boss", "worldboss"}:
+        # The client uses the Leader mark family for the highest ranked tier;
+        # there are no mark_boss or mark_sentinel StatusEffect rows.
+        family = "leader"
+    if family not in _ELITE_RANK_FAMILIES:
+        return None
+
+    rme_type, authored_effects, marker_size = _monster_rme_metadata(
+        static_database_path, monster.template_id,
+    )
+    element = _monster_rme_element(rme_type, authored_effects)
+    if not element:
+        return None
+    size = {"small": "s", "medium": "m", "large": "l"}.get(
+        marker_size, "m",
+    )
+    effects = _monster_mark_effects(static_database_path)
+    effect = effects.get(f"mark_{family}_{element}_{size}")
+    if effect is None or not effect[2]:
+        # The current client only assigns a world StartSequence to the
+        # Champion mark rows. Guardian/Leader rows still exist, but their
+        # StartSequence is empty, so use the matching element's visual mark.
+        effect = effects.get(f"mark_champion_{element}_{size}")
+    return effect if effect is not None and effect[2] else None
+
+
+@lru_cache(maxsize=16)
+def _leader_ring_effect(
+    static_database_path: Path,
+) -> tuple[int, int] | None:
+    """Resolve the Leader's authored red level-ring effect."""
+
+    with _open_read_only(static_database_path) as database:
+        row = database.execute(
+            "SELECT rowid - 1, COALESCE(StatusEffectDuration, 0) "
+            "FROM _Template_StatusEffect WHERE Id='rme_enraged' LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return None
+    return int(row[0]), max(0, round(float(row[1]) * 25.0))
 
 
 def _spawn_group(
@@ -2894,73 +3031,60 @@ def _spawn_group(
                 int(monster.field_c4) if use_monster_spawn_tick else 0
             ),
         ))
-        if _is_elite_rank(monster.rank):
-            rme_map = _elite_rme_effect_ids(static_database_path)
-            existing_ids = {e.effect_id for e in permanent_effects}
-            rme_ids = set(rme_map.values())
-            if not rme_ids.intersection(existing_ids):
-                effects_to_add = []
-                if _is_leader_rank(monster.rank):
-                    enraged_id = rme_map.get("rme_enraged")
-                    if enraged_id is not None:
-                        effects_to_add.append(enraged_id)
-                    elem_keys = (
-                        "rme_fire",
-                        "rme_andermight",
-                        "rme_lightning",
-                        "rme_poison",
-                        "rme_ice",
-                    )
-                    chosen_elem = rme_map.get(
-                        elem_keys[int(monster.actor_id) % len(elem_keys)]
-                    )
-                    if chosen_elem is not None:
-                        effects_to_add.append(chosen_elem)
-                else:
-                    champ_keys = (
-                        "rme_fire",
-                        "rme_ice",
-                        "rme_lightning",
-                        "rme_poison",
-                        "rme_andermight",
-                        "rme_defender",
-                    )
-                    chosen_champ = rme_map.get(
-                        champ_keys[int(monster.actor_id) % len(champ_keys)]
-                    )
-                    if chosen_champ is not None:
-                        effects_to_add.append(chosen_champ)
-
-                for eff_id in effects_to_add:
-                    ordinal = len(permanent_effects) + 1
-                    instance_id = (
-                        ((int(monster.actor_id) & 0xFFFFFF) << 8) | ordinal
-                    )
-                    start_tick = (
-                        (int(monster.field_c4) if use_monster_spawn_tick else 0)
-                        & 0xFFFFFFFF
-                    )
-                    permanent_effects.append(
-                        StatusEffectEntry(
-                            effect_id=eff_id,
-                            field_04=instance_id,
-                            field_0c=0,
-                            field_14=25,
-                            field_08=start_tick,
-                            field_18=0,
-                            field_10=38,
-                            field_1c=PLAYER_LEVEL_CAP,
-                            field_20=int(monster.actor_id),
-                            field_25=False,
-                            field_26=False,
-                            field_39=True,
-                            has_details=True,
-                            values=(0.0, 0.0, 0.0, 0.0, 0.0),
-                            field_38=False,
-                            field_3c=255,
-                            shape_values=(),
-                        )
-                    )
+        rank_effect = _rank_circle_effect(
+            Path(static_database_path), monster,
+        )
+        effects_to_add: list[tuple[int, int]] = []
+        if rank_effect is not None:
+            mark_effects = _monster_mark_effects(Path(static_database_path))
+            existing_mark_ids = {value[0] for value in mark_effects.values()}
+            existing_mark = any(
+                effect.effect_id in existing_mark_ids
+                for effect in permanent_effects
+            )
+        else:
+            existing_mark = True
+        if rank_effect is not None and not existing_mark:
+            effect_id, duration_ticks, _has_start_sequence = rank_effect
+            effects_to_add.append((effect_id, duration_ticks))
+        if _is_leader_rank(monster.rank):
+            leader_effect = _leader_ring_effect(Path(static_database_path))
+            if (
+                leader_effect is not None
+                and all(effect.effect_id != leader_effect[0]
+                        for effect in permanent_effects)
+            ):
+                effects_to_add.append(leader_effect)
+        for effect_id, duration_ticks in effects_to_add:
+            ordinal = len(permanent_effects) + 1
+            instance_id = (
+                ((int(monster.actor_id) & 0xFFFFFF) << 8) | ordinal
+            )
+            start_tick = (
+                (int(monster.field_c4) if use_monster_spawn_tick else 0)
+                & 0xFFFFFFFF
+            )
+            permanent_effects.append(
+                StatusEffectEntry(
+                    effect_id=effect_id,
+                    field_04=instance_id,
+                    field_0c=0,
+                    field_14=25,
+                    field_08=start_tick,
+                    field_18=0,
+                    field_10=duration_ticks,
+                    field_1c=PLAYER_LEVEL_CAP,
+                    field_20=int(monster.actor_id),
+                    field_25=False,
+                    field_26=False,
+                    field_39=True,
+                    has_details=True,
+                    values=(0.0, 0.0, 0.0, 0.0, 0.0),
+                    field_38=False,
+                    field_3c=255,
+                    shape_values=(),
+                )
+            )
         # The retail client warns for an empty StatusEffectCommand. Monsters
         # without a PermanentStatusEffect need no clearing snapshot because
         # their actor id is new and cannot own stale effects.
@@ -3987,7 +4111,11 @@ def _ensure_dungeon_elites(
             return {}
         if character_set.casefold().endswith("_miniboss"):
             return {}
-        return {"field_e4": True, "rank_id": rank_id}
+        return {
+            "field_e4": True,
+            "rank_id": rank_id,
+            "rank_marker_id": rank_id,
+        }
     for index, rank_kind in promotions:
         original = result[index]
         previous_rank = original.rank.removeprefix("Rank_").casefold()
@@ -4705,7 +4833,11 @@ def _load_dynamic_monster_encounter(
             # population as elite (the New Moon city's and Queen realms'
             # Champion volumes), so demoting them leaves no elite actors.
             monster = replace(
-                monster, rank="monster", field_e4=False, rank_id="",
+                monster,
+                rank="monster",
+                field_e4=False,
+                rank_id="",
+                rank_marker_id="",
             )
         if hazard:
             monster = replace(monster, field_a0=float(authored_yaw))
