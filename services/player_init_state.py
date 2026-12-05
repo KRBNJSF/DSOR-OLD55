@@ -1499,18 +1499,25 @@ class PlayerInitializationStateService:
             if expires_at > now_epoch:
                 timed_status_effect_expiries[int(instance_id)] = expires_at
         # Rebase each remaining duration against this map's fresh tick origin.
+        # The gameplay clock is shared across maps, so zero is not the new
+        # map's current tick. Using zero here made every restored effect appear
+        # shorter by the time already elapsed since the server clock started.
+        status_effect_start_tick = server_clock_tick()
         persistent_status_effects = {
             instance_id: (
                 replace(
                     effect,
-                    field_0c=max(
-                        1,
-                        int(math.ceil(
-                            (timed_status_effect_expiries[instance_id]
-                             - now_epoch) * SERVER_TICKS_PER_SECOND
-                        )),
-                    ),
-                    field_08=0,
+                    field_0c=(
+                        status_effect_start_tick
+                        + max(
+                            1,
+                            int(math.ceil(
+                                (timed_status_effect_expiries[instance_id]
+                                 - now_epoch) * SERVER_TICKS_PER_SECOND
+                            )),
+                        )
+                    ) & 0xFFFFFFFF,
+                    field_08=status_effect_start_tick,
                     field_10=max(
                         1,
                         int(math.ceil(

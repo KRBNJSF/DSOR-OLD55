@@ -940,18 +940,19 @@ class ConsumableService:
 
         for timer in timers_to_cancel:
             timer.cancel()
-        commands = [
-            StatusEffectServerCommand(
-                StatusEffect(False, (entry,)),
-                CharacterService._inventory_actor_id(s),
-            )
-            for entry, _definition, _instance_id in applied
-        ]
+        commands = []
         if removals:
             commands.append(StatusEffectServerCommand(
                 StatusEffect(False, tuple(removals)),
                 CharacterService._inventory_actor_id(s),
             ))
+        commands.extend(
+            StatusEffectServerCommand(
+                StatusEffect(False, (entry,)),
+                CharacterService._inventory_actor_id(s),
+            )
+            for entry, _definition, _instance_id in applied
+        )
         effect_values = tuple(command.value for command in commands)
         if commands:
             s.send_reliable_ordered(
@@ -1195,17 +1196,16 @@ class ConsumableService:
 
         for timer in timers_to_cancel:
             timer.cancel()
-        commands = [
-            StatusEffectServerCommand(
-                StatusEffect(False, (entry,)),
-                CharacterService._inventory_actor_id(s),
-            )
-        ]
+        commands = []
         if removals:
             commands.append(StatusEffectServerCommand(
                 StatusEffect(False, removals),
                 CharacterService._inventory_actor_id(s),
             ))
+        commands.append(StatusEffectServerCommand(
+            StatusEffect(False, (entry,)),
+            CharacterService._inventory_actor_id(s),
+        ))
         effect_values = tuple(command.value for command in commands)
         if commands:
             s.send_reliable_ordered(

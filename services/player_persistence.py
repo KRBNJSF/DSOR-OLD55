@@ -434,8 +434,8 @@ class PlayerPersistenceService:
                 timed_status_effect_expiries.pop(instance_id, None)
                 status_effects.pop(instance_id, None)
         # Positive values are live/legacy epoch deadlines. Persist a negative
-        # remaining duration for authored non-real-time effects so logging
-        # out pauses them without changing the active session's clock.
+        # remaining duration for effects whose clock pauses offline, so saving
+        # the account does not change the active session's live deadline.
         consumables = load_consumable_catalog(self.static_database_path)
         from dso_server.gameplay.status_runtime_catalog import (
             load_status_runtime_catalog,
@@ -450,12 +450,20 @@ class PlayerPersistenceService:
             definition = consumables.definition_for_effect(
                 entry.effect_id, tuple(entry.values)
             )
-            if (
-                (
-                    definition is not None
-                    and definition.persistent
-                    and not definition.real_time
+            exclusive_group = str(
+                getattr(definition, "exclusive_group", "") or ""
+            ).strip().casefold()
+            pauses_offline = (
+                definition is not None
+                and definition.persistent
+                and (
+                    not definition.real_time
+                    or exclusive_group in {"tonicbuff", "extractbuff"}
+                    or "reinforcement" in exclusive_group
                 )
+            )
+            if (
+                pauses_offline
                 or (
                     definition is None
                     and int(entry.effect_id) in paused_persistent_ids
