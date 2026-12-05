@@ -38,6 +38,7 @@ class CombatModifier:
     kind: str
     arguments: tuple[str, ...]
     source_set_id: str = ""
+    flags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class _EnchantmentDefinition:
     minimum_item_level: int
     maximum_item_level: int
     scale_reference_level: int
+    scale_mode: str = ""
 
     def effective_level(self, item_level: int) -> int:
         level = max(self.minimum_item_level, int(item_level))
@@ -234,6 +236,7 @@ class StaticPlayerCombatDatabase:
     player_template_movement: dict[str, float]
     movement_speed_limits: tuple[float, float]
     player_skill_speed_minimum: dict[str, float]
+    item_upgrade_progression: tuple[float, float, float, float] | None = None
 
     def progression_factor(self, level: int, factor_name: str) -> float:
         """Resolve one native ``LevelModifier`` progression factor."""
@@ -409,7 +412,8 @@ class StaticPlayerCombatDatabase:
 def _parse_program(value: object) -> tuple[CombatModifier, ...]:
     result = []
     for raw in str(value or "").split(";"):
-        kind, separator, argument_text = raw.partition(":")
+        program, *flags = raw.split("&")
+        kind, separator, argument_text = program.partition(":")
         if not separator or not kind.strip():
             continue
         result.append(
@@ -419,6 +423,7 @@ def _parse_program(value: object) -> tuple[CombatModifier, ...]:
                     argument.strip()
                     for argument in argument_text.split(",")
                 ),
+                flags=tuple(flag.strip() for flag in flags if flag.strip()),
             )
         )
     return tuple(result)
@@ -696,6 +701,7 @@ def _load_static_database(
                 scale_reference_level=max(
                     1, int(row["ScaleReferenceLevel"] or 1)
                 ),
+                scale_mode=str(row["ScalingMode"] or "").casefold(),
             )
             for row in database.execute(
                 f"""
@@ -728,9 +734,14 @@ def _load_static_database(
                 if f"MinPowerFactor{rarity}" in row.keys()
             )
         base_enchantment_power_factors = {}
-        for row in database.execute(
-            "SELECT * FROM _Template_EnchantmentBaseTiers"
-        ) if "_Template_EnchantmentBaseTiers" in tables else ():
+        base_tier_table = (
+            "_Template_EnchantmentBaseTiers"
+            if "_Template_EnchantmentBaseTiers" in tables
+            else "_Template_EnchantmentTiers"
+        )
+        # Legacy static databases have a single tier curve. Newer databases
+        # author base-stat rolls separately, so prefer that table when present.
+        for row in database.execute(f"SELECT * FROM {base_tier_table}"):
             base_enchantment_power_factors[int(row["Tier"])] = tuple(
                 (
                     float(row[f"MinPowerFactor{rarity}"] or 0.0),
@@ -779,6 +790,15 @@ def _load_static_database(
             + "CriticalDamageBonus, MaxBlockChance, "
             "MaxBlockDamageReduction FROM _Globals LIMIT 1"
         ).fetchone()
+        upgrade_columns = tuple(f"ItemUpgradeProgressionVar{key}" for key in "ABCD")
+        global_columns = {row[1] for row in database.execute("PRAGMA table_info(_Globals)")}
+        upgrade_progression = None
+        if set(upgrade_columns) <= global_columns:
+            factors = database.execute(
+                "SELECT " + ", ".join(upgrade_columns) + " FROM _Globals LIMIT 1"
+            ).fetchone()
+            if factors and all(value is not None for value in factors):
+                upgrade_progression = tuple(float(value) for value in factors)
     return StaticPlayerCombatDatabase(
         database_path=path,
         database_revision=(int(modified_ns), int(file_size)),
@@ -808,6 +828,7 @@ def _load_static_database(
         enchantments=enchantments,
         enchantment_power_factors=enchantment_power_factors,
         base_enchantment_power_factors=base_enchantment_power_factors,
+        item_upgrade_progression=upgrade_progression,
         items=items,
         maximum_critical_chance=max(
             0.0, float(global_values["MaxCriticalChance"] or 0.8)
@@ -1182,10 +1203,13 @@ def _absolute_progression_scale(
 ) -> float:
     """Resolve the factor named by the modifier's ``LevelModifier``.
 
-    Scaled enchantments use the operation-specific native progression table.
-    For example, an ``ItemHealthPoints:...,relative`` enchantment uses
-    ``HealthPointsFactorRelative`` even though the enchantment row's
-    ``ScalingMode`` is ``Absolute``.
+    Scaled non-item modifiers use the operation-specific native progression
+    table. For example, ``HealthPoints:...,relative`` uses
+    ``HealthPointsFactorRelative`` even when its row's ``ScalingMode`` is
+    ``Absolute``. In R225, a relative ``ItemDamage`` range uses
+    ``BasePowerFactorRelative`` normalized against
+    its authored reference level. There is no ``DamageFactorRelative`` row
+    for this item curve.
     """
 
     arguments = modifier.arguments
@@ -1208,7 +1232,9 @@ def _absolute_progression_scale(
     if not factor_name and (default_scaled or explicit_level_modifier):
         kind = modifier.kind.casefold()
         scopes = _scopes(arguments)
-        if kind in {"damage", "itemdamage", "weapondamagebonus"}:
+        if kind == "itemdamage" and operation == "relative":
+            factor_name = "BasePowerFactorRelative"
+        elif kind in {"damage", "itemdamage", "weapondamagebonus"}:
             factor_name = f"DamageFactor{suffix}"
         elif kind in {"speed", "itemspeed"}:
             factor_name = (
@@ -1495,6 +1521,91 @@ _SCALED_ITEM_ATTRIBUTES = frozenset({
 })
 
 
+def _base_enchantment_rolls_value(database, item, enchantment, modifier):
+    numeric = _numeric_range(
+        modifier.arguments[0] if modifier.arguments else "",
+        details=(), variables={},
+    )
+    if numeric is None:
+        return False
+    if not enchantment.use_tier_factor:
+        return numeric[1] - numeric[0] > 1e-7
+    tier, rarity = int(item.field_38), int(item.field_08)
+    low = database.base_enchantment_power_factor(tier, rarity, 0.0)
+    high = database.base_enchantment_power_factor(tier, rarity, 1.0)
+    return numeric[0] * (high - low) > 1e-7
+
+
+def _item_origin_level(item) -> int:
+    return max(1, int(item.upgrade_base_level or item.item_level))
+
+
+def _item_upgrade_multiplier(database, item) -> float:
+    progression = database.item_upgrade_progression
+    origin_level = _item_origin_level(item)
+    effective_level = min(int(item.item_level), max(database.progression_factors, default=origin_level))
+    if progression is None or effective_level <= origin_level:
+        return 1.0
+    # R225 GameItem's upgrade progression at 0x14093bcc0.
+    a, b, c, d = progression
+    start, end = origin_level - 1, effective_level - 1
+    denominator = c ** start + d * start
+    return max(1.0, (a ** end + b * end) / denominator) if denominator > 0 else 1.0
+
+
+def _item_template_damage_scale(database, item, definition) -> float:
+    if not definition.scale_with_level:
+        return 1.0
+    if database.item_upgrade_progression is not None:
+        return (database.progression_factor(_item_origin_level(item), "BasePowerFactor")
+                * _item_upgrade_multiplier(database, item))
+    return database.progression_factor(item.item_level, "DamageFactorAbsolute")
+
+
+def _scaled_base_enchantment_instruction(
+    database, item, enchantment, modifier, *, amount_multiplier=1.0,
+    roll_fraction=None,
+):
+    if database.item_upgrade_progression is not None and enchantment.scale_absolute:
+        origin_level = _item_origin_level(item)
+        reference = database.progression_factor(enchantment.scale_reference_level, "BasePowerFactor")
+        factor = database.progression_factor(origin_level, "BasePowerFactor") / (reference or 1.0)
+        factor *= _item_upgrade_multiplier(database, item)
+        return _Instruction(
+            modifier=modifier, absolute_scale=factor,
+            amount_multiplier=amount_multiplier, roll_fraction=roll_fraction,
+        )
+    return _scaled_item_instruction(
+        database, modifier, item_level=enchantment.effective_level(item.item_level),
+        scale_absolute=enchantment.scale_absolute,
+        reference_level=enchantment.scale_reference_level,
+        amount_multiplier=amount_multiplier, roll_fraction=roll_fraction,
+    )
+
+
+def _scaled_concrete_enchantment_instruction(
+    database, enchantment, modifier, *, item_level, amount_multiplier=1.0,
+    roll_fraction=None,
+):
+    level = enchantment.effective_level(item_level)
+    if database.item_upgrade_progression is not None and enchantment.scale_mode == "relative":
+        factor_name = "BasePowerFactorRelative"
+        reference = database.progression_factor(enchantment.scale_reference_level, factor_name)
+        return _Instruction(
+            modifier=modifier,
+            absolute_scale=database.progression_factor(level, factor_name) / (reference or 1.0),
+            scale_relative=True,
+            amount_multiplier=amount_multiplier,
+            roll_fraction=roll_fraction,
+        )
+    return _scaled_item_instruction(
+        database, modifier, item_level=level,
+        scale_absolute=enchantment.scale_absolute,
+        reference_level=enchantment.scale_reference_level,
+        amount_multiplier=amount_multiplier, roll_fraction=roll_fraction,
+    )
+
+
 def _item_instructions(
     database: StaticPlayerCombatDatabase,
     item,
@@ -1531,36 +1642,22 @@ def _item_instructions(
         if enchantment is None:
             continue
         for modifier in enchantment.modifiers:
-            numeric_range = _numeric_range(
-                modifier.arguments[0] if modifier.arguments else "",
-                details=(),
-                variables={},
-            )
-            roll_fraction = None
-            if (
-                numeric_range is not None
-                and numeric_range[0] != numeric_range[1]
-            ):
-                roll_fraction = next(base_rolls)
-                # ``GameItem::ComputeModifierQualityRange`` constrains the
-                # dSFMT quality by the item's enchantment tier and rarity
-                # before ``SetupModifiers`` interpolates the authored value
-                # range. Treating this as a raw 0..1 roll makes equipped
-                # base stats disagree with the values materialized locally
-                # by the client from the same ItemInfo packet.
-                if enchantment.use_tier_factor:
-                    roll_fraction = database.base_enchantment_power_factor(
-                        int(getattr(item, "field_38", 0)),
-                        int(getattr(item, "field_08", 0)),
-                        roll_fraction,
-                    )
-            result.append(_scaled_item_instruction(
-                database,
-                modifier,
-                item_level=enchantment.effective_level(item_level),
-                scale_absolute=enchantment.scale_absolute,
-                reference_level=enchantment.scale_reference_level,
-                roll_fraction=roll_fraction,
+            roll = next(base_rolls) if _base_enchantment_rolls_value(
+                database, item, enchantment, modifier
+            ) else None
+            amount_multiplier = 1.0
+            if enchantment.use_tier_factor:
+                # R225's ComputeBaseBoundaries builds the range from the
+                # authored amount times the rarity/tier factors, even when
+                # the authored modifier is a single number.
+                amount_multiplier = database.base_enchantment_power_factor(
+                    int(item.field_38), int(item.field_08), 1.0 if roll is None else roll,
+                )
+                roll = 0.0
+            result.append(_scaled_base_enchantment_instruction(
+                database, item, enchantment, modifier,
+                amount_multiplier=amount_multiplier,
+                roll_fraction=roll,
             ))
     concrete_enchantments = tuple(
         getattr(item, "enchantments", ())
@@ -1575,12 +1672,8 @@ def _item_instructions(
             if enchantment is None:
                 continue
             result.extend(
-                _scaled_item_instruction(
-                    database,
-                    modifier,
-                    item_level=enchantment.effective_level(item_level),
-                    scale_absolute=enchantment.scale_absolute,
-                    reference_level=enchantment.scale_reference_level,
+                _scaled_concrete_enchantment_instruction(
+                    database, enchantment, modifier, item_level=item_level,
                 )
                 for modifier in enchantment.modifiers
             )
@@ -1591,6 +1684,10 @@ def _item_instructions(
         )
         if enchantment is None:
             continue
+        enchantment_level = max(
+            1,
+            int(getattr(concrete, "field_0c", 0) or item_level),
+        )
         rolled_value = float(getattr(concrete, "value", 0.0))
         origin_rarity = max(
             0, int(getattr(concrete, "kind", item_rarity))
@@ -1606,12 +1703,8 @@ def _item_instructions(
             amount_multiplier = 1.0
             roll_fraction = rolled_value
         result.extend(
-            _scaled_item_instruction(
-                database,
-                modifier,
-                item_level=enchantment.effective_level(item_level),
-                scale_absolute=enchantment.scale_absolute,
-                reference_level=enchantment.scale_reference_level,
+            _scaled_concrete_enchantment_instruction(
+                database, enchantment, modifier, item_level=enchantment_level,
                 amount_multiplier=amount_multiplier,
                 roll_fraction=roll_fraction,
             )
@@ -2963,13 +3056,7 @@ def _calculate_player_combat_stats(
                 if definition.category.casefold() == "smallweapon"
                 else "largeweapon"
             )
-        item_level = max(1, int(getattr(item, "item_level", 1)))
-        level_scale = (
-            database.progression_factor(
-                item_level, "DamageFactorAbsolute"
-            )
-            if definition.scale_with_level else 1.0
-        )
+        level_scale = _item_template_damage_scale(database, item, definition)
         item_minimum = definition.minimum_damage * level_scale
         item_maximum = definition.maximum_damage * level_scale
         absolute = (0.0, 0.0)

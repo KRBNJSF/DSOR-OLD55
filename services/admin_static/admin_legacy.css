@@ -219,7 +219,21 @@ dialog p.error-text { color: var(--danger); margin: 8px 0 0; }
 .seed-line input { width: 100px; padding: 4px 8px; }
 .seed-line button { padding: 4px 10px; font-size: 12px; }
 .quality { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.quality meter { width: 90px; height: 8px; }
+.quality-track { display: inline-block; width: 90px; height: 8px; overflow: hidden; border-radius: 5px; background: #343a3d; }
+.quality-track > span { display: block; height: 100%; border-radius: inherit; background: currentColor; }
+.quality-tag, [data-tier-label], [data-base-tier-label] { display: block; margin-top: 4px; font-size: 10px; font-weight: 650; letter-spacing: .035em; }
+.grade-standard { color: var(--muted); }
+.grade-silver { color: #c6d3df; }
+.grade-gold { color: #e7c46a; }
+.grade-platinum { color: #a8e4ed; }
+.item-editor input.grade-silver, .item-editor strong.grade-silver { color: #c6d3df; }
+.item-editor input.grade-gold, .item-editor strong.grade-gold { color: #e7c46a; }
+.item-editor input.grade-platinum, .item-editor strong.grade-platinum { color: #a8e4ed; }
+.item-editor input[type="range"].grade-silver { accent-color: #c6d3df; }
+.item-editor input[type="range"].grade-gold { accent-color: #e7c46a; }
+.item-editor input[type="range"].grade-platinum { accent-color: #a8e4ed; }
+.enchant-roll { flex-wrap: wrap; }
+.enchant-roll [data-roll-grade] { flex-basis: 100%; margin: -4px 0 0; text-align: right; font-size: 10px; font-weight: 650; }
 strong.changed { color: var(--link); }
 .enchant-tools button { padding: 5px 11px; font-size: 13px; }
 .enchant-list { list-style: none; margin: 0 0 14px; padding: 0; border-top: 1px solid var(--line); }
@@ -229,6 +243,9 @@ strong.changed { color: var(--link); }
 .enchant-row .text-button { margin-top: 30px; color: var(--danger); }
 .enchant-result { padding-top: 27px; overflow-wrap: anywhere; }
 .enchant-result strong { font-size: 15px; }
+.enchant-result .enchant-value { color: #90afd9; }
+.enchant-result .enchant-tint-gold { color: #dfa83a; }
+.enchant-result .enchant-tint-unique { color: #edcb21; }
 .enchant-result span { color: var(--muted); }
 .enchant-result small { display: block; margin-top: 2px; }
 .editor-actions { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 0; background: var(--page); border-top: 1px solid var(--line); }

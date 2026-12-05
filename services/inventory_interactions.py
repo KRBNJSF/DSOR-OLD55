@@ -39,6 +39,11 @@ from dso_server.protocol.inventory_economy_protocol import (
     refresh_item_economy_values,
     resolve_crafting_ingredients,
 )
+from dso_server.protocol.world_loot_protocol import (
+    _is_equipment_row,
+    _tokens,
+    prime_world_loot_cache,
+)
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
 )
@@ -976,6 +981,17 @@ class InventoryInteractionService:
             builder = InventoryMutationBuilder(inventory, next_item_id)
             first = builder.item(first_id)
             second = builder.item(second_id)
+            templates = prime_world_loot_cache(self.static_database_path).items_by_id
+            first_template = templates.get(first.template_id)
+            second_template = templates.get(second.template_id)
+            if not _is_equipment_row(first_template) or not _is_equipment_row(second_template):
+                raise ValueError("enchantment transfer requires two equipment items")
+            first_slots = frozenset(_tokens(first_template.get("SlotType")))
+            second_slots = frozenset(_tokens(second_template.get("SlotType")))
+            if not first_slots or first_slots != second_slots:
+                raise ValueError("enchantment transfer requires matching equipment slots")
+            equipped = any(item_id in inventory.equipment_slots
+                           for item_id in (first_id, second_id))
             first_enchantments = copy.deepcopy(first.enchantments)
             second_enchantments = copy.deepcopy(second.enchantments)
             if not first_enchantments or not second_enchantments:
@@ -1025,26 +1041,22 @@ class InventoryInteractionService:
             # inventory manager cannot keep displaying cached enchantments
             # under the old item IDs. Slot/equipment references are remapped
             # and published through InventoryInfo's replacement map.
-            builder.rekey_item(first_id)
-            builder.rekey_item(second_id)
+            for item in (first, second):
+                refresh_item_economy_values(
+                    self.static_database_path, item, force_melt_value=True,
+                )
+                builder.rekey_item(item.item_id, preserve_seed=True)
             mutation = builder.finish()
             # These are replacement allocations with new IDs, so retain the
             # mutation flag that tells the client to apply changed-item and
             # old-to-new reference mappings.
             mutation.delta.field_1e0 = True
             result_items = tuple(copy.deepcopy(item) for item in mutation.changed_items)
-            # The client accepts the workbench result but does not reliably
-            # refresh existing item IDs from its delta. A full authoritative
-            # InventoryInfo after CraftingResult mirrors the map-entry refresh
-            # that otherwise makes the exchanged enchantments visible.
-            full_inventory_refresh = copy.deepcopy(mutation.inventory)
-            full_inventory_refresh.changed_item_ids = []
-            full_inventory_refresh.field_158 = {}
-            full_inventory_refresh.field_1e0 = False
             actor_id = self._inventory_actor_id(s)
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, actor_id),
+                    *(ServerCommand(ITEM_INFO_COMMAND, item, actor_id) for item in result_items),
                     ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, actor_id),
                     ServerCommand(
                         CRAFTING_RESULT_COMMAND,
@@ -1059,7 +1071,7 @@ class InventoryInteractionService:
                     ),
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
-                        full_inventory_refresh,
+                        mutation.final,
                         actor_id,
                     ),
                 ),
@@ -1075,6 +1087,8 @@ class InventoryInteractionService:
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label="workbench-enchantment-transfer"
         )
+        if equipped:
+            CharacterService._refresh_player_combat_vitals(s)
         CharacterService._request_account_save(
             s, "workbench enchantments transferred", flush=True
         )
@@ -1082,7 +1096,7 @@ class InventoryInteractionService:
             f"[{GAMEPLAY_SERVICE_NAME}] transferred enchantments between "
             f"items {first_id}->{result_items[0].item_id} and "
             f"{second_id}->{result_items[1].item_id}; charged "
-            f"{glyph_cost} Glyphs of Power; sent full inventory refresh"
+            f"{glyph_cost} Glyphs of Power"
         )
 
     def _handle_crafting(self, s: Session, payload: bytes) -> None:
@@ -1357,6 +1371,12 @@ class InventoryInteractionService:
                     "crafting mutation did not publish its result item"
                 )
             actor_id = self._inventory_actor_id(s)
+            item_updates = ()
+            if recipe.crafting_recipe_type == "EnchantmentTransfer":
+                item_updates = tuple(
+                    ServerCommand(ITEM_INFO_COMMAND, item, actor_id)
+                    for item in result_items
+                )
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(
@@ -1380,6 +1400,7 @@ class InventoryInteractionService:
                         ),
                         0,
                     ),
+                    *item_updates,
                 ),
                 include_terminator=True,
             )

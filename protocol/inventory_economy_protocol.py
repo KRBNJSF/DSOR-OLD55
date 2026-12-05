@@ -674,22 +674,27 @@ class InventoryMutationBuilder:
             raise ValueError(f"inventory item {item_id} does not exist")
         return result
 
-    def rekey_item(self, item_id: int) -> ItemInfo:
+    def rekey_item(
+        self, item_id: int, *, preserve_seed: bool = False,
+    ) -> ItemInfo:
         """Publish an existing item as a new client object under a fresh ID.
 
         The replacement map lets the client move equipment/storage references
         before discarding the old object. This is needed when mutable item
         fields cannot be refreshed in place by the workbench result handler.
+        ``preserve_seed`` keeps its randomized base stats stable when a new ID
+        is needed only to invalidate the client's cached item object.
         """
 
         item = self.item(item_id)
         old_id = int(item.item_id)
+        old_seed = int(item.field_18)
         new_id = int(self.next_item_id)
         if new_id <= 0 or new_id > 0xFFFFFFFF:
             raise ValueError("inventory item ID allocator is exhausted")
         self.next_item_id += 1
         item.item_id = new_id
-        item.field_18 = new_id & 0xFFFF
+        item.field_18 = old_seed if preserve_seed else new_id & 0xFFFF
         _replace_item_id(self.inventory, old_id, new_id)
         self.removed_item_ids.append(old_id)
         self.replacements[new_id] = old_id

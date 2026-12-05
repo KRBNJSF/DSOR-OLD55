@@ -54,6 +54,7 @@ from dso_server.protocol.inventory_codec import (
     INVENTORY_INFO_COMMAND, clone_inventory_info, clone_item_info,
     free_inventory_location, owned_inventory_items,
 )
+from dso_server.protocol.inventory_economy_protocol import InventoryMutationBuilder
 from dso_server.protocol.membership_protocol import (
     DELUXE_MEMBERSHIP,
     NO_MEMBERSHIP,
@@ -62,7 +63,7 @@ from dso_server.protocol.membership_protocol import (
     parse_membership_expiry,
 )
 from dso_server.protocol.player_init_protocol import (
-    CHAPTER_PROGRESS_COMMAND, CurrencyChanged, ServerCommand,
+    CHAPTER_PROGRESS_COMMAND, ITEM_INFO_COMMAND, CurrencyChanged, ServerCommand,
     TalentCategorySelection, encode_server_command_batch,
 )
 from dso_server.protocol.talent_protocol import ACTIVE_SKILL_TALENT_PRESELECTION
@@ -2299,7 +2300,8 @@ class AdminService:
         summary = lambda value: {
             "base_enchantment_tier": value.field_38, "base_seed": value.field_18,
             "enchantments": [{"template_id": e.template_id, "value": e.value, "tier": e.field_08,
-                              "kind": e.kind} for e in value.enchantments]}
+                              "kind": e.kind, "origin_item_level": e.field_0c}
+                             for e in value.enchantments]}
         if summary(item) == summary(before):
             raise ValueError("no changes to save")
         inventory = clone_inventory_info(inventory)
@@ -2313,11 +2315,35 @@ class AdminService:
         if target is None:
             from dataclasses import replace as replace_state
             self.store.put(replace_state(state, inventory=inventory), flush=True)
+            saved_item_id = item_id
         else:
             server, session = target
-            packet, packet_bits = encode_server_command_batch((
-                ServerCommand(INVENTORY_INFO_COMMAND, clone_inventory_info(inventory), inventory.actor_id),
-            ), include_terminator=True)
+            edited_item = next(
+                (entry for entry in inventory.items
+                 if int(entry.item_id) == item_id),
+                None,
+            )
+            packet = packet_bits = None
+            mutation = None
+            saved_item_id = item_id
+            if edited_item is not None:
+                next_item_id = max(
+                    int(session.gameplay_next_item_id),
+                    max(
+                        (int(entry.item_id) for entry in owned_inventory_items(inventory)),
+                        default=0,
+                    ) + 1,
+                )
+                builder = InventoryMutationBuilder(inventory, next_item_id)
+                replacement = builder.rekey_item(item_id, preserve_seed=True)
+                saved_item_id = int(replacement.item_id)
+                mutation = builder.finish()
+                inventory = mutation.inventory
+                packet, packet_bits = encode_server_command_batch((
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, inventory.actor_id),
+                    ServerCommand(ITEM_INFO_COMMAND, replacement, inventory.actor_id),
+                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.final, inventory.actor_id),
+                ), include_terminator=True)
 
             def commit():
                 if not server.is_session_current(session):
@@ -2330,22 +2356,27 @@ class AdminService:
                     if id(session.gameplay_inventory) != token:
                         return False
                     session.gameplay_inventory = inventory
+                    if mutation is not None:
+                        session.gameplay_next_item_id = mutation.next_item_id
                 if equipped:
                     CharacterService._refresh_player_combat_vitals(session)
                 PlayerPersistenceService._persist_gameplay_session(
                     server, session, reason="CMS inventory item edited", flush=True
                 )
-                session.send_reliable_ordered_split(
-                    packet, total_bit_length=packet_bits, label_prefix="admin-inventory-item-edit",
-                )
+                if packet is not None:
+                    session.send_reliable_ordered_split(
+                        packet, total_bit_length=packet_bits,
+                        label_prefix="admin-inventory-item-edit",
+                    )
                 return True
             if not call_admin_command(server.admin_commands, commit, session=session):
                 raise ValueError("character inventory changed; refresh and try again")
         self.repository.audit(actor.username, "character.inventory.item.edit", cid, {
             "item_id": item_id, "template_id": item.template_id, "before": summary(before),
-            "after": summary(item), "online": target is not None, "reason": reason,
+            "saved_item_id": saved_item_id, "after": summary(item),
+            "online": target is not None, "reason": reason,
         })
-        return {"ok": True, "item_id": item_id, "template_id": item.template_id,
+        return {"ok": True, "item_id": saved_item_id, "template_id": item.template_id,
                 "online": target is not None, "equipped": equipped}
 
     def get(self, path, query, account, session):

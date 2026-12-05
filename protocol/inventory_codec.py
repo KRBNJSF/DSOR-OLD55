@@ -28,6 +28,7 @@ R225_STARTER_BANK_STORAGE_SLOTS = 15
 R225_STARTER_STORAGE_UPGRADE = 1
 # The original 10-slot bank starts at tier 1. The free third row uses tier 1.
 R225_STARTER_BANK_STORAGE_UPGRADE = 2
+R225_MAX_ITEM_TIER = 10
 BOOTSTRAP_ITEM_ID = 0x00F00001
 BOOTSTRAP_ITEM_TEMPLATE = "all_base_trinket_rune_01"
 BOOTSTRAP_EQUIPMENT_SLOT = 14
@@ -166,6 +167,12 @@ class ItemEnchantmentInfo:
     field_0c: int = 0
     template_id: str = ""
 
+    def __post_init__(self) -> None:
+        # The same R225 difficulty table serves base and concrete rolls.
+        # Old saved records can carry tiers from a later client.
+        tier = min(R225_MAX_ITEM_TIER, max(0, int(self.field_08)))
+        object.__setattr__(self, "field_08", tier)
+
 
 @dataclass
 class ItemInfo:
@@ -205,6 +212,12 @@ class ItemInfo:
     upgrade_base_level: int = 0
     # Glyphs charged by server-tracked upgrades; shown as the item's melt value.
     upgrade_glyphs_spent: int = 0
+
+    def __post_init__(self) -> None:
+        # R225's enchantment difficulty table contains tiers 0 through 10.
+        # Clamp legacy/custom values on load so the client never receives an
+        # unconfigured difficulty tier and asserts while building the tooltip.
+        self.field_38 = min(R225_MAX_ITEM_TIER, max(0, int(self.field_38)))
 
 
 def item_info_wire_levels(item: ItemInfo) -> tuple[int, int]:
@@ -254,7 +267,9 @@ def encode_item_info(writer: BitWriter, item: ItemInfo) -> None:
         writer.write_float(value)
     writer.write_string(item.field_80)
     writer.write_uint32_le(0)
-    writer.write_uint32_le(item.field_38)
+    writer.write_uint32_le(
+        min(R225_MAX_ITEM_TIER, max(0, int(item.field_38)))
+    )
     writer.write_string(item.field_f8)
     writer.write_bool(item.field_3e)
 

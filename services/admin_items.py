@@ -216,7 +216,7 @@ def item_metadata(path, template_id):
         ).fetchone())
         tiers = sorted({0, *(int(r[0]) for r in db.execute("SELECT Tier FROM _Template_EnchantmentTiers"))})
     equipment = _is_equipment_row(row)
-    item_tiers = ([16] if str(row["ItemCategory"] or "") in MERCENARY_EQUIPMENT_CATEGORIES
+    item_tiers = ([max(tiers)] if str(row["ItemCategory"] or "") in MERCENARY_EQUIPMENT_CATEGORIES
                   else tiers)
     rarities = list(range(5)) if definition.rarity < 5 else [definition.rarity]
     return {

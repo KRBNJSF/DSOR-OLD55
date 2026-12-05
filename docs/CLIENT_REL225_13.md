@@ -53,6 +53,44 @@ accessors use other instruction forms may not be recovered.
 
 The R225 command profile is fixed; startup and typed character bootstrap have been verified against the installed static database. Other live gameplay paths still need broader client validation. Matching release225 assets are also needed.
 
+## R225 enchantment rolls and tooltip quality
+
+`GameItem::SetupModifiers` at `0x1407400e8` reads concrete rolls using their
+original tier, rarity and level. `ComputeBaseBoundaries` at `0x14094881c`
+multiplies the authored amount by the tier range even for a single numeric
+base modifier. Base modifiers draw from the item seed, and glyph upgrades
+apply the `ItemUpgradeProgressionVarA` through `D` ratio at `0x14093bcc0`.
+
+The tooltip looks up the receiving item's slots and rarity plus the stat
+and its scopes through `0x1407c2fd4`. The client loads
+`_Template_EnchantmentQualityLookup` at `0x14079b19c`
+(REA evidence `ev_7ba459c67a4522fd84e5020cbda45d39b4288878e20503b91df3a17926f7a7d1`).
+The formatter at `0x140514ce0` scales the bounds and rounds the quality
+percentage. `Modifier::FromString` loads the authored text color from a
+suffix such as `&EmperorGold` or `&RarityUnique`. A slider at its maximum
+can still fall below the tooltip's quality ceiling.
+
+An online CMS save on a copied level 60 Herald weapon changed all four
+lines from `69.059% (72%)` to `92.079% (100%)` in the Windows client.
+The stronger template carries Rare origin and uses the client's
+`RarityUnique` number tint. The replacement inventory delta, compact
+`ItemUpdateCommand` and final allocation packet preserve glyph upgrades,
+equipment placement and the base seed. Resending the full item list during
+an edit was observed to drop displayed upgrade levels until re-entry.
+
+The copied-character fixture also ran the native Pristine Core workbench
+recipe with a two-handed Legendary donor. After the combine, the target still
+had all four `golden_rare` enchantments at tier 10, origin level 55 and raw
+roll `1.0`, while the donor was consumed. The fixture used a separate player
+database; the workspace `data/db/static.db4` remained at SHA-256
+`D5848EC9365179895AC836BE0757CF148EE81AEB024B89403F109E35B597E867`.
+
+Randomly rolled loot enchantments now sample the native tooltip-quality range
+and map each result to a compatible same-effect enchantment template. Monster
+ground drops and chest rewards share this path; item difficulty tier and
+guaranteed Unique/set lines are preserved. The visible tint continues to use
+the colors authored by R225 (`EmperorGold` and `RarityUnique`).
+
 ## R225 command-table exclusions
 
 The selected R225 command table contains 317 unique entries and no command

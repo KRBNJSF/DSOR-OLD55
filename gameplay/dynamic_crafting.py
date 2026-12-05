@@ -382,13 +382,27 @@ def apply_equipment_recipe_mutation(
             )
         )
     ), None)
-    if recipe_type in {"ItemTierUpgrade", "EnchantmentTransfer"}:
+    if recipe_type == "ItemTierUpgrade":
         if donor is None:
             raise ValueError("equipment augmentation requires a same-slot donor item")
         if int(target.field_38) > 0 and int(donor.field_38) > 0:
             if int(donor.field_38) <= int(target.field_38):
                 raise ValueError("augmentation donor must have a higher equipment tier")
             target.field_38 = int(donor.field_38)
+    elif recipe_type == "EnchantmentTransfer":
+        # Pristine/Soul Core recipes name the donor in their second input.
+        # Copy its concrete lines, including provenance when rarity differs.
+        if len(recipe.ingredient_options) < 2:
+            raise ValueError("enchantment transfer recipe has no donor slot")
+        donor_templates = {template for template, _ in recipe.ingredient_options[1]}
+        donor = next(
+            (item for item in selected
+             if item.item_id != target_id and item.template_id in donor_templates),
+            None,
+        )
+        if donor is None or not donor.enchantments:
+            raise ValueError("enchantment transfer requires the recipe's enchanted donor")
+        target.enchantments = list(donor.enchantments)
     elif recipe_type == "TempItemRefresh":
         now = datetime.now(timezone.utc)
         target.created_at = (now.year, now.month, now.day, now.hour, now.minute, now.second)
@@ -434,5 +448,5 @@ def apply_equipment_recipe_mutation(
         item_ids=(target_id,),
         force_melt_value=True,
     )
-    replacement = builder.rekey_item(target_id)
+    replacement = builder.rekey_item(target_id, preserve_seed=True)
     return (int(replacement.item_id),)

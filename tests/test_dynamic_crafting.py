@@ -238,3 +238,38 @@ def test_tier_augment_updates_original_unique_and_consumes_donor_and_cores():
     assert all(item.item_id != 1 for item in builder.inventory.items)
     assert builder.item(3).amount == 100
     assert builder.item(4).amount == 100
+
+
+def test_pristine_core_transfers_donor_rolls_without_changing_base_stats():
+    herald = "warrior_unique_2h_mace_pw_herald_set"
+    recipe = load_crafting_recipe(DEFAULT_STATIC_DB_PATH, f"{herald}_base")
+    builder = _builder(
+        herald, "warrior_basic_2h_mace_02", "crafting_core_pw", "pw_crafting_core_pristine",
+    )
+    target = builder.item(1)
+    target.field_08, target.field_38 = 5, 10
+    target.item_level, target.upgrade_base_level = 60, 55
+    target.field_18 = 14469
+    donor = builder.item(2)
+    donor.field_08, donor.field_38 = 4, 8
+    donor.enchantments = [ItemEnchantmentInfo(
+        value=1.0, kind=3, field_08=3, field_0c=55,
+        template_id="2h_weapon_damage_improved_golden_rare",
+    )]
+    builder.item(3).amount = 100
+    builder.item(4).amount = 100
+    selected_ids = (1, 2, 3, 4)
+    ingredients = resolve_crafting_ingredients(
+        recipe, tuple(builder.item(item_id).template_id for item_id in selected_ids),
+    )
+
+    (result_id,) = apply_equipment_recipe_mutation(
+        DEFAULT_STATIC_DB_PATH, recipe, builder, selected_ids, ingredients,
+        class_name="warrior",
+    )
+
+    result = builder.item(result_id)
+    assert result.enchantments == donor.enchantments
+    assert (result.field_08, result.field_38, result.field_18) == (5, 10, 14469)
+    assert (result.item_level, result.upgrade_base_level) == (60, 55)
+    assert {item.item_id for item in builder.inventory.items} == {result_id}

@@ -1,7 +1,7 @@
 import { $, esc, human, classes, rarities, api, link, navigate, table, facts, section, searchAsYouType, requireSearchQuery, formError, notice, confirmAction, isLegacyInterface } from "./admin_ui.js";
 
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, "0")).join("");
-const itemTierLabel = tier => tier === 16 ? "16 · Mercenary" : `Tier ${tier}`;
+const itemTierLabel = tier => `Tier ${tier}`;
 
 export async function newBookingPage(route) {
   const currencies = (await api("/api/currencies")).currencies;
@@ -116,7 +116,7 @@ export async function newBookingPage(route) {
       target.innerHTML = `<p class="help">One equipment item per booking. Unique, set and mythic templates keep their authored rarity.</p><div class="form-grid">
         <label>Item level<input name="item_level" type="number" min="${item.min_level}" max="${item.max_level}" step="1" value="${level}" required></label>
         <label>Rarity<select name="rarity">${item.rarities.map(r => `<option value="${r.value}" ${r.value === item.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
-        <label>Item tier<select name="item_tier">${item.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment only accepts tier 16.</small></label>
+        <label>Item tier<select name="item_tier">${item.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment uses the highest tier supported by this game data.</small></label>
         <label>Open sockets<input name="socket_count" type="number" min="0" step="1" value="0" required><small id="socket-limit"></small></label>
         <label>Enchantment tier<select name="enchantment_tier">${item.enchantment_tiers.map(t => `<option value="${t}">${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
         <label>Enchantment roll quality<select name="quality_mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>
@@ -298,7 +298,7 @@ export function mountGrantEditor(form, currencies, preferredLevel = () => null) 
     options.innerHTML = `<p class="help">One equipment item per batch entry. Unique, set and mythic templates keep their authored rarity.</p><div class="form-grid">
       <label>Item level<input name="batch_item_level" type="number" min="${pendingItem.min_level}" max="${pendingItem.max_level}" step="1" value="${level}" required></label>
       <label>Rarity<select name="batch_rarity">${pendingItem.rarities.map(r => `<option value="${r.value}" ${r.value === pendingItem.rarity ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
-      <label>Item tier<select name="batch_item_tier">${pendingItem.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment only accepts tier 16.</small></label>
+      <label>Item tier<select name="batch_item_tier">${pendingItem.item_tiers.map(t => `<option value="${t}">${esc(itemTierLabel(t))}</option>`).join("")}</select><small>Mercenary equipment uses the highest tier supported by this game data.</small></label>
       <label>Open sockets<input name="batch_socket_count" type="number" min="0" step="1" value="0" required><small id="batch-socket-limit"></small></label>
       <label>Enchantment tier<select name="batch_enchantment_tier">${pendingItem.enchantment_tiers.map(t => `<option value="${t}" ${t === 1 ? "selected" : ""}>${t === 0 ? "0 · Normal" : t}</option>`).join("")}</select></label>
       <label>Enchantment roll quality<select name="batch-quality-mode"><option value="random">Random rolls</option><option value="fixed">Fixed percentage</option></select><small>Compatible enchantments are generated from the item's template, class, level and rarity.</small></label>

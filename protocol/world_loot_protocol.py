@@ -1613,31 +1613,27 @@ def _generic_weapon_candidate_matches(
     enchantment: LootEnchantmentDefinition,
     definition: LootItemDefinition,
 ) -> bool:
-    if (
-        enchantment.slot_types
-        or enchantment.item_categories
-        or enchantment.required_affinities != frozenset(("general",))
-    ):
-        return True
-    if definition.item_category.casefold() != "weapon":
-        return False
     identifier = enchantment.template_id.casefold()
     slots = {slot.casefold() for slot in definition.slot_types}
     two_handed = {"righthandslot", "lefthandslot"}.issubset(slots)
-    if "_1h_weapon" in identifier:
-        return not two_handed
-    if "_2h_weapon" in identifier:
-        return two_handed
+    if identifier.startswith("1h_weapon_") or "_1h_weapon_" in identifier:
+        return definition.item_category.casefold() == "weapon" and not two_handed
+    if identifier.startswith("2h_weapon_") or "_2h_weapon_" in identifier:
+        return definition.item_category.casefold() == "weapon" and two_handed
+    if (
+        not enchantment.slot_types
+        and not enchantment.item_categories
+        and enchantment.required_affinities == frozenset(("general",))
+    ):
+        return definition.item_category.casefold() == "weapon"
     return True
 
 
-def _compatible_random_enchantments_uncached(
+def _random_enchantments_for_equipment(
     database: StaticLootCache,
     definition: LootItemDefinition,
     *,
     class_name: str,
-    item_level: int,
-    rarity: int,
 ) -> tuple[LootEnchantmentDefinition, ...]:
     slots = {slot.casefold() for slot in definition.slot_types}
     item_category = definition.item_category.casefold()
@@ -1659,23 +1655,6 @@ def _compatible_random_enchantments_uncached(
             and character_class not in enchantment.char_classes
         ):
             continue
-        if not (
-            enchantment.min_rarity
-            <= int(rarity)
-            <= enchantment.max_rarity
-        ):
-            continue
-        if not (
-            enchantment.min_item_level
-            <= int(item_level)
-            <= enchantment.max_item_level
-        ):
-            continue
-        if (
-            enchantment.max_origin_item_level > 0
-            and int(item_level) > enchantment.max_origin_item_level
-        ):
-            continue
         if (
             enchantment.required_affinities
             and affinities.isdisjoint(enchantment.required_affinities)
@@ -1687,6 +1666,25 @@ def _compatible_random_enchantments_uncached(
             continue
         result.append(enchantment)
     return tuple(result)
+
+
+def _compatible_random_enchantments_uncached(
+    database: StaticLootCache,
+    definition: LootItemDefinition,
+    *,
+    class_name: str,
+    item_level: int,
+    rarity: int,
+) -> tuple[LootEnchantmentDefinition, ...]:
+    return tuple(
+        enchantment for enchantment in _random_enchantments_for_equipment(
+            database, definition, class_name=class_name
+        )
+        if enchantment.min_rarity <= rarity <= enchantment.max_rarity
+        and enchantment.min_item_level <= item_level <= enchantment.max_item_level
+        and (enchantment.max_origin_item_level <= 0
+             or item_level <= enchantment.max_origin_item_level)
+    )
 
 
 @lru_cache(maxsize=8192)
@@ -1736,7 +1734,7 @@ def _fixed_enchantment_ids(
     class_name: str,
     item_level: int,
     rarity: int,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[bool, ...]]:
     """Resolve a fixed-rarity item's Item.Enchantments expression.
 
     Plain entries are the modern fixed composition and may intentionally
@@ -1770,10 +1768,13 @@ def _fixed_enchantment_ids(
 
     if guaranteed:
         resolved = list(guaranteed)
+        quality_rolls = [False] * len(resolved)
     elif weighted:
         resolved = list(rng.choices(weighted, weights=weights, k=4))
+        quality_rolls = [True] * len(resolved)
     else:
         resolved = []
+        quality_rolls = []
 
     if random_count:
         candidates = _compatible_random_enchantments(
@@ -1791,18 +1792,73 @@ def _fixed_enchantment_ids(
                     f"rarity {EQUIPMENT_RARITIES[rarity]}"
                 )
         else:
-            resolved.extend(
-                candidate.template_id
-                for candidate in rng.choices(
-                    candidates,
-                    weights=tuple(
-                        candidate.probability_weight
-                        for candidate in candidates
-                    ),
-                    k=random_count,
-                )
+            selected = rng.choices(
+                candidates,
+                weights=tuple(
+                    candidate.probability_weight
+                    for candidate in candidates
+                ),
+                k=random_count,
             )
-    return tuple(resolved)
+            resolved.extend(candidate.template_id for candidate in selected)
+            quality_rolls.extend([True] * len(selected))
+    return tuple(resolved), tuple(quality_rolls)
+
+
+def _natural_game_quality_rolls(
+    database: StaticLootCache,
+    definition: LootItemDefinition,
+    enchantments: list[ItemEnchantmentInfo],
+    *,
+    quality_rolls: tuple[bool, ...],
+    class_name: str,
+    item_level: int,
+    rarity: int,
+    enchantment_tier: int,
+) -> list[ItemEnchantmentInfo]:
+    """Use the CMS/native tooltip mapping for naturally rolled equipment.
+
+    The incoming normalized values are uniform game-quality targets. Map
+    each target to a compatible authored template and raw roll so randomized
+    loot enchantments can reach the same quality bands as CMS edits. The
+    selected item's difficulty tier remains unchanged.
+    """
+    if not enchantments or not any(quality_rolls):
+        return enchantments
+
+    # The editor owns the verified native-quality mapper; import it lazily
+    # because it uses this module's loot-template helpers for its choices.
+    try:
+        from dso_server.services.admin_item_editor import ItemEditor
+
+        item = ItemInfo(
+            item_id=0,
+            field_08=int(rarity),
+            field_38=int(enchantment_tier),
+            item_level=max(1, int(item_level)),
+            template_id=definition.template_id,
+            enchantments=list(enchantments),
+        )
+        editor = ItemEditor(database.database_path, item, class_name)
+    except (OSError, ValueError, sqlite3.Error):
+        return enchantments
+    if not editor.editable:
+        return enchantments
+
+    result = []
+    for enchantment, should_roll in zip(enchantments, quality_rolls):
+        if not should_roll:
+            result.append(enchantment)
+            continue
+        try:
+            result.append(editor._roll_for_game_quality(
+                enchantment,
+                float(enchantment.value),
+                preserve_enchantment_tier=True,
+            ))
+        except (KeyError, ValueError):
+            result.append(enchantment)
+    return result
 
 
 def _is_equipment_row(row: Mapping[str, object] | None) -> bool:
@@ -1870,8 +1926,9 @@ def _roll_item_enchantments(
         resolved_ids = tuple(
             definition.template_id for definition in template_ids
         )
+        quality_rolls = tuple(True for _ in resolved_ids)
     else:
-        resolved_ids = _fixed_enchantment_ids(
+        resolved_ids, quality_rolls = _fixed_enchantment_ids(
             database,
             definition,
             rng,
@@ -1896,6 +1953,17 @@ def _roll_item_enchantments(
             field_0c=max(1, int(item_level)),
             template_id=template_id,
         ))
+    if not max_roll and any(quality_rolls):
+        enchantments = _natural_game_quality_rolls(
+            database,
+            definition,
+            enchantments,
+            class_name=class_name,
+            item_level=item_level,
+            rarity=rarity,
+            enchantment_tier=tier,
+            quality_rolls=quality_rolls,
+        )
     return enchantments
 
 
@@ -2013,8 +2081,9 @@ def roll_new_equipment_enchantments(
         ) in MERCENARY_EQUIPMENT_CATEGORIES
         base_values_changed = False
         if is_mercenary_equipment:
-            if int(item.field_38) != 16:
-                item.field_38 = 16
+            maximum_tier = max(database.enchantment_tiers, default=0)
+            if int(item.field_38) != maximum_tier:
+                item.field_38 = maximum_tier
                 base_values_changed = True
             if item.enchantments:
                 maxed_enchantments = [
@@ -3594,7 +3663,7 @@ def generate_monster_loot(
                 or _is_equipment_row(item_row)
             )
             if is_mercenary:
-                item_tier = 16
+                item_tier = max(database.enchantment_tiers, default=0)
             elif is_equipment and int(map_difficulty) > 0:
                 item_tier = _roll_item_tier(database, map_difficulty, generator)
             else:
