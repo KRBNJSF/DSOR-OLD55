@@ -39,13 +39,19 @@ from dso_server.protocol.inventory_codec import (
     retain_inventory_storage_allocations,
 )
 from dso_server.protocol.player_init_protocol import CurrencyChanged
+from dso_server.protocol.membership_protocol import (
+    DELUXE_MEMBERSHIP,
+    PREMIUM_MEMBERSHIP,
+)
 
 
 SALVAGE_COMMAND = command_id("Commands::SalvageCommand", 0x0031)
-CRAFTING_COMMAND = command_id("Commands::CraftingCommand", 0x005C)
+CRAFTING_COMMAND = command_id("Commands::CraftingCommand", 0x005B)
 CRAFTING_RESULT_ACCEPTANCE_COMMAND = command_id(
-    "Commands::CraftingResultAcceptanceCommand", 0x005E
+    "Commands::CraftingResultAcceptanceCommand", 0x005D
 )
+
+
 @dataclass(frozen=True)
 class SalvageRequest:
     item_ids: tuple[int, ...]
@@ -63,6 +69,11 @@ class CraftingRequest:
     field_00: int = 0
     field_10: int = 0
     field_14: int = 0
+
+
+@dataclass(frozen=True)
+class CraftingResultAcceptance:
+    accepted: bool
 
 
 @dataclass(frozen=True)
@@ -148,7 +159,7 @@ def decode_salvage_request(payload: bytes) -> SalvageRequest:
 
 
 def decode_crafting_request(payload: bytes) -> CraftingRequest:
-    """Decode the generated workbench ``CraftingCommand`` (0x005c)."""
+    """Decode the generated workbench ``CraftingCommand`` (0x005b)."""
 
     reader = _request_reader(payload, CRAFTING_COMMAND)
     field_00 = reader.read_uint8()
@@ -197,6 +208,17 @@ def decode_crafting_request(payload: bytes) -> CraftingRequest:
         field_10=field_10,
         field_14=field_14,
     )
+
+
+def decode_crafting_result_acceptance(
+    payload: bytes,
+) -> CraftingResultAcceptance:
+    """Decode the R225 one-bit accept/revert response (0x005d)."""
+
+    reader = _request_reader(payload, CRAFTING_RESULT_ACCEPTANCE_COMMAND)
+    accepted = reader.read_bool()
+    _consume_zero_padding(reader, "CraftingResultAcceptanceCommand")
+    return CraftingResultAcceptance(accepted=accepted)
 
 
 def _open_database(path: str) -> sqlite3.Connection:
@@ -420,8 +442,12 @@ def _load_recipe_cached(
             str(row["RecipeItemReference"] or "") if "RecipeItemReference" in keys or not keys else "",
             max(1, int(row["UnlockLevel"] or 1)) if "UnlockLevel" in keys or not keys else 1,
             crafting_recipe_type,
-            str(row["ScalePriceRC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceRC" in keys or not keys else False,
-            str(row["ScalePriceVC"] or "NoScaling") == "ToPlayerLevel" if "ScalePriceVC" in keys or not keys else False,
+            str(row["ScalePriceRC"] or "NoScaling").casefold()
+            in {"toplayerlevel", "toplayerandtierlevel"}
+            if "ScalePriceRC" in keys or not keys else False,
+            str(row["ScalePriceVC"] or "NoScaling").casefold()
+            in {"toplayerlevel", "toplayerandtierlevel"}
+            if "ScalePriceVC" in keys or not keys else False,
             ingredient_options,
             str(row["CraftingCategory"] or "") if "CraftingCategory" in keys else "",
             tuple(
@@ -519,6 +545,66 @@ def crafting_execution_count(
     return count
 
 
+@lru_cache(maxsize=256)
+def _dynamic_crafting_price_multipliers(
+    path: str, level: int,
+) -> tuple[float, float]:
+    database = _open_database(path)
+    try:
+        row = database.execute(
+            "SELECT RealCurrencyCostMultiplier, "
+            "VirtualCurrencyCostMultiplier "
+            "FROM _Template_DynamicLevelCosts WHERE Level<=? "
+            "ORDER BY Level DESC LIMIT 1",
+            (max(1, int(level)),),
+        ).fetchone()
+        if row is None:
+            row = database.execute(
+                "SELECT RealCurrencyCostMultiplier, "
+                "VirtualCurrencyCostMultiplier "
+                "FROM _Template_DynamicLevelCosts ORDER BY Level ASC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            raise ValueError("static database has no dynamic crafting prices")
+        return (
+            max(0.0, float(row["RealCurrencyCostMultiplier"] or 0.0)),
+            max(0.0, float(row["VirtualCurrencyCostMultiplier"] or 0.0)),
+        )
+    finally:
+        database.close()
+
+
+@lru_cache(maxsize=8)
+def _crafting_discount_for_privilege(
+    path: str, privilege: str,
+) -> float:
+    database = _open_database(path)
+    try:
+        row = database.execute(
+            "SELECT CraftingDiscount FROM _Template_Privileges WHERE Id=?",
+            (privilege,),
+        ).fetchone()
+        if row is None:
+            return 0.0
+        return max(0.0, min(1.0, float(row["CraftingDiscount"] or 0.0)))
+    finally:
+        database.close()
+
+
+def crafting_membership_discount(
+    static_database_path: str | Path, membership_type: int,
+) -> float:
+    privilege = {
+        PREMIUM_MEMBERSHIP: "Premium",
+        DELUXE_MEMBERSHIP: "Deluxe",
+    }.get(int(membership_type))
+    if privilege is None:
+        return 0.0
+    return _crafting_discount_for_privilege(
+        str(static_database_path), privilege,
+    )
+
+
 def crafting_price_for_payment(
     price: PurchasePrice,
     payment_currency: int,
@@ -527,18 +613,39 @@ def crafting_price_for_payment(
     player_level: int = 1,
     scale_rc_to_player_level: bool = False,
     scale_vc_to_player_level: bool = False,
+    static_database_path: str | Path | None = None,
+    membership_discount: float = 0.0,
 ) -> PurchasePrice:
-    """Select the client's workbench payment branch and apply recipe scaling."""
+    """Select and price the R225 workbench currency branch.
+
+    Recipe prices marked ``ToPlayerLevel`` or ``ToPlayerAndTierLevel`` use
+    the matching dynamic-level multiplier. Active Premium/Deluxe discounts
+    then reduce either supported currency branch before client-compatible
+    nearest-integer rounding.
+    """
 
     count = int(executions)
     if count <= 0:
         raise ValueError("crafting execution count must be positive")
     level = max(1, int(player_level))
+    discount = max(0.0, min(1.0, float(membership_discount)))
+    discount_factor = 1.0 - discount
+    real_multiplier = virtual_multiplier = 1.0
+    if scale_rc_to_player_level or scale_vc_to_player_level:
+        if static_database_path is None:
+            raise ValueError("scaled crafting prices require the static database")
+        real_multiplier, virtual_multiplier = (
+            _dynamic_crafting_price_multipliers(
+                str(static_database_path), level,
+            )
+        )
     if int(payment_currency) == 1:
         if int(price.rc) <= 0:
             raise ValueError("recipe cannot be paid with Andermant")
-        unit_price = int(price.rc) * (level if scale_rc_to_player_level else 1)
-        return PurchasePrice(rc=unit_price * count)
+        multiplier = real_multiplier if scale_rc_to_player_level else 1.0
+        return PurchasePrice(rc=_client_round_nonnegative(
+            int(price.rc) * multiplier * count * discount_factor
+        ))
     if int(payment_currency) == 5:
         if int(price.uc) <= 0:
             raise ValueError(
@@ -548,8 +655,10 @@ def crafting_price_for_payment(
     if int(payment_currency) != 0:
         raise ValueError("unsupported crafting payment currency")
     if int(price.vc) > 0:
-        unit_price = int(price.vc) * (level if scale_vc_to_player_level else 1)
-        return PurchasePrice(vc=unit_price * count)
+        multiplier = virtual_multiplier if scale_vc_to_player_level else 1.0
+        return PurchasePrice(vc=_client_round_nonnegative(
+            int(price.vc) * multiplier * count * discount_factor
+        ))
     if int(price.uc) > 0:
         return PurchasePrice(uc=int(price.uc) * count)
     # Free recipes have no price branch at all.

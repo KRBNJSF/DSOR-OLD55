@@ -114,7 +114,7 @@ GROUP_XP_FACTOR_CHANGED_COMMAND = command_id(
 SKILL_BOOK_INFO_COMMAND = command_id("SkillBookInfoCommand", 0x0058)
 QUICK_SLOTS_INFO_COMMAND = command_id("Commands::QuickSlotsInfoCommand", 0x0050)
 QUICKBAR_INFO_COMMAND = command_id("Commands::QuickbarInfoCommand", 0x0052)
-CRAFTING_RESULT_COMMAND = command_id("Commands::CraftingResultCommand", 0x005D)
+CRAFTING_RESULT_COMMAND = command_id("Commands::CraftingResultCommand", 0x005C)
 UNLOCK_SKILL_TALENT_PRESELECTION_INFO_COMMAND = command_id("Talents::UnlockSkillTalentPreselectionInfoCommand", 0x011D)
 QUEST_LOG_INFO_COMMAND = command_id("Commands::QuestLogInfoCommand", 0x008C)
 CHAPTER_PROGRESS_COMMAND = command_id("Commands::ChapterProgressCommand", 0x0093)
@@ -186,11 +186,11 @@ def _write_kick_out_to_hub_limit_time_left_body(
 
 @dataclass(frozen=True)
 class CraftingResult:
-    """Typed body of generated ``CraftingResultCommand`` (0x005d)."""
+    """R225 crafting result: status 0 is success, result_type is widget state."""
 
     status: int
-    items: tuple[ItemInfo, ...]
-    result_type: int = 3
+    item: ItemInfo
+    result_type: int = 0
     item_relations: tuple[tuple[int, int], ...] = ()
     field_70: int = 0
 
@@ -271,10 +271,15 @@ def _write_crafting_result_body(
     writer: BitWriter, value: CraftingResult,
 ) -> None:
     writer.write_uint8(int(value.status) & 0xFF)
-    writer.write_uint32_le(len(value.items))
-    for item in value.items:
-        encode_item_info(writer, item)
-    writer.write_uint8(int(value.result_type) & 0xFF)
+    encode_item_info(writer, value.item)
+    result_type = int(value.result_type)
+    if result_type not in (-1, 0, 1, 2):
+        raise ValueError(
+            "CraftingResult state must be -1, 0, 1, or 2 on R225"
+        )
+    # The client widget uses -1 to clear its pending result. On the wire its
+    # signed one-byte enum is represented by 0xff.
+    writer.write_uint8(result_type & 0xFF)
     writer.write_uint32_le(len(value.item_relations))
     for first, second in value.item_relations:
         writer.write_uint32_le(first)
@@ -284,11 +289,13 @@ def _write_crafting_result_body(
 
 def _read_crafting_result_body(reader: BitReader) -> CraftingResult:
     status = reader.read_uint8()
-    item_count = reader.read_uint32_le()
-    if item_count > 1024:
-        raise ValueError("CraftingResult contains too many result items")
-    items = tuple(decode_item_info(reader) for _ in range(item_count))
-    result_type = reader.read_uint8()
+    item = decode_item_info(reader)
+    result_type_wire = reader.read_uint8()
+    result_type = -1 if result_type_wire == 0xFF else result_type_wire
+    if result_type not in (-1, 0, 1, 2):
+        raise ValueError(
+            f"CraftingResult contains unsupported state {result_type_wire}"
+        )
     relation_count = reader.read_uint32_le()
     if relation_count > 1024:
         raise ValueError("CraftingResult contains too many item relations")
@@ -298,7 +305,7 @@ def _read_crafting_result_body(reader: BitReader) -> CraftingResult:
     )
     return CraftingResult(
         status,
-        items,
+        item,
         result_type,
         item_relations,
         reader.read_uint32_le(),

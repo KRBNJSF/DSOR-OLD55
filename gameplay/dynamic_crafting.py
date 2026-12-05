@@ -112,6 +112,7 @@ def _validate_inherit(recipe, items, templates):
     common_slots = set.intersection(*slots)
     if not common_slots:
         raise ValueError("inheritance requires four items of the same equipment slot")
+    return tuple(sorted(common_slots))
 
 
 def _validate_rarity_update(recipe, items, templates, *, rng):
@@ -163,9 +164,14 @@ def apply_dynamic_equipment_craft(
         )
         inherited_count = 0
     else:
-        _validate_inherit(recipe, items, templates)
-        output_slots = _tokens(templates[0].get("SlotType"))
+        output_slots = _validate_inherit(recipe, items, templates)
         inherited_count = _INHERITED_ENCHANTMENT_COUNT[key]
+        inheritance_sources = [item for item in items if item.enchantments]
+        if len(inheritance_sources) < inherited_count:
+            raise ValueError(
+                f"inheritance needs enchantments on {inherited_count} "
+                "different source items"
+            )
 
     # The item level and tier are sampled independently, matching the
     # localized R225 recipe description.
@@ -209,17 +215,19 @@ def apply_dynamic_equipment_craft(
     )
     output = builder.item(output_id)
     if inherited_count:
-        source_enchantments = [
-            copy.deepcopy(enchantment)
-            for item in items
-            for enchantment in item.enchantments
+        # Pick distinct donor items so no one input contributes more than one
+        # inherited line; choose the concrete line randomly within each donor.
+        selected_sources = rng.sample(inheritance_sources, inherited_count)
+        inherited = [
+            copy.deepcopy(rng.choice(item.enchantments))
+            for item in selected_sources
         ]
-        if len(source_enchantments) < inherited_count:
+        if len(output.enchantments) < inherited_count:
             raise ValueError(
-                f"inheritance needs {inherited_count} source enchantments"
+                "crafted equipment has fewer enchantment slots than the "
+                "inheritance recipe requires"
             )
-        inherited = rng.sample(source_enchantments, inherited_count)
-        random_count = max(0, EQUIPMENT_RARITIES.index(result_rarity) - inherited_count)
+        random_count = max(0, len(output.enchantments) - inherited_count)
         generated = copy.deepcopy(output.enchantments[:random_count])
         output.enchantments = inherited + generated
     refresh_inventory_economy_values(

@@ -54,6 +54,7 @@ PRE_RECONCILED_INVENTORY_SAVE_REASONS = frozenset({
 ACCOUNT_SAVE_REASONS_WITHOUT_BAG_REFRESH = frozenset({
     "skill resource changed",
     "quick slots changed",
+    "workbench combine cost charged",
 })
 ASYNC_IMMEDIATE_ACCOUNT_SAVE_REASONS = frozenset({
     # Capture a used consumable immediately, but let the SQLite writer commit

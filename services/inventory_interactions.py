@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import time
+from dataclasses import dataclass
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
@@ -36,9 +38,17 @@ from dso_server.gameplay.dynamic_crafting import (
     is_dynamic_crafting_recipe,
 )
 from dso_server.protocol.inventory_economy_protocol import (
+    InventoryMutation,
+    crafting_membership_discount,
     refresh_item_economy_values,
     resolve_crafting_ingredients,
 )
+from dso_server.protocol.inventory_codec import (
+    InventoryInfo,
+    ItemInfo,
+    clone_inventory_info,
+)
+from dso_server.protocol.player_init_protocol import CurrencyChanged
 from dso_server.protocol.world_loot_protocol import (
     _is_equipment_row,
     _tokens,
@@ -59,6 +69,48 @@ from dso_server.services.recipe_progression import validate_crafting_recipe_acce
 _ACTOR_ZERO_ACTIVE_RADIUS = 8.0
 
 
+@dataclass(frozen=True)
+class PendingCraftingResult:
+    source_inventory: InventoryInfo
+    inventory_before: InventoryInfo
+    currency_before: CurrencyChanged
+    currency_ic_before: int
+    mutation: InventoryMutation
+    result_item: ItemInfo
+    currency_after: CurrencyChanged
+    currency_ic_after: int
+    recipe_resource_id: str = ""
+    result_template_id: str = ""
+    craft_input_item_ids: tuple[int, ...] = ()
+    craft_count: int = 1
+    output_amount: int = 1
+    consumable_amount: int = 0
+    membership_discount: float = 0.0
+    charge_on_prepare: bool = False
+    mode: int = 0
+    payment_currency: int = 0
+    source_slot: int = 0xFF
+    price: tuple[int, ...] = ()
+    transfer_item_ids: tuple[int, ...] = ()
+    transfer_result_ids: tuple[int, ...] = ()
+    glyph_cost: int = 0
+    equipped: bool = False
+    revert_mutation: InventoryMutation | None = None
+
+
+def _crafting_enchantment_debug(item: ItemInfo) -> tuple[tuple[object, ...], ...]:
+    return tuple(
+        (
+            enchantment.template_id,
+            enchantment.kind,
+            enchantment.field_08,
+            enchantment.value,
+            enchantment.field_0c,
+        )
+        for enchantment in item.enchantments
+    )
+
+
 class InventoryInteractionService:
     @staticmethod
     def _inventory_actor_id(s: Session) -> int:
@@ -69,6 +121,359 @@ class InventoryInteractionService:
         if character is not None:
             return int(CharacterService._remote_actor_id(character.character_id))
         return LOCAL_PLAYER_ACTOR_ID
+
+    @staticmethod
+    def _crafting_inventory_matches_snapshot(
+        current: InventoryInfo | None,
+        before: InventoryInfo,
+    ) -> bool:
+        if current is None or current.items != before.items:
+            return False
+        return all(
+            getattr(current, name) == getattr(before, name)
+            for name in (
+                "equipment_slots",
+                "storage_58",
+                "storage_80",
+                "storage_a8",
+                "storage_d0",
+                "field_f8",
+                "field_118",
+                "field_180",
+                "field_1a0",
+                "storage_upgrade",
+                "bank_storage_upgrade",
+                "storage_size",
+                "bank_storage_size",
+                "extra_bank_storage_size",
+                "extra_storage_size",
+            )
+        )
+
+    def _send_crafting_result_reconciliation(
+        self,
+        s: Session,
+        pending: PendingCraftingResult,
+        currency: CurrencyChanged | None,
+        *,
+        label: str,
+        apply_revert_mutation: bool = False,
+    ) -> None:
+        if currency is None:
+            currency = (
+                pending.currency_after
+                if pending.charge_on_prepare
+                else pending.currency_before
+            )
+        actor_id = self._inventory_actor_id(s)
+        commands = []
+        if apply_revert_mutation and pending.revert_mutation is not None:
+            commands.append(
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    pending.revert_mutation.delta,
+                    actor_id,
+                )
+            )
+        commands.extend((
+            ServerCommand(CURRENCY_CHANGED_COMMAND, currency, actor_id),
+            ServerCommand(
+                CRAFTING_RESULT_COMMAND,
+                CraftingResult(
+                    status=0,
+                    item=pending.result_item,
+                    result_type=-1,
+                    item_relations=(),
+                    field_70=0,
+                ),
+                0,
+            ),
+        ))
+        packet, packet_bits = encode_server_command_batch(
+            tuple(commands),
+            include_terminator=True,
+        )
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label=label
+        )
+
+    def _finish_accepted_crafting_result(
+        self, s: Session, pending: PendingCraftingResult,
+    ) -> None:
+        if pending.transfer_item_ids:
+            if pending.equipped:
+                CharacterService._refresh_player_combat_vitals(s)
+            CharacterService._request_account_save(
+                s, "workbench enchantments transferred", flush=True
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] accepted enchantment transfer "
+                f"between items {pending.transfer_item_ids[0]} and "
+                f"{pending.transfer_item_ids[1]}; "
+                f"result_ids={pending.transfer_result_ids}, "
+                f"charged {pending.glyph_cost} Glyphs of Power"
+            )
+            return
+
+        deferred_achievement_packets = []
+        CharacterService._achievement_feed(
+            self,
+            s,
+            "crafting",
+            (pending.recipe_resource_id,),
+            count=pending.craft_count,
+            deferred_packets=deferred_achievement_packets,
+        )
+        CharacterService._request_account_save(
+            s, "workbench recipe crafted", flush=True
+        )
+        try:
+            for reward_packet, reward_bits, reward_label in deferred_achievement_packets:
+                CharacterService._send_world_loot_state_batch(
+                    s, reward_packet, reward_bits, label=reward_label,
+                )
+        finally:
+            try:
+                CharacterService._quest_feed(
+                    self,
+                    s,
+                    "crafting",
+                    pending.recipe_resource_id,
+                    count=pending.craft_count,
+                )
+            finally:
+                try:
+                    self._daily_challenge_feed(
+                        s, "ItemsCrafted", count=pending.output_amount
+                    )
+                finally:
+                    if pending.consumable_amount:
+                        self._daily_challenge_feed(
+                            s,
+                            "ConsumablesCrafted",
+                            count=pending.consumable_amount,
+                        )
+        print(
+            f"[{GAMEPLAY_SERVICE_NAME}] accepted craft "
+            f"{pending.craft_count}x {pending.result_template_id!r} "
+            f"from {pending.recipe_resource_id!r}; "
+            f"consumed_inputs={pending.craft_input_item_ids}, "
+            f"result_item_id={pending.result_item.item_id}, "
+            f"result_enchantments={_crafting_enchantment_debug(pending.result_item)}, "
+            f"output={pending.output_amount}, mode={pending.mode}, "
+            f"payment={pending.payment_currency}, "
+            f"membership_discount={pending.membership_discount:.0%}, "
+            f"charged_at_combine={pending.charge_on_prepare}, "
+            f"source_slot={pending.source_slot}, price={pending.price}"
+        )
+
+    def _send_accepted_crafting_mutation(
+        self, s: Session, pending: PendingCraftingResult,
+    ) -> None:
+        """Publish staged inventory and any deferred price after acceptance."""
+
+        actor_id = self._inventory_actor_id(s)
+        commands = [
+            ServerCommand(
+                INVENTORY_INFO_COMMAND, pending.mutation.delta, actor_id,
+            ),
+        ]
+        if pending.transfer_item_ids:
+            result_ids = set(pending.transfer_result_ids)
+            commands.extend(
+                ServerCommand(ITEM_INFO_COMMAND, item, actor_id)
+                for item in pending.mutation.changed_items
+                if int(item.item_id) in result_ids
+            )
+        if not pending.charge_on_prepare:
+            commands.append(
+                ServerCommand(
+                    CURRENCY_CHANGED_COMMAND, pending.currency_after, actor_id,
+                )
+            )
+        if pending.transfer_item_ids:
+            commands.append(
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND, pending.mutation.final, actor_id,
+                )
+            )
+        commands.append(
+            ServerCommand(
+                CRAFTING_RESULT_COMMAND,
+                CraftingResult(
+                    status=0,
+                    item=pending.result_item,
+                    result_type=(
+                        2 if int(pending.result_item.item_id) else -1
+                    ),
+                    item_relations=(),
+                    # R225's widget resolves this ID from inventory when it
+                    # completes state 2. The accepted inventory delta above
+                    # has already installed the result under this ID.
+                    field_70=int(pending.result_item.item_id),
+                ),
+                0,
+            )
+        )
+        packet, packet_bits = encode_server_command_batch(
+            tuple(commands), include_terminator=True,
+        )
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label="workbench-crafting-accepted",
+        )
+
+    def _handle_crafting_result_acceptance(
+        self, s: Session, payload: bytes,
+    ) -> None:
+        try:
+            request = decode_crafting_result_acceptance(payload)
+        except ValueError as exc:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] rejected malformed "
+                f"CraftingResultAcceptanceCommand: {exc}"
+            )
+            return
+        CharacterService._accept_gameplay_state_command(
+            s, CRAFTING_RESULT_ACCEPTANCE_COMMAND
+        )
+        finish_pending = None
+        accept_pending = None
+        snapshot_pending = None
+        snapshot_currency = None
+        stale = False
+        apply_revert_mutation = False
+        with s.gameplay_mutation_lock:
+            with s.flow_lock:
+                s.gameplay_client_command_state[
+                    CRAFTING_RESULT_ACCEPTANCE_COMMAND
+                ] = request
+                pending = s.gameplay_pending_crafting_result
+                if pending is None:
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] received crafting "
+                        f"result decision accepted={request.accepted} "
+                        "without a pending result"
+                    )
+                    return
+                current_inventory = s.gameplay_inventory
+                currency_is_current = pending.charge_on_prepare or (
+                    s.gameplay_currency_state == pending.currency_before
+                    and int(s.gameplay_currency_ic)
+                    == int(pending.currency_ic_before)
+                )
+                source_is_current = (
+                    current_inventory is pending.source_inventory
+                    and self._crafting_inventory_matches_snapshot(
+                        current_inventory, pending.inventory_before
+                    )
+                    and currency_is_current
+                    and int(s.gameplay_next_item_id)
+                    == int(pending.mutation.next_item_id)
+                )
+                if request.accepted and source_is_current:
+                    # _sync_inventory_live_health acquires flow_lock itself;
+                    # keep this staged until that lock can be acquired below.
+                    accept_pending = pending
+                else:
+                    s.gameplay_pending_crafting_result = None
+                    stale = request.accepted and not source_is_current
+                    snapshot_pending = pending
+                    snapshot_currency = s.gameplay_currency_state
+                    apply_revert_mutation = (
+                        not request.accepted
+                        and source_is_current
+                        and pending.revert_mutation is not None
+                    )
+                    if apply_revert_mutation:
+                        s.gameplay_inventory = pending.revert_mutation.inventory
+                        # Keep the preview's reserved high-water mark. Its
+                        # result item ID must not be reused by a later craft.
+            if accept_pending is not None:
+                CharacterService._sync_inventory_live_health(
+                    s, accept_pending.mutation.inventory
+                )
+                with s.flow_lock:
+                    current_inventory = s.gameplay_inventory
+                    currency_is_current = accept_pending.charge_on_prepare or (
+                        s.gameplay_currency_state
+                        == accept_pending.currency_before
+                        and int(s.gameplay_currency_ic)
+                        == int(accept_pending.currency_ic_before)
+                    )
+                    still_current = (
+                        s.gameplay_pending_crafting_result is accept_pending
+                        and current_inventory is accept_pending.source_inventory
+                        and self._crafting_inventory_matches_snapshot(
+                            current_inventory, accept_pending.inventory_before
+                        )
+                        and currency_is_current
+                        and int(s.gameplay_next_item_id)
+                        == int(accept_pending.mutation.next_item_id)
+                    )
+                    s.gameplay_pending_crafting_result = None
+                    if still_current:
+                        s.gameplay_inventory = accept_pending.mutation.inventory
+                        if not accept_pending.charge_on_prepare:
+                            s.gameplay_currency_state = (
+                                accept_pending.currency_after
+                            )
+                            s.gameplay_currency_ic = (
+                                accept_pending.currency_ic_after
+                            )
+                        s.gameplay_next_item_id = (
+                            accept_pending.mutation.next_item_id
+                        )
+                        finish_pending = accept_pending
+                    else:
+                        stale = True
+                        snapshot_pending = accept_pending
+                        snapshot_currency = s.gameplay_currency_state
+            if finish_pending is not None:
+                self._send_accepted_crafting_mutation(s, finish_pending)
+                self._finish_accepted_crafting_result(s, finish_pending)
+                return
+            if snapshot_pending is not None:
+                if (
+                    apply_revert_mutation
+                    and snapshot_pending.revert_mutation is not None
+                ):
+                    # InventoryInfo serializes health even in a sparse delta.
+                    # Refresh it outside flow_lock to avoid lock recursion and
+                    # prevent a revert from restoring stale client HP.
+                    CharacterService._sync_inventory_live_health(
+                        s, snapshot_pending.revert_mutation.inventory
+                    )
+                self._send_crafting_result_reconciliation(
+                    s,
+                    snapshot_pending,
+                    snapshot_currency,
+                    label=(
+                        "workbench-crafting-stale-result"
+                        if stale else "workbench-crafting-reverted"
+                    ),
+                    apply_revert_mutation=apply_revert_mutation,
+                )
+                if apply_revert_mutation:
+                    CharacterService._request_account_save(
+                        s, "workbench reversion consumed trailing ingredients",
+                        flush=True,
+                    )
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] "
+                    f"{'discarded stale' if stale else 'reverted'} "
+                    "workbench result; "
+                    + (
+                        "kept_inputs="
+                        f"{snapshot_pending.craft_input_item_ids[:2]}, "
+                        "consumed_inputs="
+                        f"{snapshot_pending.revert_mutation.removed_item_ids}; "
+                        if apply_revert_mutation
+                        and snapshot_pending.revert_mutation is not None
+                        else ""
+                    )
+                    + "preview cleared and currency synchronized"
+                )
+
     def _handle_glyph_removal(self, s: Session, payload: bytes) -> None:
         request = decode_glyph_removal_request(payload)
         CharacterService._accept_gameplay_state_command(
@@ -934,8 +1339,11 @@ class InventoryInteractionService:
             f"({request.field_10}, {request.field_14})"
         )
         with s.flow_lock:
-            inventory = copy.deepcopy(s.gameplay_inventory)
-            currency = copy.deepcopy(s.gameplay_currency_state)
+            source_inventory = s.gameplay_inventory
+            inventory = copy.deepcopy(source_inventory)
+            currency_before = s.gameplay_currency_state
+            currency = copy.deepcopy(currency_before)
+            currency_ic_before = int(s.gameplay_currency_ic)
             next_item_id = s.gameplay_next_item_id
         try:
             if inventory is None or currency is None:
@@ -1052,27 +1460,22 @@ class InventoryInteractionService:
             # old-to-new reference mappings.
             mutation.delta.field_1e0 = True
             result_items = tuple(copy.deepcopy(item) for item in mutation.changed_items)
-            actor_id = self._inventory_actor_id(s)
+            # State 1 is the workbench preview. Leave the replacement items,
+            # inventory delta, and Glyph debit staged until acceptance.
             packet, packet_bits = encode_server_command_batch(
                 (
-                    ServerCommand(INVENTORY_INFO_COMMAND, mutation.delta, actor_id),
-                    *(ServerCommand(ITEM_INFO_COMMAND, item, actor_id) for item in result_items),
-                    ServerCommand(CURRENCY_CHANGED_COMMAND, updated_currency, actor_id),
                     ServerCommand(
                         CRAFTING_RESULT_COMMAND,
                         CraftingResult(
                             status=0,
-                            items=result_items,
-                            result_type=3,
+                            item=result_items[0],
+                            result_type=1,
                             item_relations=(),
-                            field_70=0,
+                            # Keep the same result identity through preview
+                            # and state-2 completion.
+                            field_70=int(result_items[0].item_id),
                         ),
                         0,
-                    ),
-                    ServerCommand(
-                        INVENTORY_INFO_COMMAND,
-                        mutation.final,
-                        actor_id,
                     ),
                 ),
                 include_terminator=True,
@@ -1081,22 +1484,43 @@ class InventoryInteractionService:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected enchantment transfer: {exc}")
             return
         with s.flow_lock:
-            s.gameplay_inventory = mutation.inventory
-            s.gameplay_currency_state = updated_currency
+            if (
+                s.gameplay_inventory is not source_inventory
+                or s.gameplay_currency_state != currency_before
+                or int(s.gameplay_currency_ic) != currency_ic_before
+                or int(s.gameplay_next_item_id) != int(next_item_id)
+                or s.gameplay_pending_crafting_result is not None
+            ):
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected enchantment transfer: "
+                    "player state changed before result"
+                )
+                return
             s.gameplay_next_item_id = mutation.next_item_id
+            s.gameplay_pending_crafting_result = PendingCraftingResult(
+                source_inventory=source_inventory,
+                inventory_before=clone_inventory_info(source_inventory),
+                currency_before=currency_before,
+                currency_ic_before=currency_ic_before,
+                mutation=mutation,
+                result_item=result_items[0],
+                currency_after=updated_currency,
+                currency_ic_after=currency_ic_before,
+                transfer_item_ids=(first_id, second_id),
+                transfer_result_ids=tuple(
+                    int(item.item_id) for item in result_items
+                ),
+                glyph_cost=glyph_cost,
+                equipped=equipped,
+            )
         CharacterService._send_world_loot_state_batch(
             s, packet, packet_bits, label="workbench-enchantment-transfer"
         )
-        if equipped:
-            CharacterService._refresh_player_combat_vitals(s)
-        CharacterService._request_account_save(
-            s, "workbench enchantments transferred", flush=True
-        )
         print(
-            f"[{GAMEPLAY_SERVICE_NAME}] transferred enchantments between "
-            f"items {first_id}->{result_items[0].item_id} and "
-            f"{second_id}->{result_items[1].item_id}; charged "
-            f"{glyph_cost} Glyphs of Power"
+            f"[{GAMEPLAY_SERVICE_NAME}] awaiting acceptance for enchantment "
+            f"transfer between items {first_id} and {second_id}; "
+            f"result_ids={tuple(item.item_id for item in result_items)}, "
+            f"cost={glyph_cost} Glyphs of Power"
         )
 
     def _handle_crafting(self, s: Session, payload: bytes) -> None:
@@ -1109,6 +1533,12 @@ class InventoryInteractionService:
         request = decode_crafting_request(payload)
         CharacterService._accept_gameplay_state_command(s, CRAFTING_COMMAND)
         with s.flow_lock:
+            if s.gameplay_pending_crafting_result is not None:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected crafting: "
+                    "previous result is awaiting acceptance"
+                )
+                return
             s.gameplay_client_command_state[CRAFTING_COMMAND] = request
         try:
             validate_crafting_recipe_access(s, request.recipe_id, self.static_database_path)
@@ -1332,11 +1762,21 @@ class InventoryInteractionService:
             # mutation path sets it for predictive inventory actions, which
             # makes the workbench render the output as another input.
             mutation.delta.field_1e0 = False
+            membership_discount = (
+                crafting_membership_discount(
+                    self.static_database_path,
+                    int(s.gameplay_membership_type),
+                )
+                if session_membership_is_active(s)
+                else 0.0
+            )
             total_price = crafting_price_for_payment(
                 recipe.price,
                 request.payment_currency,
                 craft_count,
                 player_level=int(character.level),
+                static_database_path=self.static_database_path,
+                membership_discount=membership_discount,
                 # Keep a mixed rolling deployment of the interaction handler
                 # and recipe protocol backward-compatible. Older recipe
                 # objects do not carry the scaling flags yet.
@@ -1367,40 +1807,56 @@ class InventoryInteractionService:
                 if int(item.item_id) in result_item_ids
             )
             if not result_items and not is_unique_reroll:
-                raise ValueError(
-                    "crafting mutation did not publish its result item"
-                )
-            actor_id = self._inventory_actor_id(s)
-            item_updates = ()
-            if recipe.crafting_recipe_type == "EnchantmentTransfer":
-                item_updates = tuple(
-                    ServerCommand(ITEM_INFO_COMMAND, item, actor_id)
-                    for item in result_items
-                )
+                raise ValueError("crafting mutation did not publish its result item")
+            # R225's CraftingResult carries one ItemInfo, never a count-prefixed
+            # item array. A lost unique reroll still requires a structurally
+            # valid placeholder item in that field.
+            result_item = (
+                result_items[0]
+                if result_items
+                else ItemInfo(item_id=0, amount=0, template_id="")
+            )
+            revert_mutation = None
+            if (
+                len(request.item_ids) == 4
+                and recipe.crafting_recipe_type in {
+                    "InheritEnchantmentsIncreaseRarity",
+                    "InheritEnchantmentsKeepRarity",
+                }
+            ):
+                # The workbench's Revert behavior keeps input slots 1 and 2,
+                # while slots 3 and 4 are consumed. Build that partial outcome
+                # from the pre-craft snapshot; acceptance still uses the full
+                # four-item mutation above.
+                revert_builder = InventoryMutationBuilder(inventory, next_item_id)
+                for item_id in request.item_ids[2:4]:
+                    revert_builder.consume(
+                        int(item_id), 1, preserve_item_id=True,
+                    )
+                revert_mutation = revert_builder.finish()
+            # State 1 is preview-only; publish the Combine price now, but keep
+            # mutation.delta out of inventory until Accept. Publishing the
+            # result item here would make it look like another input.
             packet, packet_bits = encode_server_command_batch(
                 (
                     ServerCommand(
-                        INVENTORY_INFO_COMMAND,
-                        mutation.delta,
-                        actor_id,
-                    ),
-                    ServerCommand(
                         CURRENCY_CHANGED_COMMAND,
                         updated_currency,
-                        actor_id,
+                        self._inventory_actor_id(s),
                     ),
                     ServerCommand(
                         CRAFTING_RESULT_COMMAND,
                         CraftingResult(
                             status=0,
-                            items=result_items,
-                            result_type=3,
+                            item=result_item,
+                            result_type=1,
                             item_relations=(),
-                            field_70=0,
+                            # R225 stores this ID with the preview and uses it
+                            # to resolve the accepted item after state 2.
+                            field_70=int(result_item.item_id),
                         ),
                         0,
                     ),
-                    *item_updates,
                 ),
                 include_terminator=True,
             )
@@ -1414,51 +1870,59 @@ class InventoryInteractionService:
                 or s.gameplay_currency_state != currency
                 or s.gameplay_currency_ic != ic_balance
                 or s.gameplay_next_item_id != next_item_id
+                or s.gameplay_pending_crafting_result is not None
             ):
-                print(f"[{GAMEPLAY_SERVICE_NAME}] rejected crafting: player state changed before commit")
+                print(f"[{GAMEPLAY_SERVICE_NAME}] rejected crafting: player state changed before result")
                 return
+            # Combine charges the fee immediately. Inventory and the crafted
+            # result remain staged until CraftingResultAcceptanceCommand=true.
             s.gameplay_currency_state = updated_currency
-            s.gameplay_inventory = mutation.inventory
-            s.gameplay_currency_ic = updated_ic
+            s.gameplay_currency_ic = int(updated_ic)
             s.gameplay_next_item_id = mutation.next_item_id
-        deferred_achievement_packets = []
-        CharacterService._achievement_feed(
-            self, s, "crafting", (recipe.resource_id,), count=craft_count,
-            deferred_packets=deferred_achievement_packets,
+            s.gameplay_pending_crafting_result = PendingCraftingResult(
+                source_inventory=source_inventory,
+                inventory_before=clone_inventory_info(source_inventory),
+                currency_before=currency,
+                currency_ic_before=int(ic_balance),
+                mutation=mutation,
+                result_item=result_item,
+                currency_after=updated_currency,
+                currency_ic_after=int(updated_ic),
+                recipe_resource_id=str(recipe.resource_id),
+                result_template_id=str(recipe.result_template_id),
+                craft_input_item_ids=tuple(
+                    int(item_id) for item_id in request.item_ids
+                ),
+                craft_count=int(craft_count),
+                output_amount=int(output_amount),
+                consumable_amount=int(consumable_amount),
+                membership_discount=membership_discount,
+                charge_on_prepare=True,
+                mode=int(request.mode),
+                payment_currency=int(request.payment_currency),
+                source_slot=int(request.source_slot),
+                price=tuple(total_price.as_tuple()),
+                revert_mutation=revert_mutation,
+            )
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label="workbench-crafting"
         )
-        # Save first, but deliver reward allocations after the craft's delta.
-        # Reversing that packet order would overwrite newly granted rewards.
-        CharacterService._request_account_save(
-            s, "workbench recipe crafted", flush=True
-        )
-        try:
-            try:
-                CharacterService._send_world_loot_state_batch(
-                    s, packet, packet_bits, label="workbench-crafting"
-                )
-            finally:
-                for reward_packet, reward_bits, reward_label in deferred_achievement_packets:
-                    CharacterService._send_world_loot_state_batch(
-                        s, reward_packet, reward_bits, label=reward_label,
-                    )
-        finally:
-            # Quest/daily rewards can also change inventory. Run them after
-            # the crafting/reward packets, even if the transport has failed.
-            try:
-                CharacterService._quest_feed(
-                    self, s, "crafting", recipe.resource_id, count=craft_count,
-                )
-            finally:
-                try:
-                    self._daily_challenge_feed(s, 'ItemsCrafted', count=output_amount)
-                finally:
-                    if consumable_amount:
-                        self._daily_challenge_feed(s, 'ConsumablesCrafted', count=consumable_amount)
+        if (
+            updated_currency != currency
+            or int(updated_ic) != int(ic_balance)
+        ):
+            CharacterService._request_account_save(
+                s, "workbench combine cost charged", flush=True
+            )
         print(
-            f"[{GAMEPLAY_SERVICE_NAME}] crafted {craft_count}x "
+            f"[{GAMEPLAY_SERVICE_NAME}] prepared {craft_count}x "
             f"{recipe.result_template_id!r} from {recipe.resource_id!r}; "
+            f"result_item_id={result_item.item_id}, "
+            f"result_enchantments={_crafting_enchantment_debug(result_item)}, "
             f"output={output_amount}, "
             f"mode={request.mode}, payment={request.payment_currency}, "
+            f"membership_discount={membership_discount:.0%}, "
+            "charged_at_combine=True, "
             f"source_slot={request.source_slot}, "
-            f"price={total_price.as_tuple()}"
+            f"price={total_price.as_tuple()}; awaiting result acceptance"
         )
