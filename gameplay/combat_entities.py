@@ -439,7 +439,7 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
         == "ranger_explosiveshot_default"
     ):
         splash_radius = 0.0
-    if (static_reach is None or point is not None
+    if (static_reach is None
             or not getattr(geometry, "static_collision", False)
             or str(getattr(geometry, "motion_type", "Straight")).casefold()
             in ORBITING_MOTION_TYPES):
@@ -461,9 +461,10 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
         maximum_range <= 0 or _reach_dist(origin, by_id[v].observed_position)
         <= maximum_range + by_id[v].collision_radius) and in_sight(by_id[v])]
     contacts = {}
+    point_path_contact_distances = {}
     if point is not None:
-        # A point bullet (Frozen Orb, Grenade, Explosive Arrow) explodes
-        # through its splash/impact radius query at the point.
+        # Point bullets detonate at their requested endpoint. Piercing ones
+        # still hit each distinct actor their straight flight crosses first.
         death_aura_radius = max((
             effect.aura_radius
             for effect in getattr(
@@ -477,9 +478,74 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
             geometry.impact_radius,
             0.0,
         ) or radius
-        direct = sorted((e for e in entities
-                         if _area_reach(e, point, point_reach) is not None),
-                        key=lambda e: (distance(point, e.observed_position), e.actor_id))
+        endpoint_targets = sorted((e for e in entities
+                                   if _area_reach(e, point, point_reach) is not None),
+                                  key=lambda e: (distance(point, e.observed_position), e.actor_id))
+        path_targets = []
+        if (
+            projectile
+            and geometry.impact_count > 1
+            and velocity > 1e-6
+            and str(getattr(geometry, "motion_type", "Straight")).casefold()
+            not in ORBITING_MOTION_TYPES
+        ):
+            path_dx = float(point[0]) - float(origin[0])
+            path_dz = float(point[2]) - float(origin[2])
+            path_length = min(
+                max(0.0, maximum_range),
+                math.hypot(path_dx, path_dz),
+            )
+            if path_length > 1e-6:
+                path_aim = (path_dx / math.hypot(path_dx, path_dz),
+                            path_dz / math.hypot(path_dx, path_dz))
+                if static_reach is not None:
+                    path_length = min(
+                        path_length,
+                        max(0.0, static_reach(origin, point)),
+                    )
+                candidates = []
+                candidate_contact_distances = {}
+                for entity in entities:
+                    size = entity.collision_radius + max(
+                        0.25, geometry.projectile_radius,
+                        geometry.player_width / 2,
+                    )
+                    if entity.projectile_contact_radius is not None:
+                        size = entity.projectile_contact_radius
+                    dx = entity.observed_position[0] - origin[0]
+                    dz = entity.observed_position[2] - origin[2]
+                    forward = dx * path_aim[0] + dz * path_aim[1]
+                    miss = abs(dx * path_aim[1] - dz * path_aim[0])
+                    if (
+                        miss > size
+                        or forward + size < 0.0
+                        or forward - size > path_length
+                    ):
+                        continue
+                    half = math.sqrt(max(0.0, size * size - miss * miss))
+                    candidate_contact_distances[entity.actor_id] = max(
+                        0.0, forward - half,
+                    )
+                    candidates.append((
+                        forward, miss, entity.actor_id, entity, size,
+                    ))
+                path_targets = _swept_contacts(
+                    candidates,
+                    offset=offset,
+                    step=velocity / 25.0,
+                    reach=path_length,
+                    budget=geometry.impact_count,
+                )
+                path_target_ids = {e.actor_id for e in path_targets}
+                point_path_contact_distances = {
+                    actor_id: candidate_contact_distances[actor_id]
+                    for actor_id in path_target_ids
+                }
+                path_targets.extend(
+                    e for e in endpoint_targets
+                    if e.actor_id not in path_target_ids
+                )
+        direct = path_targets or endpoint_targets
     elif not direct and not require_explicit_target:
         candidates = []
         if length > 1e-6 and maximum_range > 0:
@@ -537,13 +603,19 @@ def plan_entity_skill(geometry, entities, *, origin, direction,
                 and not explicit
                 and targeting not in {"angle", "cone"}
             )
-            travel = max(0.0, (
-                distance(origin, point) if point is not None else
-                contacts.get(target.actor_id, reach) if validate else reach
-            ) - offset - (
-                (shape_radius(target) if point is None else 0.0)
-                + max(0.0, geometry.projectile_radius)
-            ))
+            if target.actor_id in point_path_contact_distances:
+                travel = max(
+                    0.0,
+                    point_path_contact_distances[target.actor_id] - offset,
+                )
+            else:
+                travel = max(0.0, (
+                    distance(origin, point) if point is not None else
+                    contacts.get(target.actor_id, reach) if validate else reach
+                ) - offset - (
+                    (shape_radius(target) if point is None else 0.0)
+                    + max(0.0, geometry.projectile_radius)
+                ))
             delay = emit + projectile_index * stagger + (
                 travel / velocity if velocity > 1e-6 else
                 geometry.hit_frame / 25 * geometry.skill_timing_multiplier / speed_scale)
