@@ -6,6 +6,7 @@ import math
 import os
 from dso_server.gameplay.combat_entities import HIT_RAGE_SKILLS, PLANAR_MELEE_TARGET_SKILLS, RAGE_ATTACK
 from dso_server.gameplay.local_combat_state import FANATICISM_EFFECTS
+from dso_server.gameplay.map_collision_terrain import CollisionTerrainError
 from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catalog
 
 from dso_server.runtime.context import *
@@ -1170,6 +1171,28 @@ class PlayerCombatService(PlayerCastTimingService):
                     with s.flow_lock:
                         s.gameplay_client_command_state[command_id] = client_skill
             if target_position is not None:
+                if command_id == SHIFTED_SKILL_COMMAND:
+                    terrain = getattr(encounter, "terrain", None)
+                    if terrain is not None:
+                        try:
+                            target_position = terrain.project_position(
+                                target_position,
+                                reference_height=float(target_position[1]),
+                            )
+                        except CollisionTerrainError:
+                            # Keep the client's point when it lies over a gap
+                            # in the map collision mesh.
+                            pass
+                        else:
+                            if movement_skill_destination is not None:
+                                movement_skill_destination = target_position
+                            client_skill = replace(
+                                client_skill, target_position=target_position
+                            )
+                            with s.flow_lock:
+                                s.gameplay_client_command_state[
+                                    command_id
+                                ] = client_skill
                 summon_position_world = tuple(
                     float(value) for value in target_position
                 )
