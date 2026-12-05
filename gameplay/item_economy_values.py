@@ -16,6 +16,8 @@ from dso_server.protocol.inventory_codec import ItemInfo
 
 GEM_MELT_CATEGORIES = frozenset(("EquipmentGem",))
 RUNE_MELT_CATEGORIES = frozenset(("EquipmentRune",))
+NON_MELTABLE_CATEGORIES = frozenset(("Ammunition",))
+NON_MELTABLE_SLOTS = frozenset(("AmmoSlot", "ConsumableSlot"))
 _MAX_ITEM_VC_VALUE = 0xFFFF_FFFF
 
 
@@ -32,7 +34,10 @@ def is_meltable_equipment(item_row: Mapping[str, Any]) -> bool:
     """Whether a template is ordinary equipment rather than a socket stone."""
 
     category = str(item_row.get("ItemCategory") or "")
-    if category in GEM_MELT_CATEGORIES:
+    if category in (
+        GEM_MELT_CATEGORIES | RUNE_MELT_CATEGORIES
+        | NON_MELTABLE_CATEGORIES
+    ):
         return False
     slots = tuple(
         token.strip()
@@ -40,7 +45,7 @@ def is_meltable_equipment(item_row: Mapping[str, Any]) -> bool:
         .replace(";", ",").split(",")
         if token.strip()
     )
-    return bool(slots) and slots != ("ConsumableSlot",)
+    return bool(slots) and not NON_MELTABLE_SLOTS.intersection(slots)
 
 
 def _enchantment_range(

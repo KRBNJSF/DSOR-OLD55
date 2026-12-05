@@ -140,7 +140,7 @@ class InventoryMapService:
         reverted on the next inventory snapshot.
         """
 
-        storage_name = SPLIT_STACK_OPERATIONS[action.operation]
+        requested_storage_name = SPLIT_STACK_OPERATIONS[action.operation]
         try:
             if inventory is None:
                 raise ValueError("player inventory is not initialized")
@@ -154,6 +154,36 @@ class InventoryMapService:
                 int(arguments[0]), int(arguments[1])
             )
             builder = InventoryMutationBuilder(inventory, next_item_id)
+            # Keep the split beside its source stack even if the client sends
+            # the wrong destination operation (which can route it to Premium).
+            storage_name, source_slot = builder._stored_location(
+                action.item_id
+            )
+            target = getattr(builder.inventory, storage_name)
+            capacity = builder._storage_capacity(storage_name)
+            occupied = {int(slot) for slot in target.values()}
+            if (
+                not 0 <= storage_slot < capacity
+                or storage_slot in occupied
+                or storage_slot == source_slot
+            ):
+                storage_slot = next(
+                    (
+                        slot for slot in range(capacity)
+                        if slot not in occupied and slot != source_slot
+                    ),
+                    -1,
+                )
+            if storage_slot < 0:
+                raise ValueError(
+                    f"no free slot in source container {storage_name!r}"
+                )
+            if requested_storage_name != storage_name:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] corrected split destination "
+                    f"{requested_storage_name!r} to source container "
+                    f"{storage_name!r} for item {action.item_id}"
+                )
             source_amount = int(builder.item(action.item_id).amount)
             moved = builder.split_stack(
                 action.item_id,

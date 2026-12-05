@@ -1981,6 +1981,9 @@ class CommerceService:
                         purchased_item.socketed_templates = [
                             "" for _ in range(offer.unlocked_socket_count)
                         ]
+                        purchased_item.socketed_runes = [
+                            "" for _ in range(offer.unlocked_socket_count)
+                        ]
                 if offer.base_enchantment_tier_override >= 0:
                     for purchased_item in mutation.changed_items:
                         purchased_item.field_38 = (

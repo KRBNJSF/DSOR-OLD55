@@ -68,6 +68,7 @@ class PurchaseItemDefinition:
     maximum_item_level: int = 200
     unit_vc_price: int = 0
     rune_gem: bool = False
+    minimum_socket_count: str = "0"
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ def load_purchase_item_definition(
             (template_id,),
         ).fetchone()
         level_row = database.execute(
-            'SELECT SlotType, MinDropLevel, MaxDropLevel '
+            'SELECT SlotType, MinDropLevel, MaxDropLevel, MinSocketCount '
             'FROM _Template_Item WHERE Id=?',
             (template_id,),
         ).fetchone()
@@ -205,6 +206,7 @@ def load_purchase_item_definition(
             ),
             unit_vc_price=max(0, int(row["PriceVC"] or 0)),
             rune_gem=bool(row["RuneGem"] or 0),
+            minimum_socket_count=str(level_row["MinSocketCount"] or "0"),
         )
     finally:
         database.close()
@@ -422,12 +424,19 @@ def _new_item(
             max(1, int(item_level)),
             definition.maximum_item_level,
         )
+    socket_count = (
+        _socket_count_at_level(
+            definition.minimum_socket_count, resolved_level
+        )
+        if definition.slot_types else 0
+    )
     item = ItemInfo(
         item_id=item_id,
         amount=amount,
         field_08=definition.rarity,
-        socket_count=0,
-        socketed_templates=[],
+        socket_count=socket_count,
+        socketed_templates=[""] * socket_count,
+        socketed_runes=[""] * socket_count,
         item_level=resolved_level,
         field_18=item_id & 0xFFFF,
         field_30=max(0, int(definition.unit_vc_price)) * int(amount),
@@ -452,6 +461,26 @@ def _new_item(
             {},
         )
     return item
+
+
+def _socket_count_at_level(schedule: str, level: int) -> int:
+    """Resolve the authored minimum socket schedule for a purchased item."""
+
+    result = 0
+    for raw_entry in str(schedule or "0").split(","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        threshold, separator, raw_count = entry.partition(":")
+        try:
+            if separator:
+                if max(1, int(level)) >= int(threshold):
+                    result = int(raw_count)
+            else:
+                result = int(entry)
+        except ValueError as exc:
+            raise ValueError(f"invalid socket threshold {entry!r}") from exc
+    return max(0, min(255, result))
 
 
 def add_purchased_item(

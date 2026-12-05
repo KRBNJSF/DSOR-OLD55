@@ -849,6 +849,12 @@ class InventoryMutationBuilder:
             raise ValueError(
                 f"cannot leave {remaining_amount} of stack {item_id} x{total}"
             )
+        source_storage_name, source_storage_slot = self._stored_location(item_id)
+        if storage_name != source_storage_name:
+            raise ValueError(
+                f"split destination {storage_name!r} does not match source "
+                f"container {source_storage_name!r}"
+            )
         capacity = self._storage_capacity(storage_name)
         storage_slot = int(storage_slot)
         if capacity <= 0:
@@ -861,10 +867,8 @@ class InventoryMutationBuilder:
                 f"capacity {capacity}"
             )
         target = getattr(self.inventory, storage_name)
-        if storage_slot in {
-            int(slot)
-            for allocated_id, slot in target.items()
-            if int(allocated_id) != int(item_id)
+        if storage_slot == source_storage_slot or storage_slot in {
+            int(slot) for slot in target.values()
         }:
             raise ValueError(
                 f"storage slot {storage_slot} in {storage_name!r} is occupied"
@@ -1333,6 +1337,7 @@ def refresh_item_economy_values(
 
     from dso_server.gameplay.item_economy_values import (
         equipment_melt_value,
+        is_meltable_equipment,
         item_stack_vc_value,
     )
 
@@ -1345,7 +1350,9 @@ def refresh_item_economy_values(
     upgrade_glyphs_spent = max(
         0, int(getattr(item, "upgrade_glyphs_spent", 0))
     )
-    if upgrade_glyphs_spent > 0:
+    if not is_meltable_equipment(row):
+        item.field_34 = 0
+    elif upgrade_glyphs_spent > 0:
         item.field_34 = upgrade_glyphs_spent
     elif force_melt_value or int(item.field_34) <= 0:
         enchantments = {
