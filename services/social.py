@@ -684,12 +684,16 @@ class SocialService:
                 session.gameplay_character if session is not None
                 else profile if profile is not None else member
             )
+            location = SocialService._player_map_access(
+                self, member.character_id, session
+            )
+            if not location:
+                location = (
+                    profile.map_id if profile is not None else group.map_id
+                )
             members.append(self._player_summary(
                 character,
-                map_or_guild=(
-                    session.gameplay_map if session is not None
-                    else profile.map_id if profile is not None else group.map_id
-                ),
+                map_or_guild=location,
                 online=(
                     session is not None
                     or int(member.character_id) == int(viewer_character_id)
@@ -862,7 +866,9 @@ class SocialService:
                 continue
             summaries.append(self._player_summary(
                 character,
-                map_or_guild=(session.gameplay_map if session is not None else ""),
+                map_or_guild=SocialService._player_map_access(
+                    self, buddy_id, session
+                ),
                 online=session is not None,
                 actor_id=self._social_actor_id_for(
                     owner_character_id, buddy_id
