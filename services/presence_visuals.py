@@ -253,10 +253,19 @@ class PresenceVisualService:
     def _player_location_effect_info(
             session: Session, visual,
     ) -> LocationEffectInfo:
-        """Build one viewer-relative wire value for a live ground effect."""
+        """Build one viewer-relative wire value for a live ground effect.
 
-        viewer_owner_actor_id = CharacterService._viewer_actor_id(
-            session, visual.owner_actor_id
+        ``owner_actor_id`` is the player who owns the server-side effect;
+        ``source_actor_id`` is the actor that created it. For turret-hosted
+        location effects the client needs the turret as causer so overlapping
+        constructions keep separate native effect instances.
+        """
+
+        causer_actor_id = getattr(visual, "source_actor_id", None)
+        if causer_actor_id is None:
+            causer_actor_id = visual.owner_actor_id
+        viewer_causer_actor_id = CharacterService._viewer_actor_id(
+            session, causer_actor_id
         )
         return LocationEffectInfo(
             instance_id=int(visual.instance_id),
@@ -280,10 +289,10 @@ class PresenceVisualService:
                 float(value) for value in visual.definition.values
             ),
             strength_percent=100,
-            owner_actor_id=viewer_owner_actor_id,
+            owner_actor_id=viewer_causer_actor_id,
             placement=ActorPlacement(
                 0x00010004,
-                viewer_owner_actor_id,
+                viewer_causer_actor_id,
                 0,
                 False,
                 False,

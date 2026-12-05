@@ -278,7 +278,8 @@ def _publish(s, combat, generation, owner, update, now) -> None:
              server_tick=location.server_tick, owner_actor_id=owner,
              cast_id=location.cast_id,
              receiver_status_effects=location.receivers,
-             player_damage_range=location.damage_range)
+             player_damage_range=location.damage_range,
+             source_actor_id=location.source_actor_id)
     if update.resolutions:
         step(CharacterService._dispatch_player_owned_resolutions,
              combat, {owner: s}, update.resolutions)
