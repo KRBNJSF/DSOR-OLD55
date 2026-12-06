@@ -65,6 +65,8 @@ class _ItemDefinition:
     minimum_damage: float
     maximum_damage: float
     scale_with_level: bool
+    block_rating: float
+    block_damage_reduction: float
     base_enchantment_ids: tuple[str, ...]
     template_enchantment_ids: tuple[str, ...]
     modifiers: tuple[CombatModifier, ...]
@@ -754,13 +756,26 @@ def _load_static_database(
                 if f"MinPowerFactor{rarity}" in row.keys()
             )
         items = {}
+        item_columns = {
+            row[1]
+            for row in database.execute(
+                "PRAGMA table_info(_Template_Item)"
+            )
+        }
+        block_rating_column = (
+            "BlockRating" if "BlockRating" in item_columns
+            else "0 AS BlockRating"
+        )
+        block_reduction_column = (
+            "BlockDamageReduction"
+            if "BlockDamageReduction" in item_columns
+            else "0 AS BlockDamageReduction"
+        )
         for row in database.execute(
-            """
-            SELECT Id, ItemCategory, MinDamage, MaxDamage,
-                   ItemLevelScalingType, BaseEnchantments, Enchantments,
-                   UniqueModifier, BaseModifier
-            FROM _Template_Item
-            """
+            "SELECT Id, ItemCategory, MinDamage, MaxDamage, "
+            "ItemLevelScalingType, BaseEnchantments, Enchantments, "
+            f"{block_rating_column}, {block_reduction_column}, "
+            "UniqueModifier, BaseModifier FROM _Template_Item"
         ):
             template_id = str(row["Id"])
             items[template_id] = _ItemDefinition(
@@ -771,6 +786,10 @@ def _load_static_database(
                 scale_with_level=(
                     str(row["ItemLevelScalingType"] or "").casefold()
                     != "noscaling"
+                ),
+                block_rating=max(0.0, float(row["BlockRating"] or 0.0)),
+                block_damage_reduction=max(
+                    0.0, float(row["BlockDamageReduction"] or 0.0)
                 ),
                 base_enchantment_ids=_split_ids(
                     row["BaseEnchantments"]
@@ -2029,6 +2048,7 @@ def _calculate_defenses_and_life_leech(
     weapon_category: str = "",
     has_offhand: bool = False,
     equipped_item_block: float = 0.0,
+    equipped_item_block_damage_reduction: float = 0.0,
     equipped_item_armor: float = 0.0,
     equipped_item_resistances: tuple[tuple[str, float], ...] = (),
 ) -> tuple[
@@ -2060,7 +2080,9 @@ def _calculate_defenses_and_life_leech(
     damage_reflection_fraction = 0.0
     block_rating_absolute = max(0.0, float(equipped_item_block))
     block_rating_relative = 0.0
-    block_reduction_absolute = 0.0
+    block_reduction_absolute = max(
+        0.0, float(equipped_item_block_damage_reduction)
+    )
     block_reduction_relative = 0.0
 
     for instruction in instructions:
@@ -3053,6 +3075,7 @@ def _calculate_player_combat_stats(
     equipped_item_damage = (0.0, 0.0)
     equipped_item_health = 0.0
     equipped_item_block = 0.0
+    equipped_item_block_damage_reduction = 0.0
     equipped_item_armor = 0.0
     equipped_item_critical = 0.0
     equipped_item_resistances = {name: 0.0 for name in _ELEMENTAL_RESISTANCES}
@@ -3166,6 +3189,15 @@ def _calculate_player_combat_stats(
         # and status-effect block modifiers are combined.
         equipped_item_block += item_block_absolute * max(
             0.0, 1.0 + item_block_relative
+        )
+        # Shield and absorber templates carry these two base attributes as
+        # item columns rather than modifier programs. Enchantments and status
+        # effects add their Block modifiers below, so keep the authored base
+        # values in the same totals instead of silently dropping the item's
+        # native chance/strength contribution.
+        equipped_item_block += max(0.0, float(definition.block_rating))
+        equipped_item_block_damage_reduction += max(
+            0.0, float(definition.block_damage_reduction)
         )
         item_ratings = {
             name: value * max(0.0, 1.0 + rating_relative[name])
@@ -3457,6 +3489,9 @@ def _calculate_player_combat_stats(
         weapon_category=weapon_category,
         has_offhand=any(6 in slots for slots in allocations.values()),
         equipped_item_block=equipped_item_block,
+        equipped_item_block_damage_reduction=(
+            equipped_item_block_damage_reduction
+        ),
         equipped_item_armor=equipped_item_armor,
         equipped_item_resistances=tuple(equipped_item_resistances.items()),
     )
