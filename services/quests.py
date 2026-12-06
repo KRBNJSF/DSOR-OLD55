@@ -4341,8 +4341,26 @@ class QuestService:
 
     def _quest_on_item_collected(self, s: Session, template_id: str, amount: int = 1,
                                  *, quest_id: str = "") -> None:
-        self._quest_feed(s, "collect", template_id, count=max(1, int(amount)),
-                         quest_id=quest_id)
+        count = max(1, int(amount))
+        self._quest_feed(
+            s, "collect", template_id, count=count, quest_id=quest_id,
+        )
+
+        # Group-enabled collection tasks describe shared progress. Monster
+        # kills already reach every nearby group member in this instance,
+        # but the resulting personal quest drops only credited the picker.
+        # Apply the collected event to each peer's matching group task too.
+        runtime = getattr(s, "gameplay_map_event_runtime", None)
+        if runtime is None:
+            return
+        peers = CharacterService._group_peers_in_instance(
+            self, s, self._map_event_sessions(runtime),
+        )
+        for peer in peers:
+            self._quest_feed(
+                peer, "collect", template_id, count=count,
+                quest_id=quest_id, group_only=True,
+            )
 
     def _quest_group_prop_quest_ids(
             self, s: Session, kind: str, value: str) -> tuple[str, ...]:

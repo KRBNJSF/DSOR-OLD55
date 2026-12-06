@@ -12,6 +12,7 @@ from typing import Final
 
 from dso_server.protocol.consumable_protocol import load_instant_consumable_definition
 from dso_server.protocol.world_loot_protocol import (
+    COMMON_YARN_ITEM_TEMPLATE,
     REALM_FRAGMENT_ITEM_TEMPLATE,
     inventory_loot_text_type,
 )
@@ -2304,6 +2305,14 @@ class WorldService:
                     getattr(s, "gameplay_membership_expires_at", ""),
                 )
             )
+            auto_pickup_yarn = (
+                membership_type == DELUXE_MEMBERSHIP
+                and membership_is_active(
+                    membership_type,
+                    bool(getattr(s, "gameplay_membership_active", False)),
+                    getattr(s, "gameplay_membership_expires_at", ""),
+                )
+            )
             player_position = encounter.coordinate_frame.wire_to_world(
                 wire_position
             )
@@ -2349,6 +2358,13 @@ class WorldService:
                         # Premium and Deluxe members automatically collect
                         # quest drops when they enter the normal pickup radius.
                         or (auto_pickup_quest_items and bool(drop.quest_id))
+                        # Deluxe members automatically collect common Yarn
+                        # when it enters the normal pickup radius.
+                        or (
+                            auto_pickup_yarn
+                            and str(drop.item.template_id).casefold()
+                            == COMMON_YARN_ITEM_TEMPLATE
+                        )
                         # Full Moon's Silver Essence ammunition is authored
                         # with AutoPickUp=None. Treat its two event essence
                         # types as privileged pickups for active memberships.

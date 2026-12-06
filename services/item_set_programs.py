@@ -5,6 +5,7 @@ import sqlite3
 
 from dso_server.runtime import resident_content
 from dso_server.runtime.context import *
+from dso_server.gameplay.battleground_effects import in_battleground
 from dso_server.services.base import CharacterService
 from dso_server.gameplay.status_modifier_runtime import parse_modifier_program, resolve_modifier_value
 
@@ -37,7 +38,7 @@ def children(path, definition):
 
 
 def _active_rulesets(s):
-    return frozenset({"pvp"}) if getattr(s, "gameplay_match", None) is not None else frozenset()
+    return frozenset({"pvp"}) if in_battleground(s) else frozenset()
 
 
 def _program_children(path, definition, column):
@@ -492,6 +493,8 @@ def cleanse_unequipped_items(s, previous_inventory, inventory):
 
 def reconcile_item_set_programs(s):
     """A removed set/tier cannot leave its triggered programs running."""
+    if in_battleground(s):
+        return
     evaluation = getattr(s, "gameplay_item_set_evaluation", None)
     from dso_server.gameplay.item_set_procs import (
         collect_trigger_rules, skill_status_parts,

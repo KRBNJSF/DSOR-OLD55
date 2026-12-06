@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from dso_server.runtime.context import *
+from dso_server.gameplay.battleground_effects import in_battleground
 from dso_server.gameplay.combat_entities import (
     CombatEntity,
     ORBITING_MOTION_TYPES,
@@ -609,8 +610,10 @@ class PVPCombatService:
                 tuned.append(replace(definition, duration_ticks=duration, values=values))
             definitions = tuple(tuned)
         blocked = CharacterService._player_status_immunity_groups(s)
-        evaluation = getattr(
-            s, "gameplay_socket_effect_evaluation", None
+        evaluation = (
+            None if in_battleground(s) else getattr(
+                s, "gameplay_socket_effect_evaluation", None
+            )
         )
         active_status_modifiers = evaluate_active_status_modifiers(
             load_status_modifier_catalog(
@@ -685,12 +688,71 @@ class PVPCombatService:
         banned_effect_ids = (
             CharacterService._battleground_banned_status_effect_ids(target)
         )
+
+        match = (
+            getattr(target, "gameplay_match", None)
+            if in_battleground(target) else None
+        )
+        target_team = getattr(target, "gameplay_match_team", None)
+
+        def same_group_or_team_source(entry) -> bool:
+            if match is None:
+                return False
+            source_actor_id = int(getattr(entry, "field_20", 0) or 0)
+            if not source_actor_id:
+                return False
+            if source_actor_id == int(
+                getattr(target, "gameplay_remote_actor_id", 0) or 0
+            ):
+                return True
+            character = getattr(target, "gameplay_character", None)
+            target_character_id = int(
+                getattr(character, "character_id", 0) or 0
+            )
+            target_participant = next((
+                participant
+                for participant in tuple(getattr(match, "participants", ()))
+                if int(getattr(participant, "character_id", 0) or 0)
+                    == target_character_id
+            ), None)
+            for participant in tuple(getattr(match, "participants", ())):
+                participant_actor_id = int(
+                    getattr(participant, "actor_id", 0) or 0
+                )
+                if not participant_actor_id:
+                    participant_session = getattr(
+                        participant, "session", None,
+                    )
+                    participant_actor_id = int(getattr(
+                        participant_session,
+                        "gameplay_remote_actor_id", 0,
+                    ) or 0)
+                if participant_actor_id == source_actor_id:
+                    source_team = int(getattr(participant, "team", -1))
+                    same_team = (
+                        target_team is not None
+                        and source_team == int(target_team)
+                    )
+                    source_party_id = int(
+                        getattr(participant, "party_id", 0) or 0
+                    )
+                    target_party_id = int(getattr(
+                        target_participant, "party_id", 0,
+                    ) or 0)
+                    same_party = bool(
+                        source_party_id
+                        and source_party_id == target_party_id
+                    )
+                    return same_team or same_party
+            return False
+
         return tuple(
             entry
             for (entry_actor_id, _effect_id), (entry, expires_at)
             in tuple(target.gameplay_victim_status_effect_instances.items())
             if int(entry_actor_id) == int(actor_id) and float(expires_at) > now
             and int(getattr(entry, "effect_id", -1)) not in banned_effect_ids
+            and not same_group_or_team_source(entry)
         )
 
     @staticmethod

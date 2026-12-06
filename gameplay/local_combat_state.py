@@ -8788,11 +8788,16 @@ class LocalCombatState:
                         and arguments[0].casefold() != "addle"
                     ):
                         continue
+                    # Keep the ActorStatusEffect parameters when resolving an
+                    # added aura. They can carry ActorVariable values into
+                    # the aura and its receiver effects (for example, the
+                    # 20% resource regeneration on Group Momentum).
+                    aura_spec = ",".join(arguments[1:])
                     aura_values = self._load_victim_status_effects(
-                        database, aura_id, default_trigger="immediate"
+                        database, aura_spec, default_trigger="immediate"
                     )
                     receiver_effects = list(
-                        self._load_location_aura_effects(database, aura_id)
+                        self._load_location_aura_effects(database, aura_spec)
                     )
                     if not aura_values:
                         continue
@@ -8807,6 +8812,10 @@ class LocalCombatState:
                         delay_seconds = 0.0
                     # Receiver children can immediately apply a second
                     # status (Desolation Impact -> Destruction Mark).
+                    resolved_receiver_ids = {
+                        str(effect.resource_id).casefold()
+                        for effect in receiver_effects
+                    }
                     for receiver in tuple(receiver_effects):
                         for child_kind, child_arguments in self._status_modifier_program(receiver.effect_id):
                             if child_kind.casefold() != "actorstatuseffect" or len(child_arguments) < 2:
@@ -8816,7 +8825,23 @@ class LocalCombatState:
                             nested = self._load_victim_status_effects(
                                 database, ",".join(child_arguments[1:]), default_trigger="immediate",
                             )
-                            receiver_effects.extend(e for e in nested if e.trigger in {"immediate", "immediatemanaged"})
+                            for effect in nested:
+                                resource_id = str(
+                                    effect.resource_id
+                                ).casefold()
+                                if (
+                                    effect.trigger
+                                    not in {"immediate", "immediatemanaged"}
+                                    or resource_id in resolved_receiver_ids
+                                ):
+                                    continue
+                                # _load_location_aura_effects has already
+                                # resolved nested ActorVariable bindings.
+                                # Do not replace that detailed definition with
+                                # a duplicate parsed from its zero-valued
+                                # template default (Group Momentum's TMP).
+                                receiver_effects.append(effect)
+                                resolved_receiver_ids.add(resource_id)
                     results.append(
                         (
                             aura_values[0],
@@ -17860,13 +17885,24 @@ class LocalCombatState:
                 continue
             if definition.movement_skill:
                 try:
-                    attack_target_world = tuple(self.encounter.navigation.project_position_relative(
+                    landing = tuple(self.encounter.navigation.project_position_relative(
                         attack_target_world, monster_position,
                     ))
-                    if not self.encounter.navigation.is_reachable(monster_position, attack_target_world):
-                        continue
+                    reachable = self.encounter.navigation.is_reachable(monster_position, landing)
                 except (AttributeError, NavigationError, CollisionTerrainError, ValueError):
-                    continue
+                    reachable = False
+                if reachable:
+                    attack_target_world = landing
+                else:
+                    # All movement skills need this landing. Re-select against
+                    # the original target so a blocked leap cannot stall melee.
+                    definition = self._monster_skill_choice(
+                        actor_id, definitions,
+                        tuple(skill for skill in eligible_definitions if not skill.movement_skill),
+                        skill_cursor, current_time,
+                    )
+                    if definition is None:
+                        continue
             lane = (
                 (fixed_lane or straight_emitter)
                 and definition.command_id in {

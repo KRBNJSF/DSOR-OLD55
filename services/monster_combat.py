@@ -21,6 +21,12 @@ from dso_server.gameplay.local_monster_state import (
 from dso_server.gameplay.pvp_objectives import (
     battleground_banned_status_effect_ids,
 )
+from dso_server.gameplay.battleground_effects import (
+    in_battleground,
+    item_set_program_instances,
+    socket_status_effect_ids,
+    suppressed_talent_effect_instances,
+)
 from dso_server.gameplay.player_combat_stats import (
     block_chance_for_opponent,
     incoming_damage_multipliers_for_opponent,
@@ -2242,26 +2248,63 @@ class MonsterCombatService(
                 source for source in victim_sources
                 if int(getattr(source, "effect_id", -1)) not in banned_ids
             )
+        battleground_active = in_battleground(s)
+        suppressed_talent_instances = frozenset()
+        socket_effect_ids = frozenset()
+        set_program_instances = frozenset()
+        if battleground_active:
+            suppressed_talent_instances = suppressed_talent_effect_instances(s)
+            socket_effect_ids = socket_status_effect_ids(s)
+            set_program_instances = item_set_program_instances(s)
         # Entries are immutable; copy each container before iterating. Pure
         # modifier reads must not hold gameplay locks during evaluation.
+        persistent_effects = dict(s.gameplay_persistent_status_effects)
+        runtime_effects = dict(s.gameplay_runtime_status_effects)
+        item_set_effects = dict(s.gameplay_item_set_effects)
+        socket_effects = dict(s.gameplay_socket_effects)
+        timed_expiries = dict(getattr(
+            s, "gameplay_timed_status_effect_expiries", {},
+        ))
+        if battleground_active:
+            persistent_effects = {
+                instance_id: entry
+                for instance_id, entry in persistent_effects.items()
+                if int(instance_id) not in suppressed_talent_instances
+            }
+            timed_expiries = {
+                instance_id: expiry
+                for instance_id, expiry in timed_expiries.items()
+                if int(instance_id) not in suppressed_talent_instances
+            }
+            runtime_effects = {
+                instance_id: value
+                for instance_id, value in runtime_effects.items()
+                if int(instance_id) not in set_program_instances
+                and int(getattr(value[0], "effect_id", -1))
+                    not in socket_effect_ids
+            }
+            item_set_effects = {}
+            socket_effects = {}
         sources = (
             snapshot_active_status_entries(
-                dict(s.gameplay_persistent_status_effects),
-                dict(getattr(s, "gameplay_timed_status_effect_expiries", {})),
-                dict(s.gameplay_runtime_status_effects),
-                dict(s.gameplay_item_set_effects),
-                dict(s.gameplay_socket_effects),
+                persistent_effects,
+                timed_expiries,
+                runtime_effects,
+                item_set_effects,
+                socket_effects,
             )
-            + tuple(getattr(s.gameplay_item_set_evaluation, "modifiers", ()))
+            + (() if battleground_active else tuple(getattr(
+                s.gameplay_item_set_evaluation, "modifiers", (),
+            )))
         )
         if banned_ids:
             sources = tuple(
                 source for source in sources
                 if int(getattr(source, "effect_id", -1)) not in banned_ids
             )
-        cast_rules = tuple(
+        cast_rules = (() if battleground_active else tuple(
             getattr(s.gameplay_socket_effect_evaluation, "cast_rules", ())
-        )
+        ))
         group_aura_sources = ()
         character = getattr(s, "gameplay_character", None)
         combat = getattr(s, "gameplay_combat_state", None)
@@ -2272,7 +2315,7 @@ class MonsterCombatService(
         )
         nearby_grouped_sessions = []
         callback = getattr(s, "gameplay_presence_callback", None)
-        if callback is not None and character is not None:
+        if not battleground_active and callback is not None and character is not None:
             target_rows = callback(s, ("combat_targets",)) or ()
             # Presence has already scoped these sessions to the same map
             # instance. Do not also require the exact same combat-state
@@ -2346,7 +2389,10 @@ class MonsterCombatService(
             if getattr(peer, "gameplay_character", None) is not None
         )
         cached_aura = getattr(s, "_gameplay_group_aura_source_cache", None)
-        if cached_aura is not None and cached_aura[0] == aura_signature:
+        if battleground_active:
+            group_aura_sources = ()
+            s._gameplay_group_aura_source_cache = (aura_signature, ())
+        elif cached_aura is not None and cached_aura[0] == aura_signature:
             group_aura_sources = cached_aura[1]
         else:
             from dso_server.gameplay.group_talents import (

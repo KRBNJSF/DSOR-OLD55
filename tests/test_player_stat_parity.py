@@ -132,6 +132,25 @@ def test_item_all_resistance_and_element_enchantments_have_separate_attributes(d
     assert resistances["fire"] == 100*1.5
 
 
+def test_battleground_health_uses_absolute_item_health_only(database):
+    """The arena sheet omits relative health but keeps absolute item health."""
+    db, inv = modified_inventory(database, (
+        CombatModifier("ItemHealthPoints", ("1000", "absolute")),
+        CombatModifier("ItemHealthPoints", ("0.5", "relative")),
+        CombatModifier("MaxHealthPoints", ("0.25", "relative")),
+    ))
+    base = database.base_health("mage", 100)
+    arena = _calculate_player_combat_stats(
+        db, class_name="mage", level=100, inventory=inv,
+        include_status_health_bonuses=False,
+    )
+    pve = _calculate_player_combat_stats(
+        db, class_name="mage", level=100, inventory=inv,
+    )
+    assert arena.maximum_health == int(round(base + 1000))
+    assert pve.maximum_health == int(round((base + 1500) * 1.25))
+
+
 def test_unique_item_attributes_scale_but_actor_flat_bonus_does_not(database):
     db, inv = modified_inventory(database, (
         CombatModifier("ItemDamage",("1","absolute")),

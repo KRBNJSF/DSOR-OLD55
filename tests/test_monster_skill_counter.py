@@ -41,7 +41,11 @@ class MonsterSkillCounterTests(unittest.TestCase):
                 encounter = SimpleNamespace(
                     static_database_path=DATABASE, map_id=map_id,
                     coordinate_frame=SimpleNamespace(wire_to_world=lambda p: p),
-                    navigation=SimpleNamespace(project_position=lambda p, **kwargs: p),
+                    navigation=SimpleNamespace(
+                        project_position=lambda p, **kwargs: p,
+                        project_position_relative=lambda target, origin: target,
+                        is_reachable=lambda origin, target: False,
+                    ),
                     spawn_batch=SimpleNamespace(commands=()), actor_ids=(100,),
                 )
 

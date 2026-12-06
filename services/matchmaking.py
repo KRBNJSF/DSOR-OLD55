@@ -952,6 +952,9 @@ class MatchmakingService:
             s.gameplay_match = match
             s.gameplay_match_team = entry.team
         CharacterService._suppress_battleground_mount_pet(s)
+        CharacterService._suppress_battleground_item_bonuses(
+            self, s,
+        )
         CharacterService._suppress_battleground_banned_effects(self, s)
         # SetBattlegroundId and MatchDescription were already sent at the head
         # of the initialization batch; do not repeat that state transition

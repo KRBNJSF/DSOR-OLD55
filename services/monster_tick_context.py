@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.gameplay.battleground_effects import in_battleground
 
 
 class MonsterTickContextService:
@@ -161,6 +162,8 @@ class MonsterTickContextService:
                     "periodic_auras",
                     (),
                 )
+                if in_battleground(viewer):
+                    periodic_auras = ()
             spawned_by_viewer[viewer_id] = spawned
             visible_actor_ids.update(spawned)
             has_periodic_auras = has_periodic_auras or bool(periodic_auras)
@@ -319,9 +322,12 @@ class MonsterTickContextService:
                     None,
                 )
                 due_periodic_auras = []
-                for aura in tuple(
-                    getattr(evaluation, "periodic_auras", ())
-                ):
+                periodic_auras = (
+                    () if in_battleground(target_session) else tuple(
+                        getattr(evaluation, "periodic_auras", ())
+                    )
+                )
+                for aura in periodic_auras:
                     cadence_key = ("periodic-aura", aura.key)
                     cadence = target_session.gameplay_socket_event_state
                     if cadence_key not in cadence:
