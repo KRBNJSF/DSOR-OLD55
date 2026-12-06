@@ -5849,7 +5849,11 @@ class MapEventService:
             # Loot chests retain their authored instance-wide use rules.
             quest_usage = bool(
                 definition is not None and quest_operation
-                and (definition.one_shot or definition.individual_usage)
+                and (
+                    definition.quest_switch_id
+                    or definition.one_shot
+                    or definition.individual_usage
+                )
                 and not (definition.loot_list_id or definition.chest_id)
             )
             if quest_variant:
@@ -5999,6 +6003,9 @@ class MapEventService:
             )
         if state.state == PROP_STATE_ACTIVE or flipped:
             self._grant_prop_ammunition_buff(s, runtime, definition)
+            self._grant_pw004_cauldron_immunity(
+                s, runtime, definition, quest_operation or request.operation,
+            )
             CharacterService._quest_on_prop_interacted(
                 self, s, definition.instance_id,
                 # A prop can be reused by several quest tasks. Its definition
@@ -6014,6 +6021,41 @@ class MapEventService:
             CharacterService._achievement_on_prop_interacted(
                 self, s, definition.instance_id, definition.template_id,
             )
+
+    def _grant_pw004_cauldron_immunity(
+            self, s, runtime, definition, operation) -> None:
+        """Apply Hagastove's poison immunity to the player using its cauldron."""
+
+        if (
+            map_key(runtime.map_id) != "pw004_hagastove_grotto_01_dun"
+            or str(definition.instance_id).casefold() != "pw004_cauldron"
+            or str(operation or "").casefold()
+            != "pw004-pw005-pw006-n-re_pw004-pw005-pw006-interact-01"
+        ):
+            return
+        effect_text = str(definition.status_effects or "").strip()
+        if not effect_text:
+            _log("PW004 cauldron has no StatusEffects definition")
+            return
+        try:
+            database_uri = Path(self.static_database_path).resolve().as_uri()
+            with closing(connect_with_legacy_maps(
+                f"{database_uri}?mode=ro", uri=True,
+            )) as database:
+                definitions = LocalCombatState._load_victim_status_effects(
+                    database, effect_text, default_trigger="immediate",
+                )
+            if not definitions:
+                _log("could not resolve PW004 cauldron immunity effects")
+                return
+            CharacterService._send_player_skill_status_effects(
+                s,
+                definitions,
+                server_tick=_session_game_tick(s),
+                label="pw004-cauldron-immunity",
+            )
+        except (OSError, sqlite3.Error, TypeError, ValueError, AttributeError) as exc:
+            _log(f"could not apply PW004 cauldron immunity: {exc}")
 
     def _grant_parallel_world_materia_buff(
             self, s, runtime, definition) -> None:

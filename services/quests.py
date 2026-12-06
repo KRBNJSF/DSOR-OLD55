@@ -4422,6 +4422,33 @@ class QuestService:
                 switch_id and self._quest_feed(s, "interact", switch_id)
             )
         if changed:
+            if (
+                event_kind == "interact"
+                and event_value.casefold()
+                == "pw004-pw005-pw006-n-re_pw004-pw005-pw006-interact-01"
+            ):
+                # A party can defeat Hagastove's gatekeeper while this
+                # character is still collecting mushrooms. Once their own
+                # cauldron interaction opens the kill task, reconcile the
+                # already-defeated gatekeeper so they can continue the run.
+                runtime = getattr(s, "gameplay_map_event_runtime", None)
+                if (
+                    runtime is not None
+                    and map_key(runtime.map_id)
+                    == "pw004_hagastove_grotto_01_dun"
+                ):
+                    with runtime.lock:
+                        gatekeeper_defeated = (
+                            "pw004_spawn_exit"
+                            in runtime.parallel_world_gatekeepers_defeated
+                        )
+                    if gatekeeper_defeated:
+                        self._quest_feed(
+                            s,
+                            "kill",
+                            "pw004_01_leader_meanie_summoner_heroic",
+                            quest_id="pw004-pw005-pw006-n-re",
+                        )
             self._send_quest_commands(s, (ServerCommand(
                 QUEST_UPDATE_COMMAND, QuestUpdate.interaction(), LOCAL_PLAYER_ACTOR_ID,
             ),), label="quest-interaction")
