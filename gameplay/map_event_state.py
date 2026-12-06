@@ -1792,6 +1792,15 @@ def _load_map_event_content(
             materia_buff = (
                 instance_id.casefold() == "pw_monster_event_materibuff_01"
             )
+            secret_lair_chest = (
+                map_key(map_id) in ELEMENTAL_SECRET_LAIR_MAP_IDS
+                and (
+                    instance_id.casefold().startswith(
+                        "ed_special_choose_a_chest_"
+                    )
+                    or str(key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
+                )
+            )
             if collapse_scene_spots:
                 idx = scene_spots.get(str(transform or ""), int(row_id) - 1)
             else:
@@ -1811,11 +1820,13 @@ def _load_map_event_content(
                     # These props may have authored rows without a registered
                     # scene entity on the client. A non-zero GUID makes
                     # PropInfo lookup fail silently; zero asks the client to
-                    # instantiate the template at this map position.
+                    # instantiate the template at this map position. Secret
+                    # Lair chests are server-selected from overlapping
+                    # EventSet variants, so instantiate the selected one too.
                     ZERO_GUID
                     if (
                         quest_seal or quest_controlled or easter_event_egg
-                        or materia_buff
+                        or materia_buff or secret_lair_chest
                     )
                     else client_state_object_guids.get(
                         int(row_id), bytes(guid) if guid else ZERO_GUID
@@ -2883,10 +2894,11 @@ class MapEventRuntime:
         golden; small, normal and golden; or the 5/25/100-lockpick chests in
         the elemental lairs) and retail showed one of them: on e_dra_03_dun_01
         it published only the normal amphora of a normal/golden pair
-        (2026-10-28 capture). The pick is weighted by key cost for amphorae,
-        equally weighted for lockpick chests, and stable per instance and
-        spot. Cursed amphorae have no loot list, so they are never published
-        and never chosen.
+        (2026-10-28 capture). The elemental-lair lockpick family takes
+        precedence over a co-located free/Clover chest; its variants are
+        equally weighted. Other amphorae are weighted by key cost. Picks are
+        stable per instance and spot. Cursed amphorae have no loot list, so
+        they are never published and never chosen.
         """
 
         selected = []
@@ -2927,10 +2939,19 @@ class MapEventRuntime:
                 selected.append(members[0])
                 continue
             members.sort(key=lambda value: value.row_id)
-            if all(
-                str(value.key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
-                for value in members
+            lockpick_members = [
+                value for value in members
+                if str(value.key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
+            ]
+            if (
+                lockpick_members
+                and map_key(self.map_id) in ELEMENTAL_SECRET_LAIR_MAP_IDS
             ):
+                # Secret Lair lockpick chests share a transform with the
+                # free/Clover chest alternatives. Select from the lockpick
+                # family first so a non-lockpick prop cannot hide the whole
+                # family; the 5/25/100 variants still resolve to one chest.
+                members = lockpick_members
                 weights = [1] * len(members)
             else:
                 weights = [

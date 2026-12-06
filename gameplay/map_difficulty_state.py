@@ -89,7 +89,7 @@ def secret_lair_obstacle_state(access) -> int | None:
 
 
 def secret_lair_event_flags(access) -> frozenset[str]:
-    """Select only entry and boss flags for one Secret Lair run.
+    """Select entry, boss, and side-chest flags for one Secret Lair run.
 
     Platform wave EventSets are enabled by the map's MonstersEliminated
     signals as each starter group is cleared. Setting every wave flag here
@@ -110,6 +110,15 @@ def secret_lair_event_flags(access) -> frozenset[str]:
     flags = set()
 
     if big:
+        # The six abandoned-treasure side chests in a big elemental lair are
+        # each hidden behind their own EventSet. The access route selects the
+        # lair and its entry path, but retail exposes all six chests for the
+        # run; without these flags neither the client scene nor PropInfo
+        # initialization creates them.
+        flags.update(
+            f"ed_special_starter_free_chest_pw_big_01_chest_{index:02d}"
+            for index in range(1, 7)
+        )
         if route == "pw":
             flags.update(("ed_big_pw_entry_03", "ed_big_pw_entry_04"))
         else:

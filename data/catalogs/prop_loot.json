@@ -69,7 +69,7 @@
       "entries": []
     },
     "CHEST_lootlist_killAll_CLOVER_low": {
-      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "comment": "Secret Lair clear chest base reward: one Gilded Clover on Normal, multiplied by map difficulty. Tier-scaled equipment, gems, and coins are added in services/map_events.py.",
       "entries": [
         {
           "item": "gilded_clover",
@@ -79,7 +79,7 @@
       ]
     },
     "CHEST_lootlist_killAll_CLOVER_med": {
-      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "comment": "Secret Lair clear chest base reward: one Gilded Clover on Normal, multiplied by map difficulty. Tier-scaled equipment, gems, and coins are added in services/map_events.py.",
       "entries": [
         {
           "item": "gilded_clover",
@@ -89,7 +89,7 @@
       ]
     },
     "CHEST_lootlist_killAll_CLOVER_high": {
-      "comment": "Kill-all final chest: one Gilded Clover on Normal, multiplied by map difficulty.",
+      "comment": "Secret Lair clear chest base reward: one Gilded Clover on Normal, multiplied by map difficulty. Tier-scaled equipment, gems, and coins are added in services/map_events.py.",
       "entries": [
         {
           "item": "gilded_clover",

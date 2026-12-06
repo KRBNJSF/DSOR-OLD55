@@ -169,6 +169,7 @@ from dso_server.protocol.commerce_protocol import (
 from dso_server.protocol.world_loot_protocol import (
     WorldLootDrop,
     nearby_ground_loot_positions,
+    prime_world_loot_cache,
     separate_from_ground_loot,
 )
 from dso_server.gameplay.prop_loot import (
@@ -324,6 +325,7 @@ MAP_EVENT_LOG_PREFIX = f"[{GAMEPLAY_SERVICE_NAME}] map-event"
 # Big scenes ship only the high variant; small scenes author a low and a med
 # chest (the med rows are duplicated across the scene for each route).
 _SECRET_LAIR_CLEAR_CHEST_PREFIX = "ed_clover_killall_lootchest_"
+_SECRET_LAIR_CLEAR_LOOT_LIST_PREFIX = "chest_lootlist_killall_clover_"
 _SECRET_LAIR_CLEAR_CHEST = "ed_clover_killall_lootchest_high"
 _SECRET_LAIR_CLEAR_CHEST_FALLBACKS = (
     "ed_clover_killall_lootchest_med",
@@ -1680,10 +1682,32 @@ class MapEventService:
         )
         states = tuple(_prop_state_for_viewer(s, state) for state in states)
         tick = _session_game_tick(s)
+        prop_entries = CharacterService._quest_prop_entries(s, states)
+        if map_key(runtime.map_id) in ELEMENTAL_SECRET_LAIR_MAP_IDS:
+            chest_definitions = sorted(
+                (
+                    state.definition for state, _operation in prop_entries
+                    if (
+                        str(state.definition.key_id).casefold() == "lockpick"
+                        or str(
+                            state.definition.instance_id
+                        ).casefold().startswith("ed_special_choose_a_chest_")
+                    )
+                ),
+                key=lambda definition: definition.row_id,
+            )
+            summary = ", ".join(
+                f"{definition.template_id}@"
+                f"({definition.position[0]:.1f},{definition.position[2]:.1f})"
+                for definition in chest_definitions
+            ) or "none"
+            _log(
+                f"PropRequest Secret Lair side/lockpick chests on "
+                f"{runtime.map_id}: {summary}"
+            )
         return PropInfo(tuple(
             _prop_info_entry(state, game_tick=tick, operation=operation)
-            for state, operation
-            in CharacterService._quest_prop_entries(s, states)
+            for state, operation in prop_entries
         ))
 
     @staticmethod
@@ -4082,6 +4106,89 @@ class MapEventService:
                     if (reward_key :=
                         _anniversary_golden_jackpot_reward_key(item_id))
                 ), "")
+        elif (
+            loot_list_id.startswith(_SECRET_LAIR_CLEAR_CHEST_PREFIX)
+            or loot_list_id.startswith(_SECRET_LAIR_CLEAR_LOOT_LIST_PREFIX)
+            or str(definition.instance_id).casefold().startswith(
+                _SECRET_LAIR_CLEAR_CHEST_PREFIX
+            )
+            or str(definition.template_id).casefold().startswith(
+                _SECRET_LAIR_CLEAR_CHEST_PREFIX
+            )
+        ):
+            # The authored list guarantees the Clover. Retail also fills the
+            # Secret Lair completion chest with map-tier equipment, gems, and
+            # coins; those server-owned drops are not present in the DB4 list.
+            try:
+                entries = load_prop_loot_catalog().entries(loot_list_id)
+            except (OSError, ValueError) as exc:
+                _log(
+                    f"Secret Lair clear-chest loot catalog unavailable: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                entries = None
+            if entries is None:
+                _log(
+                    f"no local loot table for Secret Lair clear chest "
+                    f"{definition.instance_id!r} ({loot_list_id!r})"
+                )
+                return 0
+
+            from dso_server.protocol.world_loot_protocol import (
+                EQUIPMENT_RARITIES,
+                _gem_rank_for_map_difficulty,
+                _roll_equipment_rarity,
+                roll_equipment_reward,
+            )
+
+            rng = random.SystemRandom()
+            with s.flow_lock:
+                character = s.gameplay_character
+                difficulty = max(0, int(selected_map_difficulty(s) or 0))
+                map_level = selected_map_level(s)
+            if character is None:
+                return 0
+            class_name = CLASS_NAMES[
+                int(getattr(character, "class_id", 0))
+            ].lower()
+            item_level = max(
+                1,
+                int(map_level or getattr(character, "level", 1) or 1),
+            )
+            tier = min(8, difficulty)
+            static_loot = prime_world_loot_cache(self.static_database_path)
+            specifications = list(self._roll_map_chest_loot(s, entries))
+            specifications.extend((
+                ("money_vc_gold", 1 + tier // 3),
+                ("money_vc_silver", 10 + 5 * tier),
+            ))
+            gem_pool = static_loot.gems_for_rank(
+                _gem_rank_for_map_difficulty(difficulty)
+            )
+            if gem_pool:
+                specifications.extend(
+                    (rng.choice(gem_pool).template_id, 1)
+                    for _ in range(rng.randint(1, 2))
+                )
+            rarity_tiers = static_loot.rarity_weights_by_difficulty
+            equipment_tier = min(
+                difficulty,
+                max(rarity_tiers, default=0),
+            )
+            equipment_rolls = [
+                roll_equipment_reward(
+                    self.static_database_path,
+                    class_name=class_name,
+                    item_level=item_level,
+                    rarity=EQUIPMENT_RARITIES[
+                        _roll_equipment_rarity(
+                            static_loot, equipment_tier, rng,
+                        )
+                    ],
+                    rng=rng,
+                )
+                for _ in range(rng.randint(6, 8))
+            ]
         elif is_a_mighty_sentinel_chest:
             try:
                 difficulty = int(getattr(

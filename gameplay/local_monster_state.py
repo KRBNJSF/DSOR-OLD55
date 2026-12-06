@@ -208,6 +208,12 @@ _CLIENT_SCENE_ACTOR_ID_MAPS = frozenset({
     "a0008_crypt_dun",
     "a0302_wildforest",
     "a0303_wildcave",
+    # Cult Tower's first two floors contain 1,200 and 904 authored
+    # SpawnPoints, which the client scene can register in the ordinary monster
+    # range. Keep server monsters above those scene-owned actor IDs so attacks
+    # and hit updates resolve to the server-controlled actors.
+    "a0402_culttower01",
+    "a0403_culttower02",
     # Bloodmoon's first leader and the Bloodmage set trader both used slot 0.
     # Sending the leader's status effects could resolve to the trader.
     BLOODMOON_MAP_ID,
