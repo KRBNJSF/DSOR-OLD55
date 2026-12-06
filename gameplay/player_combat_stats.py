@@ -1904,8 +1904,6 @@ def _calculate_vitality(
     regeneration_relative, regeneration_absolute, interval = (
         database.player_recovery(class_name)
     )
-    base_regeneration_relative = regeneration_relative
-    base_regeneration_absolute = regeneration_absolute
     regeneration_multiplier = 0.0
     (
         resource_regeneration_relative,
@@ -2020,11 +2018,15 @@ def _calculate_vitality(
     return (
         maximum_health,
         maximum_resource,
-        # The character sheet subtracts these class defaults. Passive healing
-        # follows that displayed bonus; a zero regeneration stat cannot heal.
-        max(0.0, regeneration_relative * max(0.0, 1.0 + regeneration_multiplier)
-            - base_regeneration_relative),
-        max(0.0, regeneration_absolute - base_regeneration_absolute),
+        # Class-template recovery is real passive healing, not a display-only
+        # baseline. Keep it alongside equipment/status modifiers so a player
+        # with no additional regeneration still receives the authored base.
+        max(
+            0.0,
+            regeneration_relative
+            * max(0.0, 1.0 + regeneration_multiplier),
+        ),
+        max(0.0, regeneration_absolute),
         max(0.05, interval),
         resource_regeneration_relative,
         resource_regeneration_absolute,
@@ -2966,8 +2968,10 @@ def _calculate_player_combat_stats(
             critical_damage_multiplier=database.base_critical_damage,
             maximum_health=base_health,
             maximum_resource=base_resource,
-            health_regeneration_fraction=0.0,
-            health_regeneration_absolute=0.0,
+            health_regeneration_fraction=max(0.0, base_regeneration),
+            health_regeneration_absolute=max(
+                0.0, base_regeneration_absolute
+            ),
             health_regeneration_interval=regeneration_interval,
             resource_regeneration_fraction=(
                 database.player_resource_recovery(class_name)[0]
