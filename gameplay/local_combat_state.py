@@ -8809,6 +8809,10 @@ class LocalCombatState:
                         delay_seconds = 0.0
                     # Receiver children can immediately apply a second
                     # status (Desolation Impact -> Destruction Mark).
+                    resolved_receiver_ids = {
+                        str(effect.resource_id).casefold()
+                        for effect in receiver_effects
+                    }
                     for receiver in tuple(receiver_effects):
                         for child_kind, child_arguments in self._status_modifier_program(receiver.effect_id):
                             if child_kind.casefold() != "actorstatuseffect" or len(child_arguments) < 2:
@@ -8818,7 +8822,23 @@ class LocalCombatState:
                             nested = self._load_victim_status_effects(
                                 database, ",".join(child_arguments[1:]), default_trigger="immediate",
                             )
-                            receiver_effects.extend(e for e in nested if e.trigger in {"immediate", "immediatemanaged"})
+                            for effect in nested:
+                                resource_id = str(
+                                    effect.resource_id
+                                ).casefold()
+                                if (
+                                    effect.trigger
+                                    not in {"immediate", "immediatemanaged"}
+                                    or resource_id in resolved_receiver_ids
+                                ):
+                                    continue
+                                # _load_location_aura_effects has already
+                                # resolved nested ActorVariable bindings.
+                                # Do not replace that detailed definition with
+                                # a duplicate parsed from its zero-valued
+                                # template default (Group Momentum's TMP).
+                                receiver_effects.append(effect)
+                                resolved_receiver_ids.add(resource_id)
                     results.append(
                         (
                             aura_values[0],
