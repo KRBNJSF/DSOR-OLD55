@@ -91,10 +91,10 @@ TUTORIAL_LOOT_MAP_IDS = frozenset((
     "a0005_start_fortress_dun",
 ))
 TUTORIAL_WEAPON_TEMPLATE_BY_CLASS = {
-    "warrior": "warrior_rh_sword_00_start",
-    "mage": "mage_rh_staff_00_start",
-    "ranger": "ranger_rh_shortbow_00_start",
-    "dwarf": "dwarf_rh_pistol_00_start",
+    "warrior": "warrior_rh_sword_00_tutorial",
+    "mage": "mage_rh_staff_00_tutorial",
+    "ranger": "ranger_rh_shortbow_00_tutorial",
+    "dwarf": "dwarf_rh_pistol_00_tutorial",
 }
 TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
 TUTORIAL_GRIMMAG_TEMPLATE_ID = (

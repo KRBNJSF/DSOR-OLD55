@@ -410,6 +410,12 @@ TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
 TUTORIAL_GRIMMAG_TEMPLATE_ID = (
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
 )
+TUTORIAL_COMBAT_MAP_IDS = frozenset((
+    "a0001_start_tutorial_dun",
+    "a0003_start_garden_dun",
+    "a0004_start_tomb_dun",
+    "a0005_start_fortress_dun",
+))
 TUTORIAL_MAP_MONSTER_LEVELS = {
     "a0003_start_garden_dun": 3,
     "a0004_start_tomb_dun": 4,
@@ -2090,6 +2096,37 @@ def _load_monster(
         actor_id=actor_id,
         rank_id=rank_id,
         rank_marker_id=rank_marker_id,
+    )
+
+
+def _scale_tutorial_monster_combat_stats(
+    monster: NewMonster, map_id: str, template_id: str,
+) -> NewMonster:
+    """Apply the tutorial's tougher combat tuning, excluding Grimmag."""
+
+    map_key = str(map_id).casefold()
+    if (
+        map_key not in TUTORIAL_COMBAT_MAP_IDS
+        or (
+            map_key == TUTORIAL_GRIMMAG_MAP_ID
+            and str(template_id).casefold() == TUTORIAL_GRIMMAG_TEMPLATE_ID
+        )
+    ):
+        return monster
+
+    scaled_stats = tuple(
+        MonsterStat(stat.kind, float(stat.value) * (
+            2.0 if stat.kind == 2 else
+            3.0 if stat.kind in (11, 12) else
+            1.0
+        ))
+        for stat in monster.stats
+    )
+    return replace(
+        monster,
+        stats=scaled_stats,
+        field_88=max(1, round(int(monster.field_88) * 2.0)),
+        field_90=max(1, round(int(monster.field_90) * 2.0)),
     )
 
 
@@ -4875,6 +4912,9 @@ def _load_dynamic_monster_encounter(
             )
         except ValueError:
             return False
+        monster = _scale_tutorial_monster_combat_stats(
+            monster, map_id, template_id,
+        )
         if (
             int(scaling_difficulty) == 0
             and _is_elite_rank(monster.rank)
