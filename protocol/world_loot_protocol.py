@@ -3690,17 +3690,10 @@ def generate_monster_loot(
                 specification for specification in specifications
                 if specification[0].template_id == "money_vc"
             ]
-            if profile.loot_list_id and generator.random() <= min(
-                1.0, max(0.0, profile.drop_chance)
-            ):
-                amount = max(
-                    1,
-                    round(profile.monster_level * generator.uniform(2.5, 3.5)),
-                )
-                specifications.append((
-                    LootItemDefinition("money_vc", "Currency", "All", "0", "0", ""),
-                    amount, 1, "", 0,
-                ))
+            # The standard loot roll above already adds the one Common VC
+            # stack when the monster's list is enabled and its reward roll
+            # succeeds. Keep that result instead of rolling currency again;
+            # this also preserves explicit *_empty list overrides.
 
             tutorial_template = str(template_id).casefold()
             tutorial_slot = ""
