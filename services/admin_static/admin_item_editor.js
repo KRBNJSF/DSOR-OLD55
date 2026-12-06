@@ -14,11 +14,13 @@ const editable = ({template_id, value, game_quality, tier, kind, origin_item_lev
 const qualityValue = entry => Number.isFinite(entry.game_quality) ? entry.game_quality : entry.value;
 const gradeClasses = ["grade-standard", "grade-silver", "grade-gold", "grade-platinum"];
 const qualityGrade = value => {
-  const quality = Math.min(1, Math.max(0, Number(value) || 0));
+  // Grade the same whole-number percentage the editor displays. Otherwise a
+  // 94.6% roll is shown as 95% but keeps the Gold color instead of Platinum.
+  const quality = Math.min(100, Math.max(0, Math.round((Number(value) || 0) * 100)));
   // Keep the former meter's 34%/80% cutoffs and reserve the top 5% for platinum.
-  if (quality >= 0.95) return {name: "platinum", label: "Platinum"};
-  if (quality >= 0.80) return {name: "gold", label: "Gold"};
-  if (quality >= 0.34) return {name: "silver", label: "Silver"};
+  if (quality >= 95) return {name: "platinum", label: "Platinum"};
+  if (quality >= 80) return {name: "gold", label: "Gold"};
+  if (quality >= 34) return {name: "silver", label: "Silver"};
   return {name: "standard", label: "Standard"};
 };
 const applyGrade = (element, grade) => {
