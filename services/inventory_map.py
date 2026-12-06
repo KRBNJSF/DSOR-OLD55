@@ -1788,6 +1788,13 @@ class InventoryMapService:
                     ),
                     map_difficulty=int(s.gameplay_map_difficulty),
                 )
+                # Opening a container only consumes a bag item and grants
+                # rewards into storage. Its delta/final pair must not replay
+                # the equipment map: the client applies these InventoryInfo
+                # views incrementally and AddItemAtEquipmentSlot asserts when
+                # an already-equipped slot is added again.
+                mutation.delta.equipment_slots = {}
+                mutation.final.equipment_slots = {}
                 route_name = "mapped-chest"
                 route_id = contents.box_template_id
                 game_currencies = dict(mutation.game_currencies)
