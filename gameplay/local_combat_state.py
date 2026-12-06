@@ -17879,13 +17879,24 @@ class LocalCombatState:
                 continue
             if definition.movement_skill:
                 try:
-                    attack_target_world = tuple(self.encounter.navigation.project_position_relative(
+                    landing = tuple(self.encounter.navigation.project_position_relative(
                         attack_target_world, monster_position,
                     ))
-                    if not self.encounter.navigation.is_reachable(monster_position, attack_target_world):
-                        continue
+                    reachable = self.encounter.navigation.is_reachable(monster_position, landing)
                 except (AttributeError, NavigationError, CollisionTerrainError, ValueError):
-                    continue
+                    reachable = False
+                if reachable:
+                    attack_target_world = landing
+                else:
+                    # All movement skills need this landing. Re-select against
+                    # the original target so a blocked leap cannot stall melee.
+                    definition = self._monster_skill_choice(
+                        actor_id, definitions,
+                        tuple(skill for skill in eligible_definitions if not skill.movement_skill),
+                        skill_cursor, current_time,
+                    )
+                    if definition is None:
+                        continue
             lane = (
                 (fixed_lane or straight_emitter)
                 and definition.command_id in {

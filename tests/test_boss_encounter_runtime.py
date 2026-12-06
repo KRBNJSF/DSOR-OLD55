@@ -453,6 +453,21 @@ class BossEncounterRuntimeTests(unittest.TestCase):
         self.assertEqual(melee.resource_id, "Boss01Skill01")
         self.assertEqual(orb.resource_id, "Boss01Skill02")
 
+    def test_sigrismarr_returns_to_basic_melee_after_a_ready_special(self):
+        template = 'boss_sigrismarr'
+        self._use_template(template, 'worldboss_parallelWorld')
+        skills = _load_runtime_template(Path(DEFAULT_STATIC_DB_PATH), template)[0]
+        melee = next(skill for skill in skills if skill.resource_id == 'pw_sigrismarr_base_melee')
+        orb = next(skill for skill in skills if skill.resource_id == 'pw_sigrismarr_base_frostorb')
+        self.state._monster_skill_ready_at[self.actor_id] = {}
+
+        with patch('dso_server.gameplay.local_combat_state.BOSS_BASIC_ATTACK_ROTATION', True):
+            choices = [
+                self.state._monster_skill_choice(self.actor_id, skills, (orb, melee), cursor, 100.0)
+                for cursor in range(4)
+            ]
+        self.assertEqual(choices, [melee, melee, orb, melee])
+
     def test_classic_boss_low_health_opens_shared_enrage_skills(self):
         template_id = "e_bos_02_miniboss_heredur_normal"
         skills = _load_runtime_template(
