@@ -19,6 +19,13 @@ from types import MappingProxyType
 from typing import Iterable, Mapping
 
 from dso_server.runtime import resident_content
+from dso_server.gameplay.battleground_effects import (
+    group_talent_status_effect_ids,
+    in_battleground,
+    item_set_program_instances,
+    socket_status_effect_ids,
+    suppressed_talent_effect_instances,
+)
 
 
 VIRTUAL_CURRENCY_DROP_TEMPLATES = frozenset((
@@ -426,18 +433,61 @@ def snapshot_player_modifier_sources(session) -> tuple[object, ...]:
     stays in its dedicated evaluation path so it is not counted twice.
     """
 
-    status_sources = snapshot_active_status_entries(
-        getattr(session, 'gameplay_persistent_status_effects', {}),
-        getattr(session, 'gameplay_timed_status_effect_expiries', {}),
-        getattr(session, 'gameplay_runtime_status_effects', {}),
-        getattr(session, 'gameplay_item_set_effects', {}),
-        getattr(session, 'gameplay_socket_effects', {}),
-        getattr(session, 'gameplay_group_aura_modifier_sources', ()),
-    )
-    item_set_modifiers = tuple(getattr(
-        getattr(session, 'gameplay_item_set_evaluation', None), 'modifiers', (),
+    in_battleground_session = in_battleground(session)
+    persistent = dict(getattr(
+        session, 'gameplay_persistent_status_effects', {},
     ))
-    socket_modifiers = tuple(
+    expiries = dict(getattr(
+        session, 'gameplay_timed_status_effect_expiries', {},
+    ))
+    runtime = dict(getattr(session, 'gameplay_runtime_status_effects', {}))
+    item_set_effects = getattr(session, 'gameplay_item_set_effects', {})
+    socket_effects = getattr(session, 'gameplay_socket_effects', {})
+    group_auras = getattr(session, 'gameplay_group_aura_modifier_sources', ())
+    if in_battleground_session:
+        suppressed_talent_instances = suppressed_talent_effect_instances(
+            session,
+        )
+        persistent = {
+            instance_id: entry
+            for instance_id, entry in persistent.items()
+            if int(instance_id) not in suppressed_talent_instances
+        }
+        expiries = {
+            instance_id: expiry
+            for instance_id, expiry in expiries.items()
+            if int(instance_id) not in suppressed_talent_instances
+        }
+        set_program_instances = item_set_program_instances(session)
+        socket_effect_ids = socket_status_effect_ids(session)
+        runtime = {
+            instance_id: value
+            for instance_id, value in runtime.items()
+            if int(instance_id) not in set_program_instances
+            and int(getattr(value[0], 'effect_id', -1))
+                not in socket_effect_ids
+        }
+        item_set_effects = {}
+        socket_effects = {}
+        group_auras = ()
+    status_sources = snapshot_active_status_entries(
+        persistent,
+        expiries,
+        runtime,
+        item_set_effects,
+        socket_effects,
+        group_auras,
+    )
+    if in_battleground_session:
+        group_effect_ids = group_talent_status_effect_ids(session)
+        status_sources = tuple(
+            source for source in status_sources
+            if int(getattr(source, 'effect_id', -1)) not in group_effect_ids
+        )
+    item_set_modifiers = (() if in_battleground_session else tuple(getattr(
+        getattr(session, 'gameplay_item_set_evaluation', None), 'modifiers', (),
+    )))
+    socket_modifiers = () if in_battleground_session else tuple(
         modifier
         for modifier in getattr(
             getattr(session, 'gameplay_socket_effect_evaluation', None),

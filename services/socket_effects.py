@@ -9,6 +9,7 @@ from dso_server.protocol.gameplay_protocol import (
 
 from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
+from dso_server.gameplay.battleground_effects import in_battleground
 
 TRIGGERED_JEWEL_PROC_COOLDOWN_SECONDS = 2.0
 
@@ -346,6 +347,8 @@ class SocketEffectService:
         if not occurrences:
             return ()
         empty_results = tuple(() for _ in occurrences)
+        if in_battleground(s):
+            return empty_results
         if _depth > 2:
             return empty_results
         # The same accepted block/pickup/health transition also belongs to

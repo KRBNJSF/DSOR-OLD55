@@ -18,6 +18,7 @@ from dso_server.services.presence_movement import (
     remote_player_relay_allowed,
 )
 from dso_server.services.pvp_team_identity import battleground_team_for_map
+from dso_server.gameplay.battleground_effects import in_battleground
 
 GROUP_XP_PROXIMITY_RADIUS = 20.0
 GROUP_XP_PER_NEARBY_MEMBER = 0.5
@@ -1707,6 +1708,37 @@ class PresenceService:
                 CharacterService._send_combat_resolution(
                     viewer, mapped, label="pvp-player-hit",
                     include_item_set_procs=False,
+                )
+            if resolution.killed and target_session is not None and in_battleground(
+                target_session
+            ):
+                match = target_session.gameplay_match
+                source_actor_id = int(
+                    resolution.source_actor_id
+                    if resolution.source_actor_id is not None
+                    else resolution.attacker_actor_id
+                )
+                killer = next((
+                    candidate
+                    for candidate in (session, *peers)
+                    if getattr(candidate, "gameplay_match", None) is match
+                    and int(
+                        getattr(candidate, "gameplay_remote_actor_id", 0)
+                        or (
+                            CharacterService._remote_actor_id(
+                                candidate.gameplay_character.character_id
+                            )
+                            if getattr(candidate, "gameplay_character", None)
+                            is not None else 0
+                        )
+                    ) == source_actor_id
+                ), None)
+                # The combat-side callback normally reports this too, but it
+                # may be absent on a rebound arena session. Match scoring is
+                # idempotent per victim and round, so report here as a reliable
+                # fallback after delivering the lethal hit to nearby clients.
+                CharacterService._report_match_kill(
+                    self, killer, target_session,
                 )
             return None
         if isinstance(event, tuple) and event[0] == "world_loot_picked":

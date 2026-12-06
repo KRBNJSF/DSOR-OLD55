@@ -8785,11 +8785,16 @@ class LocalCombatState:
                         and arguments[0].casefold() != "addle"
                     ):
                         continue
+                    # Keep the ActorStatusEffect parameters when resolving an
+                    # added aura. They can carry ActorVariable values into
+                    # the aura and its receiver effects (for example, the
+                    # 20% resource regeneration on Group Momentum).
+                    aura_spec = ",".join(arguments[1:])
                     aura_values = self._load_victim_status_effects(
-                        database, aura_id, default_trigger="immediate"
+                        database, aura_spec, default_trigger="immediate"
                     )
                     receiver_effects = list(
-                        self._load_location_aura_effects(database, aura_id)
+                        self._load_location_aura_effects(database, aura_spec)
                     )
                     if not aura_values:
                         continue

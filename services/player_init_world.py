@@ -74,6 +74,13 @@ from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
 from dso_server.gameplay.stickerbook_state import (
     release225_mount_quickbar_resources,
 )
+from dso_server.gameplay.battleground_effects import (
+    battleground_base_stats_inventory,
+    group_talent_status_effect_ids,
+    item_set_program_instances,
+    socket_status_effect_ids,
+    suppressed_talent_effect_instances,
+)
 
 
 _INIT_SKIP_ENV = "DSO_INIT_SKIP_COMMANDS"
@@ -1349,11 +1356,49 @@ class PlayerInitializationWorldService:
             "achievements",
             lambda: CharacterService._achievement_init_info(self, s),
         )
+        battleground_init = CharacterService._entering_battleground(
+            self, s, state.gameplay_map,
+        )
+        init_inventory = (
+            battleground_base_stats_inventory(state.inventory)
+            if battleground_init else state.inventory
+        )
+        with s.flow_lock:
+            persistent_effect_entries = tuple(
+                sorted(s.gameplay_persistent_status_effects.items())
+            )
+            item_set_effect_entries = tuple(
+                sorted(s.gameplay_item_set_effects.items())
+            )
+            socket_effect_entries = tuple(
+                sorted(s.gameplay_socket_effects.items())
+            )
+        if battleground_init:
+            suppressed_instances = suppressed_talent_effect_instances(s)
+            set_program_instances = item_set_program_instances(s)
+            group_effect_ids = group_talent_status_effect_ids(s)
+            socket_effect_ids = socket_status_effect_ids(s)
+            persistent_status_effects = tuple(
+                entry
+                for instance_id, entry in persistent_effect_entries
+                if int(instance_id) not in suppressed_instances
+                and int(instance_id) not in set_program_instances
+                and int(getattr(entry, "effect_id", -1))
+                    not in group_effect_ids
+                and int(getattr(entry, "effect_id", -1))
+                    not in socket_effect_ids
+            )
+        else:
+            persistent_status_effects = (
+                tuple(entry for _instance_id, entry in persistent_effect_entries)
+                + tuple(entry for _instance_id, entry in item_set_effect_entries)
+                + tuple(entry for _instance_id, entry in socket_effect_entries)
+            )
         commands = list(phase(
             "assemble",
             lambda: build_local_player_init_commands(
                 state.new_player,
-                state.inventory,
+                init_inventory,
                 map_commands,
                 exit_info=world.exit_info,
                 event_bound_exit_guids=world.event_bound_exit_guids,
@@ -1386,22 +1431,7 @@ class PlayerInitializationWorldService:
                 )),
                 # Replay earned progress and the original completion stamps.
                 achievements=achievements,
-                persistent_status_effects=(
-                    tuple(
-                        s.gameplay_persistent_status_effects[key]
-                        for key in sorted(
-                            s.gameplay_persistent_status_effects
-                        )
-                    )
-                    + tuple(
-                        s.gameplay_item_set_effects[key]
-                        for key in sorted(s.gameplay_item_set_effects)
-                    )
-                    + tuple(
-                        s.gameplay_socket_effects[key]
-                        for key in sorted(s.gameplay_socket_effects)
-                    )
-                ),
+                persistent_status_effects=persistent_status_effects,
                 talent_categories=state.talent_categories,
                 talent_category_points=state.talent_category_points,
                 unlocked_skill_presets=0,

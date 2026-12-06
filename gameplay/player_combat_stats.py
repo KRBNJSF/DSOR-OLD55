@@ -30,6 +30,7 @@ import time
 from dso_server.runtime import resident_content
 from dso_server.protocol.inventory_codec import active_equipment_slots
 from dso_server.gameplay.item_random import deterministic_base_enchantment_rolls
+from dso_server.gameplay.battleground_effects import in_battleground
 
 
 @dataclass(frozen=True)
@@ -1638,6 +1639,8 @@ def _scaled_concrete_enchantment_instruction(
 def _item_instructions(
     database: StaticPlayerCombatDatabase,
     item,
+    *,
+    include_socketed_stats: bool = True,
 ) -> tuple[_Instruction, ...]:
     definition = database.items.get(str(item.template_id))
     if definition is None:
@@ -1739,10 +1742,14 @@ def _item_instructions(
             )
             for modifier in enchantment.modifiers
         )
-    for socket_template_id in (
-        *getattr(item, "socketed_templates", ()),
-        *getattr(item, "socketed_runes", ()),
-    ):
+    socket_template_ids = (
+        (
+            *getattr(item, "socketed_templates", ()),
+            *getattr(item, "socketed_runes", ()),
+        )
+        if include_socketed_stats else ()
+    )
+    for socket_template_id in socket_template_ids:
         socket_id = str(socket_template_id or "")
         socket = database.items.get(socket_id)
         if socket is None:
@@ -1790,6 +1797,8 @@ _ITEM_INSTRUCTION_DATABASES_MAXIMUM = 4
 def _cached_item_instructions(
     database: StaticPlayerCombatDatabase,
     item,
+    *,
+    include_socketed_stats: bool = True,
 ) -> tuple[_Instruction, ...]:
     """``_item_instructions`` for an item, computed once per item state.
 
@@ -1801,7 +1810,10 @@ def _cached_item_instructions(
     """
 
     database_key = id(database)
-    item_key = _combat_item_signature(item, ())[2:]
+    item_key = (
+        *_combat_item_signature(item, ())[2:],
+        bool(include_socketed_stats),
+    )
 
     def entries_locked():
         stored = _ITEM_INSTRUCTION_CACHE.get(database_key)
@@ -1818,7 +1830,9 @@ def _cached_item_instructions(
         if cached is not None:
             entries.move_to_end(item_key)
             return cached
-    instructions = _item_instructions(database, item)
+    instructions = _item_instructions(
+        database, item, include_socketed_stats=include_socketed_stats,
+    )
     with _ITEM_INSTRUCTION_CACHE_LOCK:
         entries = entries_locked()
         entries[item_key] = instructions
@@ -1892,6 +1906,7 @@ def _calculate_vitality(
     instructions: tuple[_Instruction, ...],
     variables: dict[str, float],
     equipped_item_health: float = 0.0,
+    include_relative_health: bool = True,
 ) -> tuple[
     int, int, float, float, float, float, float, float, float
 ]:
@@ -1963,6 +1978,14 @@ def _calculate_vitality(
             else:
                 resource_absolute += amount
         elif operation == "relative":
+            # Battlegrounds use the client's arena sheet, which counts class
+            # base health plus the class-scaled absolute ItemHealthPoints of
+            # equipped gear only. Relative health bonuses (item enchantments
+            # and global MaxHealthPoints lines) are omitted there; counting
+            # them made the arena pool exceed the client's own maximum, so the
+            # HUD showed current health above max.
+            if not include_relative_health:
+                continue
             # The Shadow Soul set's advertised +20% Maximum Health is a
             # final health multiplier. Keep it separate from ordinary
             # relative health bonuses, which are additive against the base
@@ -2525,6 +2548,8 @@ def calculate_player_combat_stats(
     modifier_sources: tuple[object, ...] = (),
     cache_owner=None,
     movement_contexts: tuple[str, ...] = (),
+    include_socketed_stats: bool | None = None,
+    include_status_health_bonuses: bool | None = None,
 ) -> PlayerCombatStats:
     """Calculate and structurally cache a player's current combat snapshot.
 
@@ -2537,6 +2562,12 @@ def calculate_player_combat_stats(
     invalidation hooks.
     """
 
+    if include_socketed_stats is None:
+        include_socketed_stats = not in_battleground(cache_owner)
+    include_socketed_stats = bool(include_socketed_stats)
+    if include_status_health_bonuses is None:
+        include_status_health_bonuses = not in_battleground(cache_owner)
+    include_status_health_bonuses = bool(include_status_health_bonuses)
     sources = tuple(modifier_sources)
     movement_contexts = tuple(sorted({
         str(context).casefold() for context in movement_contexts if context
@@ -2562,6 +2593,10 @@ def calculate_player_combat_stats(
                 inventory=inventory,
                 modifier_sources=sources,
                 movement_contexts=movement_contexts,
+                include_socketed_stats=include_socketed_stats,
+                include_status_health_bonuses=(
+                    include_status_health_bonuses
+                ),
             )
 
     database = prime_player_combat_database(database_path)
@@ -2576,6 +2611,8 @@ def calculate_player_combat_stats(
             for source in sources
         ),
         movement_contexts,
+        include_socketed_stats,
+        include_status_health_bonuses,
     )
     with _player_combat_stats_cache_lock:
         cached = _player_combat_stats_cache.get(cache_key)
@@ -2589,6 +2626,8 @@ def calculate_player_combat_stats(
         inventory=inventory,
         modifier_sources=sources,
         movement_contexts=movement_contexts,
+        include_socketed_stats=include_socketed_stats,
+        include_status_health_bonuses=include_status_health_bonuses,
     )
     with _player_combat_stats_cache_lock:
         existing = _player_combat_stats_cache.get(cache_key)
@@ -2610,6 +2649,8 @@ def _calculate_owner_player_combat_stats(
     inventory,
     modifier_sources: tuple[object, ...],
     movement_contexts: tuple[str, ...],
+    include_socketed_stats: bool,
+    include_status_health_bonuses: bool,
 ) -> PlayerCombatStats:
     """Resolve one session snapshot without structural work on cache hits."""
 
@@ -2660,6 +2701,8 @@ def _calculate_owner_player_combat_stats(
             max(1, int(level)),
             source_signature,
             movement_contexts,
+            bool(include_socketed_stats),
+            bool(include_status_health_bonuses),
         )
         cached = cache.entries.get(cache_key)
         if cached is not None:
@@ -2682,6 +2725,8 @@ def _calculate_owner_player_combat_stats(
         inventory=inventory,
         modifier_sources=modifier_sources,
         movement_contexts=movement_contexts,
+        include_socketed_stats=include_socketed_stats,
+        include_status_health_bonuses=include_status_health_bonuses,
     )
 
     with cache.lock:
@@ -2932,6 +2977,8 @@ def _calculate_player_combat_stats(
     inventory,
     modifier_sources: tuple[object, ...] = (),
     movement_contexts: tuple[str, ...] = (),
+    include_socketed_stats: bool = True,
+    include_status_health_bonuses: bool = True,
 ) -> PlayerCombatStats:
     """Uncached implementation for one immutable structural snapshot."""
 
@@ -3060,7 +3107,10 @@ def _calculate_player_combat_stats(
     all_item_instructions = []
     item_instruction_groups = []
     for item, definition in equipped:
-        instructions = _cached_item_instructions(database, item)
+        instructions = _cached_item_instructions(
+            database, item,
+            include_socketed_stats=include_socketed_stats,
+        )
         item_instruction_groups.append((item, definition, instructions))
         all_item_instructions.extend(instructions)
 
@@ -3072,6 +3122,20 @@ def _calculate_player_combat_stats(
     combined = tuple(all_item_instructions) + active_instructions
     variables = _apply_variable_programs(
         combined, database.actor_variables
+    )
+    vitality_instructions = (
+        tuple(all_item_instructions)
+        if not include_status_health_bonuses else combined
+    )
+    # Status effects can write ActorVariables that an item's HP expression
+    # reads. Resolve vitality variables from the same source set as vitality
+    # modifiers, otherwise Wisdom/Group can still change HP indirectly after
+    # their MaxHealthPoints instruction has been removed.
+    vitality_variables = (
+        _apply_variable_programs(
+            vitality_instructions, database.actor_variables,
+        )
+        if not include_status_health_bonuses else variables
     )
     movement = _calculate_movement(
         database, class_name, combined, variables,
@@ -3152,7 +3216,7 @@ def _calculate_player_combat_stats(
                         item_block_absolute += value
                 continue
             if modifier_kind == "itemhealthpoints":
-                amount = _resolved_range(instruction, variables)
+                amount = _resolved_range(instruction, vitality_variables)
                 if amount is None:
                     continue
                 value = sum(amount) / 2.0
@@ -3162,7 +3226,8 @@ def _calculate_player_combat_stats(
                     else "absolute"
                 )
                 if operation == "relative":
-                    item_health_relative += value
+                    if include_status_health_bonuses:
+                        item_health_relative += value
                 else:
                     if any(
                         str(argument).casefold() == "useclasshitpoints"
@@ -3482,9 +3547,10 @@ def _calculate_player_combat_stats(
         database,
         class_name=class_name,
         level=level,
-        instructions=combined,
-        variables=variables,
+        instructions=vitality_instructions,
+        variables=vitality_variables,
         equipped_item_health=equipped_item_health,
+        include_relative_health=include_status_health_bonuses,
     )
     (
         armor_rating,

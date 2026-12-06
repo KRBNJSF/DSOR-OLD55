@@ -11,6 +11,7 @@ from dso_server.protocol.commerce_protocol import InventoryFullError
 from dso_server.protocol.gameplay_protocol import inventory_full_message
 from dso_server.protocol.gem_protocol import ITEM_INFO_COMMAND
 from dso_server.protocol.membership_protocol import session_membership_is_active
+from dso_server.gameplay.battleground_effects import in_battleground
 
 
 class InventoryMapService:
@@ -25,6 +26,31 @@ class InventoryMapService:
         if character is not None:
             return int(CharacterService._remote_actor_id(character.character_id))
         return LOCAL_PLAYER_ACTOR_ID
+
+    @staticmethod
+    def _suppress_battleground_bonus_transitions(
+            s: Session, item_set_transition=None,
+            socket_effect_transition=None):
+        """Keep gear changes from restoring set or socket effects in arena."""
+
+        if not in_battleground(s):
+            return item_set_transition, socket_effect_transition
+
+        def empty_transition(transition):
+            if transition is None:
+                return None
+            return replace(
+                transition,
+                effects={},
+                status_effect=None,
+                added_keys=(),
+                removed_keys=(),
+            )
+
+        return (
+            empty_transition(item_set_transition),
+            empty_transition(socket_effect_transition),
+        )
 
 
     def _handle_inventory_sort(
@@ -846,6 +872,11 @@ class InventoryMapService:
                     f"0x{action.action:03x}: {exc}"
                 )
                 return
+            _item_set_transition, socket_effect_transition = (
+                CharacterService._suppress_battleground_bonus_transitions(
+                    s, socket_effect_transition=socket_effect_transition,
+                )
+            )
             with s.flow_lock:
                 s.gameplay_inventory = mutation.inventory
                 s.gameplay_next_item_id = next_item_id
@@ -884,6 +915,7 @@ class InventoryMapService:
                     else "gem-inserted"
                 ),
             )
+            CharacterService._send_battleground_base_item_updates(s)
             if (
                 socket_effect_transition is not None
                 and socket_effect_transition.status_effect is not None
@@ -1226,6 +1258,11 @@ class InventoryMapService:
                             ),
                         )
                     )
+                item_set_transition, socket_effect_transition = (
+                    CharacterService._suppress_battleground_bonus_transitions(
+                        s, item_set_transition, socket_effect_transition,
+                    )
+                )
                 commands = [
                     ServerCommand(
                         INVENTORY_INFO_COMMAND,
@@ -1309,6 +1346,7 @@ class InventoryMapService:
                 packet_bits,
                 label="equipment-snapshot",
             )
+            CharacterService._send_battleground_base_item_updates(s)
             from dso_server.services.item_set_programs import (
                 cleanse_unequipped_items, reconcile_item_set_programs,
             )

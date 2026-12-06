@@ -30,6 +30,13 @@ from dso_server.gameplay.player_skill_timing import reset_player_skill_timing
 from dso_server.gameplay.pvp_objectives import (
     battleground_banned_status_effect_ids,
 )
+from dso_server.gameplay.battleground_effects import (
+    group_talent_status_effect_ids,
+    in_battleground,
+    item_set_program_instances,
+    socket_status_effect_ids,
+    suppressed_talent_effect_instances,
+)
 
 from dso_server.gameplay.map_status_effects import (
     map_status_effect_definitions,
@@ -194,7 +201,7 @@ class BattlegroundService(BattlegroundObjectiveService):
         """
 
         match = getattr(s, "gameplay_match", None)
-        if match is None:
+        if not in_battleground(s):
             return
         banned_ids = battleground_banned_status_effect_ids(
             str(server.static_database_path), match.battleground_id,
@@ -229,6 +236,137 @@ class BattlegroundService(BattlegroundObjectiveService):
         CharacterService._send_battleground_status_effects(
             server, s, value, label="pvp-banned-status-groups",
         )
+        CharacterService._refresh_player_combat_vitals(
+            s, inventory_changed=False,
+        )
+
+    @staticmethod
+    def _suppress_battleground_item_bonuses(server, s: Session) -> None:
+        """Retire active item, Wisdom, and Group bonuses for this match."""
+
+        match = getattr(s, "gameplay_match", None)
+        if match is None:
+            return
+        group_effect_ids = group_talent_status_effect_ids(s)
+        with s.flow_lock:
+            talent_instances = suppressed_talent_effect_instances(s)
+            set_program_instances = item_set_program_instances(s)
+            socket_effect_ids = socket_status_effect_ids(s)
+
+            removed = {}
+            for instance_id, entry in tuple(
+                s.gameplay_persistent_status_effects.items()
+            ):
+                if (
+                    int(instance_id) not in talent_instances
+                    and int(getattr(entry, "effect_id", -1))
+                        not in group_effect_ids
+                ):
+                    continue
+                s.gameplay_persistent_status_effects.pop(instance_id, None)
+                s.gameplay_timed_status_effect_expiries.pop(
+                    instance_id, None,
+                )
+                removed[int(entry.field_04)] = entry
+            for effects in (
+                s.gameplay_item_set_effects,
+                s.gameplay_socket_effects,
+            ):
+                for instance_id, entry in tuple(effects.items()):
+                    effects.pop(instance_id, None)
+                    removed[int(entry.field_04)] = entry
+
+            for instance_id, (entry, _expires_at) in tuple(
+                s.gameplay_runtime_status_effects.items()
+            ):
+                if (
+                    int(instance_id) not in set_program_instances
+                    and int(getattr(entry, "effect_id", -1))
+                        not in socket_effect_ids
+                    and int(getattr(entry, "effect_id", -1))
+                        not in group_effect_ids
+                ):
+                    continue
+                s.gameplay_runtime_status_effects.pop(instance_id, None)
+                s.gameplay_item_set_programs.pop(instance_id, None)
+                removed[int(entry.field_04)] = entry
+
+            # Remove any already-running aura that a teammate applied before
+            # this player finished loading into the arena.
+            own_actor_id = int(
+                getattr(s, "gameplay_remote_actor_id", 0)
+                or CharacterService._pvp_player_actor_id(s)
+            )
+            own_team = getattr(s, "gameplay_match_team", None)
+            character_id = int(getattr(
+                getattr(s, "gameplay_character", None),
+                "character_id", 0,
+            ) or 0)
+            own_participant = next((
+                participant
+                for participant in tuple(getattr(match, "participants", ()))
+                if int(getattr(participant, "character_id", 0) or 0)
+                    == character_id
+            ), None)
+            own_party_id = int(getattr(
+                own_participant, "party_id", 0,
+            ) or 0)
+            teammate_actor_ids = {
+                int(getattr(participant, "actor_id", 0) or 0)
+                for participant in tuple(getattr(match, "participants", ()))
+                if (
+                    own_team is not None
+                    and int(getattr(participant, "team", -1))
+                        == int(own_team)
+                ) or (
+                    own_party_id
+                    and int(getattr(participant, "party_id", 0) or 0)
+                        == own_party_id
+                )
+            }
+            teammate_actor_ids.discard(0)
+            teammate_actor_ids.add(own_actor_id)
+            for key, (entry, _expires_at) in tuple(
+                s.gameplay_victim_status_effect_instances.items()
+            ):
+                if (
+                    int(key[0]) != own_actor_id
+                    or int(getattr(entry, "field_20", 0) or 0)
+                        not in teammate_actor_ids
+                ):
+                    continue
+                s.gameplay_victim_status_effect_instances.pop(key, None)
+                removed[int(entry.field_04)] = entry
+
+            removed_instance_ids = set(removed)
+            timers = []
+            for key, timer in tuple(s.gameplay_projectile_timers.items()):
+                if (
+                    isinstance(key, tuple)
+                    and any(
+                        isinstance(part, int)
+                        and int(part) in removed_instance_ids
+                        for part in key
+                    )
+                ):
+                    timers.append(timer)
+                    s.gameplay_projectile_timers.pop(key, None)
+            s.gameplay_disabled_feature_cache = None
+            s.gameplay_group_aura_modifier_sources = ()
+            s._gameplay_group_aura_source_cache = None
+
+        for timer in timers:
+            timer.cancel()
+        if removed:
+            value = StatusEffect(False, tuple(replace(
+                entry, has_details=False, values=(), field_25=False,
+                field_39=False, field_38=False, field_3c=0xFF,
+                shape_values=(),
+            ) for entry in removed.values()))
+            CharacterService._send_battleground_status_effects(
+                server, s, value, label="pvp-item-bonus-cleanse",
+            )
+        CharacterService._sync_group_aura_statuses(s)
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
         )
@@ -813,6 +951,8 @@ class BattlegroundService(BattlegroundObjectiveService):
             resource = combat.player_resource.get(actor_id, [0.0])[0]
         with s.flow_lock:
             s.gameplay_death_pending = False
+            s.gameplay_death_dialog_sent = False
+            s.gameplay_respawn_in_progress = False
             inventory = s.gameplay_inventory
             if inventory is not None:
                 inventory.health_points = float(current_health)
@@ -820,12 +960,12 @@ class BattlegroundService(BattlegroundObjectiveService):
             s,
             encode_actor_stats_update_batch(
                 ActorStatsUpdate(current_health, resource),
-                actor_id=LOCAL_PLAYER_ACTOR_ID,
+                actor_id=actor_id,
             ),
             label="pvp-round-restore",
         )
         server._send_pvp(
-            s, encode_revive(actor_id=LOCAL_PLAYER_ACTOR_ID),
+            s, encode_revive(actor_id=actor_id),
             label="pvp-round-revive",
         )
         if s.gameplay_presence_callback is not None and s.gameplay_spawn_position is not None:

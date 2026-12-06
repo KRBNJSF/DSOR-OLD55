@@ -570,6 +570,16 @@ class CombatResolutionService:
                 )
             )
             mode = _silent_vitals_mode()
+            if mode == "stats":
+                # ActorStatsUpdate carries current HP but has no maximum-HP
+                # field. In arena, the client must receive the silent Hit
+                # snapshot after bonuses are stripped, or its HUD keeps the
+                # pre-arena maximum from the character sheet.
+                from dso_server.gameplay.battleground_effects import (
+                    in_battleground,
+                )
+                if in_battleground(s):
+                    mode = "hit0"
             changed = _note_published_vitals(
                 s,
                 current_health=current_health,
@@ -1282,6 +1292,9 @@ class CombatResolutionService:
         aligned with the modified skill column.
         """
 
+        from dso_server.gameplay.battleground_effects import in_battleground
+        if in_battleground(s):
+            return None
         return with_set_socket_overrides(
             getattr(s, "gameplay_item_set_evaluation", None),
             getattr(
@@ -1294,6 +1307,9 @@ class CombatResolutionService:
     def _item_set_procs_for_skill(s: Session, skill_index: int) -> dict:
         """Resolve this session's set procs for one cast skill, by target."""
 
+        from dso_server.gameplay.battleground_effects import in_battleground
+        if in_battleground(s):
+            return {}
         evaluation = CharacterService._socketed_item_set_evaluation(s)
         combat_state = getattr(s, "gameplay_combat_state", None)
         if evaluation is None or combat_state is None:
@@ -1337,6 +1353,9 @@ class CombatResolutionService:
         the active set evaluation instead of being limited to hit/kill.
         """
 
+        from dso_server.gameplay.battleground_effects import in_battleground
+        if in_battleground(s):
+            return ()
         evaluation = getattr(s, "gameplay_item_set_evaluation", None)
         combat_state = getattr(s, "gameplay_combat_state", None)
         if combat_state is None:
@@ -2751,7 +2770,11 @@ class CombatResolutionService:
                 CharacterService._apply_caster_hosted_hit_effects(
                     s, (replace(pvp_res, victim_status_effects=pvp_effects),)
                 )
-        if target_tokens.intersection({"allies", "creator"}):
+        from dso_server.gameplay.battleground_effects import in_battleground
+        if (
+            target_tokens.intersection({"allies", "creator"})
+            and not in_battleground(s)
+        ):
             callback = s.gameplay_presence_callback
             target_rows = (
                 callback(s, ("combat_targets",)) or ()
@@ -3090,6 +3113,18 @@ class CombatResolutionService:
             definitions = tuple(
                 definition for definition in definitions
                 if int(definition.effect_id) not in banned_effect_ids
+            )
+            if not definitions:
+                return
+        from dso_server.gameplay.battleground_effects import in_battleground
+        if in_battleground(s):
+            from dso_server.gameplay.battleground_effects import (
+                group_talent_status_effect_ids,
+            )
+            group_effect_ids = group_talent_status_effect_ids(s)
+            definitions = tuple(
+                definition for definition in definitions
+                if int(definition.effect_id) not in group_effect_ids
             )
             if not definitions:
                 return
