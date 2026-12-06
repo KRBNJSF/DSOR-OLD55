@@ -466,6 +466,10 @@ _FORCE_ANNOUNCE_EVENT_ACTORS = frozenset({
     "a0001_champion_undead_mage_01",
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03",
     "f4203_boss_06_ram",
+    # Stonekeep's Demonic Miller is spawned by a map-local quest wave. Make
+    # it targetable for every viewer of the shared instance, even when they
+    # are outside the ordinary monster visibility radius at spawn time.
+    "pw007_01_leader_undead_mage_heroic",
     # The Dojo's one-second controller is a DB4-authored actor. Publish it
     # immediately so its scripted lifetime and wave incident have an owner.
     "e_dra_03_dojo_wave_spawner_01",

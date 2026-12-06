@@ -107,6 +107,16 @@ _QUEST_DROP_CHANCE_OVERRIDES = MappingProxyType({
     ): 1.0,
 })
 
+# Stonekeep's mill interaction removes the shared prop and starts the Miller
+# wave. The decoded client task omits group credit, which leaves the other
+# participants on a prop that no longer exists in their shared instance.
+_GROUP_TASK_OVERRIDES = frozenset({
+    (
+        "pw007-pw008-pw009-n-re",
+        "pw007-pw008-pw009-interact-01",
+    ),
+})
+
 
 def explore_trigger_for_task(
     quest: "QuestDefinition", task: "TaskDefinition",
@@ -569,7 +579,12 @@ def _parse_task(
         switches=MappingProxyType(switches),
         dialogs=MappingProxyType(dialogs),
         clear_regions=MappingProxyType(clear_regions),
-        group=_bool(element.get("group")),
+        group=(
+            _bool(element.get("group"))
+            or (
+                str(quest_id).casefold(), title.casefold(),
+            ) in _GROUP_TASK_OVERRIDES
+        ),
         show_guidance=_bool(element.get("showGuidance")),
         switch_definitions=switch_definitions,
         barters=tuple(
