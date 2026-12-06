@@ -20,7 +20,10 @@ from dso_server.runtime.context import *
 from dso_server.runtime.transport import Session
 from dso_server.persistence.static_schema_compat import LEGACY_HUB_MAPS
 from dso_server.services.player_init_state import PlayerInitializationState
-from dso_server.gameplay.local_map_state import load_local_item_spawn_points
+from dso_server.gameplay.local_map_state import (
+    KINGSCITY_MAP_ID,
+    load_local_item_spawn_points,
+)
 from dso_server.gameplay.moon_attire import MOON_ATTIRE_BY_PRODUCT
 from dso_server.gameplay.dragan_state import (
     dragan_secret_portal_target_flag,
@@ -1125,7 +1128,15 @@ class PlayerInitializationWorldService:
                     CharacterService._ocp_booking_notification(guid, reward)
                 )
         notifications = tuple(pending_attire_notices)
-        if DAILY_LOGIN_REWARDS_ENABLED and daily_day is not None:
+        # Keep the login reward popup pending while a new character is in the
+        # tutorial. The client presents it as soon as the player reaches
+        # Grimford (Kingscity) after completing the tutorial.
+        if (
+            DAILY_LOGIN_REWARDS_ENABLED
+            and daily_day is not None
+            and str(state.gameplay_map or "").casefold()
+            == KINGSCITY_MAP_ID.casefold()
+        ):
             notifications += (
                 make_notification_entry(
                     DAILY_LOGIN_NOTIFICATION_KIND,
