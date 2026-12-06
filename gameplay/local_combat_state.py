@@ -227,11 +227,15 @@ def parse_disabled_actor_features(encoded: str) -> frozenset[str]:
 
 
 MONSTER_STOP_DISTANCE = 1.75
-# DSO_BOSS_BASIC_ATTACK_ROTATION=1: a boss with a close basic hit keeps it in
-# rotation and casts a ready special only every third choice (the xm1rth
-# fork's tuning). Off, a ready special goes first, as for every monster.
+# Keep mobile monster attacks at least 1.5 seconds apart. Authored skill
+# recovery can extend this, but short or missing template intervals must not
+# make mobs and bosses attack several times per second.
+MIN_MONSTER_ATTACK_INTERVAL_SECONDS = 1.5
+# A boss with a close basic hit keeps it in rotation and casts a ready special
+# only every third choice (the xm1rth fork's tuning). This is the default;
+# DSO_BOSS_BASIC_ATTACK_ROTATION=0 restores special-first selection.
 BOSS_BASIC_ATTACK_ROTATION = os.getenv(
-    "DSO_BOSS_BASIC_ATTACK_ROTATION", "0"
+    "DSO_BOSS_BASIC_ATTACK_ROTATION", "1"
 ).strip().lower() in {"1", "true", "yes"}
 KHALYS_BASIC_ATTACK_TEMPLATES = frozenset({
     "a0404_normal_boss_cultistleader",
@@ -17491,14 +17495,17 @@ class LocalCombatState:
             )
             if definition is None:
                 continue
-            # The previous cast owns the recovery lock checked above. Using
-            # the newly selected skill's duration here starves long specials:
-            # every intervening basic hit restarts the interval they require.
-            minimum_attack_interval = 0.1
-            if not is_boss:
-                minimum_attack_interval = max(
-                    minimum_attack_interval, monster.attack_interval
-                )
+            # The previous cast owns its animation recovery lock above. Keep
+            # the template's normal cadence too, with a 1.5-second floor for
+            # mobs and bosses. Fixed-lane hazards retain their authored rate.
+            minimum_attack_interval = max(
+                (
+                    0.1
+                    if fixed_lane
+                    else MIN_MONSTER_ATTACK_INTERVAL_SECONDS
+                ),
+                monster.attack_interval,
+            )
             if (
                 current_time - self.last_monster_attack_at[actor_id]
                 + 1e-9
@@ -18115,16 +18122,26 @@ class LocalCombatState:
         if monster and monster.template_id == "boss_herald":
             specials = tuple(sorted(specials, key=lambda skill: ready_at.get(skill.resource_id, 0.0)))
 
-        available_basic_melees = tuple(
+        available_close_melees = tuple(
             definition
-            for definition in basic_melees
-            if definition in usable
+            for definition in usable
+            if (
+                (not is_boss or basic_attack_rotation)
+                and (
+                    self._is_close_monster_melee(definition)
+                    or (
+                        not is_boss
+                        and is_melee_primary
+                        and definition is primary
+                    )
+                )
+            )
         )
-        if available_basic_melees:
-            # Reserve every third boss attack selection for a ready special,
-            # while keeping a close basic hit in the rotation even when its
-            # authored cooldown would otherwise leave only ranged abilities.
-            if specials and skill_cursor % 3 == 2:
+        if available_close_melees:
+            # In melee range, mobs use an available close melee before their
+            # ranged skills. Bosses can keep one ready special every third
+            # choice while still using their close basic hit in the rotation.
+            if basic_attack_rotation and specials and skill_cursor % 3 == 2:
                 special = min(
                     specials,
                     key=lambda skill: ready_at.get(
@@ -18133,7 +18150,7 @@ class LocalCombatState:
                 )
                 return special
             return min(
-                available_basic_melees,
+                available_close_melees,
                 key=lambda skill: (
                     skill.cooldown,
                     max(skill.attack_range, skill.hit_range),
@@ -18177,7 +18194,7 @@ class LocalCombatState:
         )
 
     @staticmethod
-    def _is_basic_monster_melee(
+    def _is_close_monster_melee(
         definition: MonsterAttackDefinition,
     ) -> bool:
         """Whether this is a close, damaging, actor-targeted melee skill."""
@@ -18185,11 +18202,21 @@ class LocalCombatState:
         return (
             definition.command_id in {SKILL_COMMAND, TARGET_SKILL_COMMAND}
             and max(definition.attack_range, definition.hit_range) <= 12.0
-            and definition.cooldown <= 2.0
             and definition.damage_modifier > 0.0
             and not definition.self_buff
             and not definition.summon_template
             and not definition.status_summon
+        )
+
+    @staticmethod
+    def _is_basic_monster_melee(
+        definition: MonsterAttackDefinition,
+    ) -> bool:
+        """Whether a close melee is fast enough for the boss basic rotation."""
+
+        return (
+            LocalCombatState._is_close_monster_melee(definition)
+            and definition.cooldown <= 2.0
         )
 
     @staticmethod
