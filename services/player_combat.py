@@ -1016,6 +1016,7 @@ class PlayerCombatService(PlayerCastTimingService):
         modifier_effect_ids = ()
         player_damage_range = (0.0, 0.0)
         player_pvp_damage_range = (0.0, 0.0)
+        player_durability = None
         player_critical_hit_chance = 0.0
         player_critical_damage_multiplier = 2.0
         player_boss_modifiers = ()
@@ -1106,6 +1107,11 @@ class PlayerCombatService(PlayerCastTimingService):
                 player_stats.maximum_damage,
             )
             player_pvp_damage_range = player_stats.pvp_damage_range
+            player_durability = (
+                int(player_stats.maximum_health),
+                float(player_stats.armor_rating),
+                tuple(player_stats.resistance_ratings),
+            )
             player_attack_speed = float(player_stats.attack_speed)
             player_critical_hit_chance = (
                 player_stats.critical_hit_chance
@@ -1408,6 +1414,7 @@ class PlayerCombatService(PlayerCastTimingService):
                             player_critical_damage_multiplier
                         ),
                         "boss_modifiers": player_boss_modifiers,
+                        "owner_durability": player_durability,
                     },
                 )
                 summon_timer.daemon = True

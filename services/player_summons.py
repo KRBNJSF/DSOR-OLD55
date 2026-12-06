@@ -141,7 +141,10 @@ class PlayerSummonService:
             pvp_damage_range: tuple[float, float] | None = None,
             critical_hit_chance: float = 0.0,
             critical_damage_multiplier: float = 2.0,
-            boss_modifiers: tuple[object, ...] = ()) -> None:
+            boss_modifiers: tuple[object, ...] = (),
+            owner_durability: (
+                tuple[int, float, tuple[tuple[str, float], ...]] | None
+            ) = None) -> None:
         """Materialize a delayed friendly construction from a ShiftedSkill."""
 
         now = time.perf_counter()
@@ -188,6 +191,7 @@ class PlayerSummonService:
                 critical_hit_chance=critical_hit_chance,
                 critical_damage_multiplier=critical_damage_multiplier,
                 boss_modifiers=boss_modifiers,
+                owner_durability=owner_durability,
                 modifier_sources=modifier_sources,
                 now=now,
             )

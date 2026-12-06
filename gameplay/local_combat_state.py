@@ -7292,6 +7292,9 @@ class LocalCombatState:
         critical_damage_multiplier: float = 2.0,
         boss_modifiers: tuple[object, ...] = (),
         modifier_sources: tuple[object, ...] = (),
+        owner_durability: (
+            tuple[int, float, tuple[tuple[str, float], ...]] | None
+        ) = None,
         now: float | None = None,
     ) -> PlayerSummonSpawn:
         """Create friendly summon actors and enforce the authored category cap."""
@@ -7393,6 +7396,53 @@ class LocalCombatState:
                 owner_actor_id=owner_actor_id,
                 instance_id=initial_aura_instance_id,
             )
+            if owner_durability is not None and (
+                "arcanemanifestation"
+                in str(definition.skill_resource_id).casefold()
+                or str(definition.monster_template_id).casefold().startswith(
+                    "mage_guardian"
+                )
+            ):
+                # The Mage Guardian inherits its owner's defensive baseline.
+                # Mighty Guardian's authored aura then doubles HP and adds
+                # its armor/resistance bonuses on top of these values.
+                owner_health, owner_armor, owner_resistances = owner_durability
+                resistance_ratings = {
+                    str(name).casefold(): max(0.0, float(value))
+                    for name, value in owner_resistances
+                }
+                inherited_stats = {
+                    2: float(max(1, int(owner_health))),
+                    20: max(0.0, float(owner_armor)),
+                    21: resistance_ratings.get("fire", 0.0),
+                    22: resistance_ratings.get("ice", 0.0),
+                    23: resistance_ratings.get("lightning", 0.0),
+                    24: resistance_ratings.get("poison", 0.0),
+                    25: resistance_ratings.get("darkmagic", 0.0),
+                }
+                commands = []
+                for command in spawn_group.spawn_batch.commands:
+                    if isinstance(command, NewMonsterServerCommand):
+                        monster = command.value
+                        monster = replace(
+                            monster,
+                            stats=tuple(
+                                replace(stat, value=inherited_stats[stat.kind])
+                                if stat.kind in inherited_stats else stat
+                                for stat in monster.stats
+                            ),
+                            field_88=max(1, int(owner_health)),
+                            field_90=max(1, int(owner_health)),
+                        )
+                        command = replace(command, value=monster)
+                    commands.append(command)
+                spawn_group = replace(
+                    spawn_group,
+                    spawn_batch=replace(
+                        spawn_group.spawn_batch,
+                        commands=tuple(commands),
+                    ),
+                )
             expires_at = (
                 current_time + definition.lifetime_seconds
                 if definition.lifetime_seconds > 0.0
