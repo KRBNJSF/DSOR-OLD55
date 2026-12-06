@@ -219,6 +219,11 @@ MERCENARY_EQUIPMENT_CATEGORIES = frozenset((
     'MercenaryJewelry',
 ))
 BASE_WISDOM_DROP_CHANCE = 0.12
+# The R225 client describes common Yarn as a possible reward from worthy
+# opponents starting at level 30. Keep its server base chance separate from
+# the CMS multiplier so administrators can tune it per map/difficulty.
+BASE_COMMON_YARN_DROP_CHANCE = 0.05
+COMMON_YARN_ITEM_TEMPLATE = "ingredient_backitem_common"
 # CMS-editable Possible Rewards drop rates. ``possible_reward_rates`` returns
 # probabilities (0..1) and is consumed by the loot generator; until a config is
 # saved the defaults below are used. 100 == "use the authored chance as-is".
@@ -3642,6 +3647,44 @@ def generate_monster_loot(
                     != FULL_MOON_VARGULF_CLAW_ITEM_ID.casefold()
                 ]
                 specifications.append((claw_definition, 1, 1, "", 0))
+
+        # Common Yarn is a global Possible Reward in the R225 item catalog,
+        # but unlike map-owned event ingredients it has no server-side loot
+        # list. Its static MinDropLevel is the eligibility gate; the CMS rate
+        # and item-find bonus tune the server's per-kill chance.
+        yarn_row = database.items_by_id.get(COMMON_YARN_ITEM_TEMPLATE)
+        yarn_min_level = _positive_level(
+            yarn_row.get("MinDropLevel") if yarn_row else None,
+            30,
+        )
+        if (
+            yarn_row is not None
+            and main_enabled
+            and profile.monster_level >= yarn_min_level
+            and (
+                force_drops
+                or generator.random() < min(
+                    1.0,
+                    BASE_COMMON_YARN_DROP_CHANCE
+                    * item_find_multiplier
+                    * reward_rates["ingredient"],
+                )
+            )
+        ):
+            specifications.append((
+                LootItemDefinition(
+                    COMMON_YARN_ITEM_TEMPLATE,
+                    str(yarn_row.get("ItemCategory") or "IngredientItem"),
+                    str(yarn_row.get("AutoPickUp") or "None"),
+                    "0",
+                    "0",
+                    "",
+                ),
+                1,
+                max(1, _positive_level(yarn_row.get("RequiredLevel"), 1)),
+                "",
+                0,
+            ))
 
         positions = _scatter_positions(
             position,
