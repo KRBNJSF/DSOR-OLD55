@@ -36,8 +36,8 @@ _BOSS_SELECTOR_MAPS = {"e_bgh_boss_all"}
 APPROACH_BOSS_MAPS = frozenset({"a0407_boss", "c2310_boss", "a0404_culttower03"})
 
 # Parallel World maps use the generic ``boss_*`` actor templates, several of
-# which start directly in Idle. These authored map variants share the model
-# but retain the entrance state and startup duration used by the client.
+# which start directly in Idle. Try the authored entrance variants when they
+# can also play the combat template's skills.
 PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS = {
     "pw003_grimmag_01_boss": "pw003_02_boss_grimmag_heroic",
     "pw006_arachna_01_boss": "a0503_g_miniboss_02_witch_q_FoulArtefact05",
@@ -67,7 +67,7 @@ def is_boss_rank(rank: str) -> bool:
 def boss_entrance_presentation(
     static_database_path: str | Path, template_id: str, *, map_id: str = "",
 ) -> tuple[str, float]:
-    """Keep scaling combat stats while using the authored entrance model."""
+    """Use an entrance template only if it can play the boss's skills."""
 
     visual_id = str(template_id)
     visual_id = PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS.get(
@@ -83,12 +83,25 @@ def boss_entrance_presentation(
         visual_id = visual_id.removesuffix("_scale")
     path = Path(static_database_path)
     with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as database:
-        row = database.execute(
-            "SELECT COALESCE(StartupDuration, 0), "
-            "COALESCE(StartAnimationState, '') "
-            "FROM _Template_Monster WHERE Id=?",
-            (visual_id,),
-        ).fetchone()
+        rows = {
+            resource: (duration, state, skills)
+            for resource, duration, state, skills in database.execute(
+                "SELECT Id, COALESCE(StartupDuration, 0), "
+                "COALESCE(StartAnimationState, ''), COALESCE(Skills, '') "
+                "FROM _Template_Monster WHERE Id IN (?, ?)",
+                (template_id, visual_id),
+            )
+        }
+    row = rows.get(visual_id)
+    combat_row = rows.get(template_id)
+    if visual_id != template_id and (
+        row is None
+        or combat_row is None
+        or not set(_skill_ids(combat_row[2])).issubset(_skill_ids(row[2]))
+    ):
+        # NewMonster selects the client's actual skill roster. A template
+        # with the same model but a different roster rejects the normal casts.
+        visual_id, row = template_id, combat_row
     duration = max(0.0, float(row[0])) if row else 0.0
     if row and "spawn" in str(row[1]).casefold().split(";"):
         # Medusa's authored Spawn state has no StartupDuration value. Keep a
