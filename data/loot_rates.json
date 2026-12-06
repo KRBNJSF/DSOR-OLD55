@@ -1,6 +1,6 @@
 {
   "defaults": {
-    "map_reward": 100.0,
+    "map_reward": 50.0,
     "unique_set": 100.0,
     "gem": 100.0,
     "rune": 100.0,

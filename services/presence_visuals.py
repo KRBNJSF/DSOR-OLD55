@@ -789,6 +789,58 @@ class PresenceVisualService:
                     int(source_actor_id),
                     context,
                 )
+            elif (
+                isinstance(skill, BulletSkill)
+                and geometry is not None
+                and int(geometry.impact_count) <= 1
+                and pending is not None
+                and combat is not None
+            ):
+                # Targetless player bullets are broadcast with only a ray.
+                # The remote client then runs the full authored BulletLifeTime
+                # even though the authoritative server already chose the one
+                # monster this non-piercing shot hits. Give it that endpoint
+                # so its visual dies at the same first impact as server damage.
+                with combat.lock:
+                    target_position = combat.monster_positions.get(
+                        int(pending.target_actor_id)
+                    )
+                if target_position is not None:
+                    playback = TargetBulletSkillServerCommand(
+                        TargetBulletSkill(
+                            skill_level=skill.skill_level,
+                            skill_index=skill.skill_index,
+                            aim_angle=skill.aim_angle,
+                            server_tick=skill.server_tick,
+                            cast_id=skill.cast_id,
+                            direction=skill.direction,
+                            variant=skill.variant,
+                            target_actor_id=int(pending.target_actor_id),
+                            target_positions=(
+                                combat.encounter.coordinate_frame.world_to_wire(
+                                    tuple(float(value) for value in target_position)
+                                ),
+                            ),
+                            derived_flag=skill.derived_flag,
+                        ),
+                        int(source_actor_id),
+                        context,
+                    )
+                else:
+                    playback = BulletSkillServerCommand(
+                        BulletSkillServer(
+                            skill.skill_level,
+                            skill.skill_index,
+                            skill.aim_angle,
+                            skill.server_tick,
+                            skill.cast_id,
+                            skill.direction,
+                            skill.variant,
+                            skill.derived_flag,
+                        ),
+                        int(source_actor_id),
+                        context,
+                    )
             else:
                 playback = BulletSkillServerCommand(
                     BulletSkillServer(

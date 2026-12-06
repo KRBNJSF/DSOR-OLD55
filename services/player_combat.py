@@ -618,28 +618,6 @@ class PlayerCombatService(PlayerCastTimingService):
             )
 
         phase.mark("essence spend")
-        # Relay the accepted cast before hit discovery and projectile planning.
-        # Remote clients can start its animation while the server resolves the
-        # authoritative impact.
-        if (
-            runtime_cast
-            and position is not None
-            and source_actor_id is not None
-            and s.gameplay_presence_callback is not None
-        ):
-            s.gameplay_presence_callback(
-                s,
-                (
-                    "player_bullet",
-                    client_skill,
-                    None,
-                    position,
-                    source_actor_id,
-                    tuple(modifier_effect_ids),
-                    float(skill_speed_multiplier),
-                ),
-            )
-        phase.mark("cast publish")
         # Never wait for the shared map-combat lock while owning the session
         # lock. Autosave, presence, and map retirement need flow_lock and can
         # independently be waiting for a combat snapshot.
@@ -757,6 +735,28 @@ class PlayerCombatService(PlayerCastTimingService):
                 pending_hits = ()
                 rejection = 'the gameplay combat state changed during cast'
         phase.mark("plan hits")
+        # Publish after the authoritative hit plan is available. Remote
+        # clients need the first impact target for one-hit projectiles; a
+        # direction-only replay makes their visual travel the full authored
+        # lifetime after the server has already stopped damage at that target.
+        if (
+            runtime_cast
+            and position is not None
+            and source_actor_id is not None
+            and s.gameplay_presence_callback is not None
+        ):
+            s.gameplay_presence_callback(
+                s,
+                (
+                    "player_bullet",
+                    client_skill,
+                    pending_hits[0] if pending_hits else None,
+                    position,
+                    source_actor_id,
+                    tuple(modifier_effect_ids),
+                    float(skill_speed_multiplier),
+                ),
+            )
         # Presence discovery re-enters the originating session while taking
         # its own snapshot.  Never invoke it under ``flow_lock``: doing so
         # deadlocked every PvP-enabled spatial summon (most visibly Tesla).

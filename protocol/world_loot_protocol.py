@@ -3648,6 +3648,140 @@ def generate_monster_loot(
                 ]
                 specifications.append((claw_definition, 1, 1, "", 0))
 
+        tutorial_weapon_item_template_id = ""
+        if tutorial_map:
+            # The tutorial uses a deliberately small reward set: common VC
+            # and only the authored level-1 gray equipment rewards. Drop-list
+            # IDs in the client DB do not carry
+            # their server-side contents, so resolve these three rewards from
+            # the local class/level eligible equipment templates.
+            specifications = [
+                specification for specification in specifications
+                if specification[0].template_id == "money_vc"
+            ]
+            if profile.loot_list_id and generator.random() <= min(
+                1.0, max(0.0, profile.drop_chance)
+            ):
+                amount = max(
+                    1,
+                    round(profile.monster_level * generator.uniform(2.5, 3.5)),
+                )
+                specifications.append((
+                    LootItemDefinition("money_vc", "Currency", "All", "0", "0", ""),
+                    amount, 1, "", 0,
+                ))
+
+            tutorial_template = str(template_id).casefold()
+            tutorial_slot = ""
+            if tutorial_template == "a0001_gen_anderworld_creature":
+                # This map's authored first generic creature receives the
+                # first fixed actor id (0x31000). Other copies keep the normal
+                # tutorial Common/money-only drop table.
+                first_tutorial_creature = (
+                    monster_actor_id is None
+                    or int(monster_actor_id) == 0x31000
+                )
+                if first_tutorial_creature:
+                    tutorial_slot = "weapon"
+            elif tutorial_template in {
+                "a0001_gen_anderworld_creature_1st_loot",
+                "a0001_gen_anderworld_creature_2nd_loot",
+            }:
+                tutorial_slot = "armor"
+            if tutorial_slot:
+                candidates = list(_eligible_equipment(database, class_name, 1))
+                if tutorial_slot == "weapon":
+                    tutorial_weapon_item_template_id = (
+                        TUTORIAL_WEAPON_TEMPLATE_BY_CLASS.get(
+                            str(class_name).casefold(), "",
+                        )
+                    )
+                    row = database.items_by_id.get(
+                        tutorial_weapon_item_template_id
+                    )
+                    if row is not None:
+                        definition = LootItemDefinition(
+                            template_id=tutorial_weapon_item_template_id,
+                            item_category=str(row.get("ItemCategory") or "Weapon"),
+                            auto_pick_up=str(row.get("AutoPickUp") or "None"),
+                            min_socket_count=str(row.get("MinSocketCount") or "0"),
+                            max_socket_count=str(row.get("MaxSocketCount") or "0"),
+                            appearance_collection=str(row.get("AppearanceCollection") or ""),
+                            slot_types=_tokens(row.get("SlotType")),
+                            char_classes=_tokens(row.get("CharClass")),
+                            base_enchantments=_resource_ids(row.get("BaseEnchantments")),
+                            enchantment_specification=str(row.get("Enchantments") or ""),
+                        )
+                    else:
+                        definition = None
+                else:
+                    candidates = [
+                        candidate for candidate in candidates
+                        if candidate.item_category.casefold() == "armor"
+                    ]
+                    definition = generator.choice(candidates) if candidates else None
+                if definition is not None:
+                    appearance = _appearance(
+                        database,
+                        definition.appearance_collection,
+                        1,
+                        generator,
+                        rarity="Common",
+                    )
+                    specifications.append((definition, 1, 1, appearance, 0))
+
+            map_candidates = {
+                str(candidate).strip().casefold()
+                for candidate in (map_id, map_access_id)
+                if candidate
+            }
+            if (
+                TUTORIAL_GRIMMAG_MAP_ID in map_candidates
+                and tutorial_template == TUTORIAL_GRIMMAG_TEMPLATE_ID
+            ):
+                eligible = _eligible_equipment(database, class_name, 5)
+                two_handed_weapons = [
+                    candidate for candidate in eligible
+                    if candidate.item_category.casefold() == "weapon"
+                    and {"righthandslot", "lefthandslot"}.issubset(
+                        {slot.casefold() for slot in candidate.slot_types}
+                    )
+                ]
+                if two_handed_weapons:
+                    weapon = generator.choice(two_handed_weapons)
+                    appearance = _appearance(
+                        database,
+                        weapon.appearance_collection,
+                        5,
+                        generator,
+                        rarity="Magic",
+                    )
+                    specifications.append((weapon, 1, 5, appearance, 2))
+
+                lowest_gems = database.gems_for_rank("a")
+                if lowest_gems:
+                    specifications.append((
+                        generator.choice(lowest_gems), 1, 1, "", 0,
+                    ))
+
+                green_equipment = _eligible_equipment(
+                    database, class_name, 5
+                )
+                if green_equipment:
+                    for green_item in generator.choices(
+                        green_equipment, k=2
+                    ):
+                        appearance = _appearance(
+                            database,
+                            green_item.appearance_collection,
+                            5,
+                            generator,
+                            rarity="Uncommon",
+                        )
+                        specifications.append((
+                            green_item, 1, 5, appearance, 1,
+                        ))
+
         # Common Yarn is a global Possible Reward in the R225 item catalog,
         # but unlike map-owned event ingredients it has no server-side loot
         # list. Its static MinDropLevel is the eligibility gate; the CMS rate

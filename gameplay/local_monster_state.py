@@ -410,6 +410,11 @@ TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
 TUTORIAL_GRIMMAG_TEMPLATE_ID = (
     "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
 )
+TUTORIAL_MAP_MONSTER_LEVELS = {
+    "a0003_start_garden_dun": 3,
+    "a0004_start_tomb_dun": 4,
+    "a0005_start_fortress_dun": 4,
+}
 # The Grimmag-specific spawn point is the arena anchor. EventSet 30's nearby
 # add spawns are outside the boss room, so their centroid is not a valid boss
 # position.
@@ -4848,13 +4853,21 @@ def _load_dynamic_monster_encounter(
         )
         if runtime is None:
             return False
+        spawn_monster_level = TUTORIAL_MAP_MONSTER_LEVELS.get(
+            str(map_id).casefold(), monster_level
+        )
+        if (
+            str(map_id).casefold() == TUTORIAL_GRIMMAG_MAP_ID
+            and str(template_id).casefold() == TUTORIAL_GRIMMAG_TEMPLATE_ID
+        ):
+            spawn_monster_level = 5
         try:
             monster = _load_monster(
                 static_database_path,
                 str(template_id),
                 int(actor_id),
                 position,
-                monster_level=monster_level,
+                monster_level=spawn_monster_level,
                 scaling_difficulty=scaling_difficulty,
                 non_targetable=hazard,
                 rank_override=rank_override,
