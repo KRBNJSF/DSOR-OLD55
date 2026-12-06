@@ -53,15 +53,15 @@
       ]
     },
     "CHEST_lootlist_MAGIC": {
-      "comment": "Locked scaling magic chests spend five lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
+      "comment": "Locked scaling magic chests spend five lockpicks. The server rolls two level/class-eligible Magic-rarity equipment items plus 100 Common Essence. It also rolls a 25% gem-bag chance, a 25% gold chance and tier-scaled Andermant; jackpot odds are locally authored because retail odds were unpublished.",
       "entries": []
     },
     "CHEST_lootlist_RARE": {
-      "comment": "Locked scaling rare chests spend 25 lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
+      "comment": "Locked scaling rare chests spend 25 lockpicks. The server rolls three level/class-eligible Rare-rarity equipment items plus 100 War Essence. It also rolls a 25% gem-bag chance, a 25% gold chance and tier-scaled Andermant; jackpot odds are locally authored because retail odds were unpublished.",
       "entries": []
     },
     "CHEST_lootlist_EPIC": {
-      "comment": "Locked scaling epic chests spend 100 lockpicks. Their rewards are rolled from the static chest contents in services/map_events.py.",
+      "comment": "Locked scaling epic chests spend 100 lockpicks. The server rolls five level/class-eligible equipment items: one Epic-rarity, two Rare-rarity and two Magic-rarity items, plus 100 Destruction Essence. The conservative post-R214 rarity mix is locally authored because historical reports conflict. It also rolls a 25% gem-bag chance, a 25% gold chance and tier-scaled Andermant; jackpot odds are locally authored because retail odds were unpublished.",
       "entries": []
     },
     "CHEST_lootlist_clover_pw": {

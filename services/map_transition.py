@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import sqlite3
 from dso_server.persistence.static_schema_compat import read_only_connection
@@ -29,6 +29,7 @@ from dso_server.gameplay.map_unlocks import FULL_MOON_BLOODMOON_MAP_PREFIX
 from dso_server.gameplay.map_difficulty_state import (
     MapEntryKey,
     is_concrete_map_access,
+    is_secret_lair_access,
     map_entry_requirements,
     map_teleport_access_group_override,
 )
@@ -43,6 +44,143 @@ from dso_server.services.map_events import _PARALLEL_WORLD_TIERED_EXIT_MAPS
 LOGOUT_COUNTDOWN_SECONDS = 10.0
 HOME_TELEPORT_DEFAULT_DURATION = 6.0
 HOME_TELEPORT_STATUS_EFFECT_ID = 656
+GROUP_SECRET_LAIR_ROUTE_TTL_SECONDS = 120.0
+
+
+@dataclass
+class _GroupSecretLairRoute:
+    """A short-lived destination reservation while a party enters a lair."""
+
+    group_id: int
+    source_map_id: str
+    request_map_id: str
+    scaling_difficulty: int
+    expected_character_ids: set[int]
+    expires_at: float
+    in_flight: dict[int, int] = field(default_factory=dict)
+    arrived_character_ids: set[int] = field(default_factory=set)
+
+
+def _reserve_group_secret_lair_route(
+    server, session: Session, request_map_id: str, scaling_difficulty: int,
+) -> tuple[str, int, _GroupSecretLairRoute | None]:
+    """Make concurrent members of one group use the same Secret Lair roll."""
+
+    request_map_id = str(request_map_id)
+    scaling_difficulty = max(0, int(scaling_difficulty))
+    character = getattr(session, "gameplay_character", None)
+    store = getattr(server, "social_store", None)
+    if character is None or store is None:
+        return request_map_id, scaling_difficulty, None
+    original_access = resolve_map_access(
+        server.static_database_path,
+        request_map_id,
+        player_level=max(1, int(getattr(character, "level", 1))),
+        scaling_difficulty=scaling_difficulty,
+    )
+    if not is_secret_lair_access(original_access):
+        return request_map_id, scaling_difficulty, None
+    group = store.group_for(int(character.character_id))
+    if group is None or len(group.members) < 2:
+        return request_map_id, scaling_difficulty, None
+
+    source_map_id = str(getattr(session, "gameplay_map", "") or "").casefold()
+    if not source_map_id:
+        return request_map_id, scaling_difficulty, None
+    key = (int(group.group_id), source_map_id)
+    now = time.monotonic()
+    lock = getattr(server, "gameplay_world_lock", None)
+    if lock is None:
+        return request_map_id, scaling_difficulty, None
+
+    with lock:
+        routes = getattr(server, "_group_secret_lair_routes", None)
+        if routes is None:
+            routes = {}
+            server._group_secret_lair_routes = routes
+        for stale_key, stale_route in tuple(routes.items()):
+            if stale_route.expires_at <= now:
+                routes.pop(stale_key, None)
+
+        route = routes.get(key)
+        if route is None:
+            expected = {int(character.character_id)}
+            for peer in tuple(getattr(server, "sessions", {}).values()):
+                peer_character = getattr(peer, "gameplay_character", None)
+                if (
+                    peer is session
+                    or peer_character is None
+                    or not getattr(peer, "connected", False)
+                    or not getattr(peer, "gameplay_mode", False)
+                    or getattr(peer, "gameplay_presence_departed", False)
+                    or getattr(peer, "gameplay_exit_transition_started", False)
+                    or str(getattr(peer, "gameplay_map", "") or "").casefold()
+                    != source_map_id
+                ):
+                    continue
+                peer_group = store.group_for(int(peer_character.character_id))
+                if peer_group is not None and int(peer_group.group_id) == key[0]:
+                    expected.add(int(peer_character.character_id))
+            if len(expected) < 2:
+                return request_map_id, scaling_difficulty, None
+            route = _GroupSecretLairRoute(
+                key[0],
+                source_map_id,
+                request_map_id,
+                scaling_difficulty,
+                expected,
+                now + GROUP_SECRET_LAIR_ROUTE_TTL_SECONDS,
+            )
+            routes[key] = route
+
+        character_id = int(character.character_id)
+        route.expected_character_ids.add(character_id)
+        route.in_flight[character_id] = route.in_flight.get(character_id, 0) + 1
+        route.expires_at = now + GROUP_SECRET_LAIR_ROUTE_TTL_SECONDS
+        if route.request_map_id.casefold() != request_map_id.casefold():
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] group {route.group_id} shares "
+                f"Secret Lair destination {route.request_map_id!r}; "
+                f"overriding {request_map_id!r} for character {character_id}"
+            )
+        return route.request_map_id, route.scaling_difficulty, route
+
+
+def _finish_group_secret_lair_route(
+    server, session: Session, route: _GroupSecretLairRoute | None, *,
+    started: bool,
+) -> None:
+    """Retire a party route after a transfer succeeds or fails."""
+
+    if route is None:
+        return
+    character = getattr(session, "gameplay_character", None)
+    if character is None:
+        return
+    lock = getattr(server, "gameplay_world_lock", None)
+    if lock is None:
+        return
+    key = (route.group_id, route.source_map_id)
+    with lock:
+        routes = getattr(server, "_group_secret_lair_routes", None)
+        if not routes or routes.get(key) is not route:
+            return
+        character_id = int(character.character_id)
+        pending = route.in_flight.get(character_id, 0)
+        if pending <= 1:
+            route.in_flight.pop(character_id, None)
+        else:
+            route.in_flight[character_id] = pending - 1
+        if started:
+            route.arrived_character_ids.add(character_id)
+        if (
+            not route.arrived_character_ids
+            and not route.in_flight
+        ) or (
+            route.expected_character_ids <= route.arrived_character_ids
+            and not route.in_flight
+        ):
+            routes.pop(key, None)
 
 
 def _load_home_teleport_config(database_path: str) -> tuple[int, float]:
@@ -939,6 +1077,7 @@ class MapTransitionService:
             destination_access_id: str | None = None,
             unlock_key_id: str | None = None) -> bool:
         consumed_entry_keys = False
+        group_lair_route = None
         entry_mutation = None
         requires_new_moon_scroll = False
         original_inventory = None
@@ -956,6 +1095,13 @@ class MapTransitionService:
                     "pw000_hub" if str(s.gameplay_map).casefold() == "pw214_mortis_boss"
                     else CharacterService._resolve_hub_travel_destination(self, s)
                 )
+            (
+                selected_access_id,
+                _,
+                group_lair_route,
+            ) = _reserve_group_secret_lair_route(
+                self, s, selected_access_id, 0,
+            )
             destination_access = resolve_map_access(
                 self.static_database_path,
                 selected_access_id,
@@ -1041,6 +1187,9 @@ class MapTransitionService:
                 gameplay_switch=True,
             )
         except (OSError, ValueError) as exc:
+            _finish_group_secret_lair_route(
+                self, s, group_lair_route, started=False,
+            )
             if consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
@@ -1051,11 +1200,17 @@ class MapTransitionService:
             )
             return False
         if not started:
+            _finish_group_secret_lair_route(
+                self, s, group_lair_route, started=False,
+            )
             if consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
                     s.gameplay_next_item_id = original_next_item_id
             return False
+        _finish_group_secret_lair_route(
+            self, s, group_lair_route, started=True,
+        )
         if requires_new_moon_scroll and entry_mutation is not None:
             packet, packet_bits = encode_server_command_batch((
                 ServerCommand(
@@ -1714,6 +1869,7 @@ class MapTransitionService:
             return
         consumed_travel_item = False
         consumed_entry_keys = False
+        group_lair_route = None
         if pending is not None:
             if float(pending.get("expires_at", 0.0)) < time.perf_counter():
                 with s.flow_lock:
@@ -1856,18 +2012,71 @@ class MapTransitionService:
                 print(f"[{GAMEPLAY_SERVICE_NAME}] rejected travel to {map_id!r}: {stone_price} copper needed")
                 return
         try:
+            requested_map_id = map_id
+            (
+                map_id,
+                difficulty,
+                group_lair_route,
+            ) = _reserve_group_secret_lair_route(
+                self, s, map_id, difficulty,
+            )
+            shared_lair_destination = (
+                map_id.casefold() != requested_map_id.casefold()
+            )
+            if shared_lair_destination:
+                if not catalog.map_available(map_id):
+                    raise ValueError(
+                        "the shared Secret Lair destination requires an active event"
+                    )
+                if not CharacterService._map_quest_accessible(
+                    self, s, map_id,
+                ):
+                    raise ValueError(
+                        "the shared Secret Lair destination requires its unlocking quest"
+                    )
+                if (
+                    not consumed_travel_item
+                    and str(request.map_id).casefold() != "hub"
+                    and not CharacterService._travel_map_unlocked(
+                        self, s, map_id,
+                    )
+                ):
+                    raise ValueError(
+                        "the shared Secret Lair destination is locked"
+                    )
             access = resolve_map_access(
                 self.static_database_path,
                 map_id,
                 player_level=max(1, int(getattr(character, "level", 1))),
                 scaling_difficulty=difficulty,
             )
-            if getattr(request, "entry_name", None):
+            if shared_lair_destination and getattr(request, "entry_name", None):
+                try:
+                    spawn_position = load_local_entry_position(
+                        self.static_database_path,
+                        access.physical_map_id,
+                        request.entry_name,
+                    )
+                except ValueError:
+                    spawn_position = load_local_spawn_position(
+                        self.static_database_path, access.physical_map_id,
+                    )
+            elif getattr(request, "entry_name", None):
                 spawn_position = load_local_entry_position(
                     self.static_database_path, access.physical_map_id, request.entry_name)
             elif spawn_position is None:
-                spawn_position = load_local_travel_point_position(
-                    self.static_database_path, access.physical_map_id)
+                if shared_lair_destination:
+                    try:
+                        spawn_position = load_local_travel_point_position(
+                            self.static_database_path, access.physical_map_id,
+                        )
+                    except ValueError:
+                        spawn_position = load_local_spawn_position(
+                            self.static_database_path, access.physical_map_id,
+                        )
+                else:
+                    spawn_position = load_local_travel_point_position(
+                        self.static_database_path, access.physical_map_id)
             entry_requirements = CharacterService._entry_key_requirements(
                 self, s, access, include_teleport=consumed_travel_item,
             )
@@ -1903,6 +2112,9 @@ class MapTransitionService:
                 scaling_difficulty=difficulty,
             )
         except (OSError, ValueError) as exc:
+            _finish_group_secret_lair_route(
+                self, s, group_lair_route, started=False,
+            )
             if consumed_travel_item or consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
@@ -1911,12 +2123,18 @@ class MapTransitionService:
             print(f"[{GAMEPLAY_SERVICE_NAME}] rejected map travel: {exc}")
             return
         if not started:
+            _finish_group_secret_lair_route(
+                self, s, group_lair_route, started=False,
+            )
             if consumed_travel_item or consumed_entry_keys:
                 with s.flow_lock:
                     s.gameplay_inventory = original_inventory
                     s.gameplay_next_item_id = original_next_item_id
                     s.gameplay_pending_travel_item = pending
             return
+        _finish_group_secret_lair_route(
+            self, s, group_lair_route, started=True,
+        )
         if stone_price:
             from dso_server.protocol.commerce_protocol import PurchasePrice, debit_currency
             with s.flow_lock:

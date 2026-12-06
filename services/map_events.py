@@ -4666,38 +4666,53 @@ class MapEventService:
             "chest_lootlist_epic",
         }:
             # The item database exposes these chests' possible contents but
-            # not the retail server's loot-list rows. Use the documented
-            # guaranteed equipment/essence rewards, roll a gem bag, and keep
-            # the tier's Andermant jackpot as a rare bonus.
+            # not the retail server's loot-list rows. The archived R163+
+            # reward table documents minimum equipment counts of 2 / 3 / 5
+            # for the 5 / 25 / 100 lockpick tiers. 2019-2020 player reports
+            # describe much weaker legendary-chest quality after R214, so the
+            # five-item chest uses one top-tier roll plus lower-tier gear.
+            # Exact post-R214 loot composition and side-reward probabilities
+            # were never published; this is a conservative local balance.
             from dso_server.protocol.chest_loot_protocol import roll_chest_contents
 
             tier = {
-                "chest_lootlist_magic": ("magic", 1_000, "ammunition_damage_common"),
-                "chest_lootlist_rare": ("rare", 10_000, "ammunition_damage_rare"),
-                "chest_lootlist_epic": ("epic", 100_000, "ammunition_damage_epic"),
+                "chest_lootlist_magic": (
+                    "magic", 1_000, "ammunition_damage_common",
+                    (("magic", 2),),
+                ),
+                "chest_lootlist_rare": (
+                    "rare", 10_000, "ammunition_damage_rare",
+                    (("rare", 3),),
+                ),
+                "chest_lootlist_epic": (
+                    "epic", 100_000, "ammunition_damage_epic",
+                    (("epic", 1), ("rare", 2), ("magic", 2)),
+                ),
             }[loot_list_id]
-            rarity, jackpot_amount, essence_id = tier
+            rarity, jackpot_amount, essence_id, equipment_counts = tier
             rng = random.SystemRandom()
             with s.flow_lock:
                 character = s.gameplay_character
             class_name = CLASS_NAMES[int(getattr(character, "class_id", 0))].lower()
-            equipment = roll_chest_contents(
-                self.static_database_path,
-                f"all_class_all_equip_{rarity}_01",
-                player_level=max(1, int(getattr(character, "level", 1))),
-                class_name=class_name,
-                rng=rng,
-            )
-            specifications = [
-                (reward.definition.template_id, int(reward.amount))
-                for reward in equipment.rewards
-            ]
-            specifications.append((essence_id, 100))
+            player_level = max(1, int(getattr(character, "level", 1)))
+            from dso_server.protocol.world_loot_protocol import roll_equipment_reward
+
+            equipment_rolls = []
+            for equipment_rarity, count in equipment_counts:
+                for _ in range(count):
+                    equipment_rolls.append(roll_equipment_reward(
+                        self.static_database_path,
+                        class_name=class_name,
+                        item_level=player_level,
+                        rarity=equipment_rarity.capitalize(),
+                        rng=rng,
+                    ))
+            specifications = [(essence_id, 100)]
             if rng.random() < 0.25:
                 gem_bag = roll_chest_contents(
                     self.static_database_path,
                     "lootbox_gems_d",
-                    player_level=max(1, int(getattr(character, "level", 1))),
+                    player_level=player_level,
                     class_name=class_name,
                     rng=rng,
                 )
@@ -4957,6 +4972,7 @@ class MapEventService:
                     refresh_inventory_economy_values,
                 )
                 from dso_server.protocol.world_loot_protocol import (
+                    _roll_item_tier,
                     roll_new_equipment_enchantments,
                 )
 
@@ -4977,6 +4993,15 @@ class MapEventService:
                     )
                     item.field_08 = int(roll.rarity)
                     item.item_level = int(roll.item_level)
+                    if loot_list_id in {
+                        "chest_lootlist_magic", "chest_lootlist_rare",
+                        "chest_lootlist_epic",
+                    }:
+                        item.field_38 = _roll_item_tier(
+                            prime_world_loot_cache(self.static_database_path),
+                            map_difficulty,
+                            rng,
+                        )
                     if loot_list_id in _DRAGAN_REWARD_CHEST_LOOT_LISTS:
                         item.field_38 = max(0, int(difficulty))
                     item.field_18 = rng.randrange(1, 0x8000)
