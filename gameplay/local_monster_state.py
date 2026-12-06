@@ -4845,7 +4845,7 @@ def _load_dynamic_monster_encounter(
                 rank_id="",
                 rank_marker_id="",
             )
-        if hazard:
+        if hazard or authored_boss:
             monster = replace(monster, field_a0=float(authored_yaw))
         _occupy_spawn_position(occupied_positions, position)
         if secret_lair_leader:
@@ -4945,7 +4945,12 @@ def _load_dynamic_monster_encounter(
                     authored_yaw=math.atan2(
                         struct.unpack("<16f", bytes(raw_transform))[8],
                         struct.unpack("<16f", bytes(raw_transform))[0],
-                    ) if hazard else 0.0,
+                    ) if (
+                        hazard
+                        or is_boss_spawn_template(
+                            static_database_path, str(template_id),
+                        )
+                    ) else 0.0,
                     hazard=hazard,
                     rank_override=authored_rank,
                     # Bloodshed challenges author five sludges on every

@@ -2366,6 +2366,8 @@ class LocalCombatState:
         self.monster_motion_unblock_at: dict[int, float] = {}
         self.monster_skill_unblock_at: dict[int, float] = {}
         self.monster_spawn_started_at: dict[int, float] = {}
+        self.monster_spawn_invulnerability_until: dict[int, float] = {}
+        self._monster_spawn_invulnerability_restore: dict[int, bool] = {}
         # Block rolls are per resolved impact, not per actor or render tick.
         # The sequence also protects against repeated authored attacks that
         # legitimately reuse a zero cast id and the same skill index.
@@ -2770,12 +2772,41 @@ class LocalCombatState:
             if duration <= 0.0:
                 continue
             ready_at = current_time + duration
+            monster = self.monsters[actor_id]
+            if monster.is_boss or is_boss_rank(monster.rank_id):
+                self.monster_spawn_invulnerability_until[actor_id] = ready_at
+                self._monster_spawn_invulnerability_restore[actor_id] = bool(
+                    monster.invulnerable
+                )
+                if not monster.invulnerable:
+                    self.monsters[actor_id] = replace(
+                        monster, invulnerable=True,
+                    )
             self.monster_motion_unblock_at[actor_id] = max(
                 ready_at, self.monster_motion_unblock_at.get(actor_id, 0.0)
             )
             self.monster_skill_unblock_at[actor_id] = max(
                 ready_at, self.monster_skill_unblock_at.get(actor_id, 0.0)
             )
+
+    def expire_monster_spawn_invulnerability(self, *, now=None) -> None:
+        """Restore a boss's previous damage gate after its entrance clip."""
+
+        current_time = time.perf_counter() if now is None else float(now)
+        for actor_id, ready_at in tuple(
+            self.monster_spawn_invulnerability_until.items()
+        ):
+            if current_time < ready_at:
+                continue
+            self.monster_spawn_invulnerability_until.pop(actor_id, None)
+            was_invulnerable = self._monster_spawn_invulnerability_restore.pop(
+                actor_id, False,
+            )
+            monster = self.monsters.get(actor_id)
+            if monster is not None and monster.invulnerable != was_invulnerable:
+                self.monsters[actor_id] = replace(
+                    monster, invulnerable=was_invulnerable,
+                )
 
     def add_runtime_monsters(
         self,
@@ -12891,9 +12922,15 @@ class LocalCombatState:
         """Toggle damage immunity (a gated arena objective)."""
 
         for actor_id in actor_ids:
-            monster = self.monsters.get(int(actor_id))
+            actor_id = int(actor_id)
+            monster = self.monsters.get(actor_id)
+            if actor_id in self._monster_spawn_invulnerability_restore:
+                self._monster_spawn_invulnerability_restore[actor_id] = bool(
+                    invulnerable
+                )
+                continue
             if monster is not None and monster.invulnerable != bool(invulnerable):
-                self.monsters[int(actor_id)] = replace(
+                self.monsters[actor_id] = replace(
                     monster, invulnerable=bool(invulnerable),
                 )
 
@@ -13102,6 +13139,7 @@ class LocalCombatState:
         # still spreading larger vicinity groups across several 25 Hz ticks.
         self._route_refresh_budget = 2
         current_time = time.perf_counter() if now is None else float(now)
+        self.expire_monster_spawn_invulnerability(now=current_time)
         movements = []
         occupied = _MonsterOccupancy()
         actors = tuple(actor_id for actor_id in self.living_actor_ids
@@ -16949,11 +16987,12 @@ class LocalCombatState:
         if current_time < pending.due_at:
             return None
         del self.pending_player_hits[int(cast_id)]
+        self.expire_monster_spawn_invulnerability(now=current_time)
         monster = self.monsters[pending.target_actor_id]
         previous = self.monster_health.get(monster.actor_id, 0)
         if previous <= 0:
             return None
-        if pending.damage_immune:
+        if pending.damage_immune or monster.invulnerable:
             return DamageResolution(
                 target_actor_id=monster.actor_id,
                 attacker_actor_id=pending.source_actor_id,
@@ -17081,6 +17120,7 @@ class LocalCombatState:
         if pending is None:
             return None
         current_time = time.perf_counter() if now is None else float(now)
+        self.expire_monster_spawn_invulnerability(now=current_time)
         if current_time < pending.due_at:
             return None
         del self.pending_runtime_player_hits[key]
@@ -17152,7 +17192,7 @@ class LocalCombatState:
                         f"vertical_limit={vertical_reach}"
                     )
                 return None
-        if pending.damage_immune:
+        if pending.damage_immune or monster.invulnerable:
             return DamageResolution(
                 target_actor_id=monster.actor_id,
                 attacker_actor_id=pending.source_actor_id,

@@ -35,6 +35,20 @@ _BOSS_SELECTOR_MAPS = {"e_bgh_boss_all"}
 # These arenas reveal their boss only when the player reaches its entrance.
 APPROACH_BOSS_MAPS = frozenset({"a0407_boss", "c2310_boss", "a0404_culttower03"})
 
+# Parallel World maps use the generic ``boss_*`` actor templates, several of
+# which start directly in Idle. These authored map variants share the model
+# but retain the entrance state and startup duration used by the client.
+PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS = {
+    "pw003_grimmag_01_boss": "pw003_02_boss_grimmag_heroic",
+    "pw006_arachna_01_boss": "a0503_g_miniboss_02_witch_q_FoulArtefact05",
+    "pw009_heredur_01_boss": "a0203_normal_g_skeleton_warrior_q_HeredursSarcophagus01",
+    "pw012_bearach_01_boss": "a0406_normal_g_miniboss_03_bear_q_goddessOfHunt03",
+    "pw015_khalys_boss_01": "pw015_01_boss_khalys_heroic",
+    "pw018_herold_01_boss": "pw018_01_boss_herald",
+    "pw021_sigrismarr_01_boss": "pw021_01_boss_sigrismarr",
+    "pw024_medusa_01_boss": "boss_medusa",
+}
+
 
 def is_boss_rank(rank: str) -> bool:
     """Recognize the rank spellings used by both client and server data.
@@ -51,11 +65,14 @@ def is_boss_rank(rank: str) -> bool:
 
 @lru_cache(maxsize=32)
 def boss_entrance_presentation(
-    static_database_path: str | Path, template_id: str,
+    static_database_path: str | Path, template_id: str, *, map_id: str = "",
 ) -> tuple[str, float]:
     """Keep scaling combat stats while using the authored entrance model."""
 
     visual_id = str(template_id)
+    visual_id = PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS.get(
+        str(map_id).casefold(), visual_id,
+    )
     candidates = (
         "a0406_normal_g_miniboss_03_bear_q_goddessOfHunt03_scale",
         "a0503_g_miniboss_02_witch_q_FoulArtefact05_scale",
@@ -67,10 +84,16 @@ def boss_entrance_presentation(
     path = Path(static_database_path)
     with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as database:
         row = database.execute(
-            "SELECT COALESCE(StartupDuration, 0) FROM _Template_Monster WHERE Id=?",
+            "SELECT COALESCE(StartupDuration, 0), "
+            "COALESCE(StartAnimationState, '') "
+            "FROM _Template_Monster WHERE Id=?",
             (visual_id,),
         ).fetchone()
     duration = max(0.0, float(row[0])) if row else 0.0
+    if row and "spawn" in str(row[1]).casefold().split(";"):
+        # Medusa's authored Spawn state has no StartupDuration value. Keep a
+        # short entrance window so the clip can finish before the first hit.
+        duration = max(duration, 1.0)
     return visual_id, duration
 
 

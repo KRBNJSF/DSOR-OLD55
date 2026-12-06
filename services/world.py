@@ -25,7 +25,8 @@ from dso_server.runtime.context import *
 from dso_server.runtime import progression_queue
 from dso_server.runtime.transport import Session
 from dso_server.gameplay.boss_encounter_policy import (
-    APPROACH_BOSS_MAPS, boss_entrance_presentation, is_boss_rank,
+    APPROACH_BOSS_MAPS, PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS,
+    boss_entrance_presentation, is_boss_rank,
     load_map_encounter_policy,
 )
 from dso_server.gameplay.map_event_state import (
@@ -415,13 +416,18 @@ class WorldService:
                     if actor_id in sent:
                         duplicates.append(actor_id)
                         continue
+                    map_id = combat.encounter.map_id.casefold()
                     if (
-                        combat.encounter.map_id.casefold() in APPROACH_BOSS_MAPS
-                            and is_boss_rank(command.value.rank)
+                        (
+                            map_id in APPROACH_BOSS_MAPS
+                            or map_id in PARALLEL_WORLD_BOSS_ENTRANCE_VISUALS
+                        )
+                        and is_boss_rank(command.value.rank)
                     ):
                         visual, duration = boss_entrance_presentation(
                             combat.encounter.static_database_path,
                             command.value.template_id,
+                            map_id=map_id,
                         )
                         move = getattr(s, "gameplay_last_move", None)
                         spawn_tick = int(getattr(s, "gameplay_chase_server_tick", 0) or (

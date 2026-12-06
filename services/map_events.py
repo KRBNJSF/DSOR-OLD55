@@ -8762,6 +8762,10 @@ class MapEventService:
                     f"tutorial cultist authored placement: "
                     f"position={monster.position!r}, yaw={row.rotation:.6f}"
                 )
+            elif _is_concrete_boss(database_path, row.template_id):
+                # Keep the authored rotation: it points the entrance clip
+                # toward the arena entry and preserves its root-motion path.
+                monster = replace(monster, field_a0=float(row.rotation))
             if map_key(runtime.map_id) == "pw214_mortis_boss":
                 monster = replace(monster, field_c4=max(
                     (int(getattr(s, "gameplay_chase_server_tick", 0) or 0) for s in sessions),
