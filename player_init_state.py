@@ -939,6 +939,7 @@ class PlayerInitializationStateService:
         refresh_inventory_economy_values(
             self.static_database_path,
             inventory,
+            force_melt_value=True,
         )
         rekeyed_next_item_id = None
         if persisted_state is not None:

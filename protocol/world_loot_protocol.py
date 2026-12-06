@@ -522,6 +522,9 @@ class StaticLootCache:
     tier_weights_by_difficulty: dict[
         int, tuple[tuple[int, ...], tuple[float, ...]]
     ] = field(default_factory=dict)
+    base_enchantment_tier_factors: dict[int, dict[str, object]] = field(
+        default_factory=dict
+    )
 
     def gems_for_rank(self, rank: str) -> tuple[LootItemDefinition, ...]:
         """Return the gem pool for ``rank``, falling back to the best one.
@@ -988,6 +991,15 @@ def _load_static_loot_cache(
                 "SELECT Tier FROM _Template_EnchantmentTiers"
             )
         )
+        base_tier_table = (
+            "_Template_EnchantmentBaseTiers"
+            if compat.table_exists(database, "_Template_EnchantmentBaseTiers")
+            else "_Template_EnchantmentTiers"
+        )
+        base_enchantment_tier_factors = {
+            int(row["Tier"]): dict(row)
+            for row in database.execute(f'SELECT * FROM "{base_tier_table}"')
+        }
         standard_gems_by_rank: dict[str, list[LootItemDefinition]] = {}
         standard_gem_pattern = re.compile(
             r"^gem_(?:amethyst|cyanit|diamond|onyx|ruby)_([a-s])$",
@@ -1047,6 +1059,7 @@ def _load_static_loot_cache(
             for rank, values in standard_gems_by_rank.items()
         },
         tier_weights_by_difficulty=tier_weights_by_difficulty,
+        base_enchantment_tier_factors=base_enchantment_tier_factors,
     )
 
 
@@ -3737,6 +3750,9 @@ def generate_monster_loot(
                     item,
                     item_row,
                     database.enchantments_by_id,
+                    base_tier_factors_by_tier=(
+                        database.base_enchantment_tier_factors
+                    ),
                 )
             drops.append(
                 WorldLootDrop(item, definition.item_category, definition.auto_pick_up)

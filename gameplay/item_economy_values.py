@@ -80,13 +80,16 @@ def equipment_melt_value(
     item: ItemInfo,
     item_row: Mapping[str, Any],
     enchantments_by_id: Mapping[str, Mapping[str, Any] | Any],
+    *,
+    base_tier_factors_by_tier: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> int:
     """Calculate one equipment instance's Glyphs-of-Power melt yield.
 
     Retail stores a normalized roll in every ``ItemEnchantmentInfo`` and its
     VC range in ``_Template_Enchantment``.  Scaling their interpolated values
-    by the item's progression level reproduces the per-instance behaviour:
-    better rolls on otherwise identical equipment melt for more glyphs.
+    by the item's progression level and base enchantment tier reproduces the
+    per-instance behaviour: better rolls and higher-tier versions of otherwise
+    identical equipment melt for more glyphs.
     The fallback is used only for authored/start equipment without random
     enchantments and deliberately remains level/rarity/value dependent.
     """
@@ -94,6 +97,9 @@ def equipment_melt_value(
     if not is_meltable_equipment(item_row):
         return 0
     contribution = 0.0
+    tier_multiplier = _equipment_melt_tier_multiplier(
+        item, base_tier_factors_by_tier or {}
+    )
     for enchantment in item.enchantments:
         definition = enchantments_by_id.get(enchantment.template_id)
         if definition is None:
@@ -108,9 +114,52 @@ def equipment_melt_value(
         # belt to ~21.3k glyphs (retail: 21,291), while retaining its actual
         # random-roll variance instead of assigning a rarity constant.
         progression = max(1.0, (level - 15.0) / 5.0)
-        return max(1, round(contribution * progression))
+        return max(1, round(contribution * progression * tier_multiplier))
 
     rarity = max(1, int(item.field_08))
     unit_vc = max(1, int(item_row.get("PriceVC") or 1))
     progression = max(1.0, (level - 15.0) / 5.0)
-    return max(1, round(progression * rarity * (300.0 + unit_vc)))
+    return max(
+        1,
+        round(progression * rarity * (300.0 + unit_vc) * tier_multiplier),
+    )
+
+
+def _equipment_melt_tier_multiplier(
+    item: ItemInfo,
+    tier_factors_by_tier: Mapping[int, Mapping[str, Any]],
+) -> float:
+    """Scale melt yield by the item's rarity-specific base enchantment tier."""
+
+    tier = max(0, int(item.field_38))
+    if tier <= 0 or not tier_factors_by_tier:
+        return 1.0
+
+    rarity_names = (
+        "Common", "Uncommon", "Magic", "Rare", "Epic", "Unique", "Set",
+        "Mythic",
+    )
+    rarity = max(0, min(len(rarity_names) - 1, int(item.field_08)))
+    rarity_name = rarity_names[rarity]
+
+    def factor(row: Mapping[str, Any]) -> float:
+        minimum = max(
+            0.0,
+            float(row.get(f"MinPowerFactor{rarity_name}") or 0.0),
+        )
+        maximum = max(
+            minimum,
+            float(row.get(f"MaxPowerFactor{rarity_name}") or minimum),
+        )
+        return (minimum + maximum) / 2.0
+
+    available_tiers = sorted(int(value) for value in tier_factors_by_tier)
+    baseline_tier = available_tiers[0]
+    baseline = factor(tier_factors_by_tier[baseline_tier])
+    selected_row = tier_factors_by_tier.get(tier)
+    if selected_row is None:
+        selected_row = tier_factors_by_tier[available_tiers[-1]]
+    selected = factor(selected_row)
+    if baseline <= 0.0 or selected <= 0.0:
+        return 1.0
+    return max(1.0, selected / baseline)

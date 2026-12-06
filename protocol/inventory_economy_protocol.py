@@ -1436,6 +1436,29 @@ def _enchantment_economy_row(path: str, template_id: str) -> dict[str, object]:
         database.close()
 
 
+@lru_cache(maxsize=64)
+def _base_enchantment_tier_rows(path: str) -> dict[int, dict[str, object]]:
+    """Load rarity-specific base-stat tier factors used by melt values."""
+
+    database = _open_database(path)
+    try:
+        has_base_tiers = database.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='_Template_EnchantmentBaseTiers'"
+        ).fetchone()
+        table = (
+            "_Template_EnchantmentBaseTiers"
+            if has_base_tiers
+            else "_Template_EnchantmentTiers"
+        )
+        return {
+            int(row["Tier"]): dict(row)
+            for row in database.execute(f'SELECT * FROM "{table}"')
+        }
+    finally:
+        database.close()
+
+
 def refresh_item_economy_values(
     static_database_path: str | Path,
     item: ItemInfo,
@@ -1470,7 +1493,12 @@ def refresh_item_economy_values(
             )
             for enchantment in item.enchantments
         }
-        item.field_34 = equipment_melt_value(item, row, enchantments)
+        item.field_34 = equipment_melt_value(
+            item,
+            row,
+            enchantments,
+            base_tier_factors_by_tier=_base_enchantment_tier_rows(path),
+        )
     return item
 
 
@@ -1530,7 +1558,12 @@ def item_melt_reward(
             )
             for enchantment in item.enchantments
         }
-        glyphs = equipment_melt_value(item, row, enchantments)
+        glyphs = equipment_melt_value(
+            item,
+            row,
+            enchantments,
+            base_tier_factors_by_tier=_base_enchantment_tier_rows(path),
+        )
     if glyphs <= 0:
         raise ValueError(f"equipment {item.template_id!r} has no glyph value")
     return ItemMeltReward(glyphs=glyphs)
