@@ -8,5 +8,10 @@
     "elite_ingredient": 100.0,
     "jewel": 100.0
   },
+  "difficulty_overrides": {
+    "0": {
+      "map_reward": 50.0
+    }
+  },
   "overrides": {}
 }

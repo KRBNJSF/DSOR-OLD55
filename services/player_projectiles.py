@@ -583,6 +583,7 @@ class PlayerProjectileService:
                                 1, int(getattr(character, 'level', 1))
                             ),
                             monster_level=max(1, int(monster.level)),
+                            monster_actor_id=int(monster.actor_id),
                             position=resolution.position,
                             next_item_id=next_item_id,
                             force_drops=FORCE_LOOT_DROPS_FOR_TESTING,
@@ -908,7 +909,44 @@ class PlayerProjectileService:
                     "player_combat_resolutions",
                     tuple(dispatches),
                 )
-            s.gameplay_presence_callback(s, event)
+            lethal_projectile = any(
+                bool(resolution.killed)
+                and float(pending.projectile_velocity) > 1e-6
+                and str(pending.motion_type).casefold() != "area"
+                and int(pending.projectile_impact_count) <= 1
+                and pending.impact_center is None
+                for pending, resolution in resolved_pairs
+            )
+            if lethal_projectile:
+                # The server resolves contact against a slightly expanded
+                # hit envelope. Keep the lethal actor in the client's scene
+                # for a few projectile frames so its locally predicted bullet
+                # can complete its own collision and play BulletDeath before
+                # Hit/Kill removes the target. The same three-frame grace
+                # applies to every projectile consumed by its first hit;
+                # piercing and ground-targeted projectiles retain their own
+                # impact behavior. Damage and health were already committed
+                # authoritatively above; this only delays replication.
+                def publish_lethal_projectile_resolution():
+                    with s.flow_lock:
+                        if (
+                            not s.connected
+                            or generation != s.gameplay_chase_generation
+                            or s.gameplay_combat_state is not combat
+                        ):
+                            return
+                        callback = s.gameplay_presence_callback
+                    if callback is not None:
+                        callback(s, event)
+
+                timer = s.gameplay_deadline_timer(
+                    3.0 / SERVER_TICKS_PER_SECOND,
+                    publish_lethal_projectile_resolution,
+                )
+                timer.daemon = True
+                timer.start()
+            else:
+                s.gameplay_presence_callback(s, event)
         else:
             CharacterService._send_combat_resolutions(
                 s,

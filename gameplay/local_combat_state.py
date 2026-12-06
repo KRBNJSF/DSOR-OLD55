@@ -1583,6 +1583,9 @@ class PendingPlayerHit:
     spawn_sweep_distance: float = 0.0
     projectile_velocity: float = 0.0
     projectile_radius: float = 0.0
+    # Effective per-projectile collision budget after target-side modifiers.
+    # A value of one means the projectile is consumed by its first hit.
+    projectile_impact_count: int = 1
     maximum_range: float = 0.0
     motion_type: str = "Straight"
     damage_modifier: float = 1.0
@@ -14354,6 +14357,9 @@ class LocalCombatState:
                 spawn_sweep_distance=forward_offset,
                 projectile_velocity=effective_projectile_velocity,
                 projectile_radius=max(0.25, geometry.projectile_radius, geometry.player_width / 2.0),
+                projectile_impact_count=max(
+                    1, int(target_geometry.impact_count)
+                ),
                 # Measured from the spawn point (origin above): a lifetime
                 # bullet's flight is LifeTime x Velocity past its muzzle.
                 maximum_range=(

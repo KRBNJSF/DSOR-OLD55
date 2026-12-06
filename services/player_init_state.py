@@ -40,6 +40,7 @@ from dso_server.protocol.inventory_codec import (
     free_inventory_location,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
+    remove_legacy_tutorial_starter_damage_enchantments,
     normalize_ammunition_item_levels,
     repair_unknown_inventory_items,
     repair_r225_two_hand_weapon_allocations,
@@ -819,6 +820,15 @@ class PlayerInitializationStateService:
         repaired_unknown_items = repair_unknown_inventory_items(
             inventory, self.static_database_path
         )
+        removed_tutorial_damage_rolls = (
+            remove_legacy_tutorial_starter_damage_enchantments(inventory)
+        )
+        if removed_tutorial_damage_rolls:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] removed temporary tutorial "
+                f"weapon enchantments from character "
+                f"{character.character_id}: {removed_tutorial_damage_rolls}"
+            )
         mark("unknown")
         if repaired_unknown_items:
             print(

@@ -1917,9 +1917,9 @@ class WorldService:
                     instant_definition.values
                     if instant_definition is not None else ()
                 )
-                # Server policy: a sphere restores at least
-                # HEALTH_GLOBE_MINIMUM_RESTORE_FRACTION of the maximum (the
-                # authored 0.2 barely registered); HealthGlobeBonus adds on top.
+                # The small sphere's minimum follows its authored 20% value;
+                # the _full template is handled separately by heal_player.
+                # HealthGlobeBonus adds to the sphere's authored restore.
                 health_fraction, resource_fraction = (
                     globe_modifiers.health_globe_fractions(
                         max(

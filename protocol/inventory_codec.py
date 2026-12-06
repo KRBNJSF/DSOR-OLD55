@@ -1297,6 +1297,12 @@ def _starter_inventory_from_config(
     storage: dict[int, int] = {}
     next_id = 0x00F00100
     storage_cursor = 0
+    starter_weapon_templates = {
+        "warrior": "warrior_rh_sword_00_start",
+        "mage": "mage_rh_staff_00_start",
+        "ranger": "ranger_rh_shortbow_00_start",
+        "dwarf": "dwarf_rh_pistol_00_start",
+    }
 
     def used_slots() -> set[int]:
         return {slot for slots in allocations.values() for slot in slots}
@@ -1332,6 +1338,13 @@ def _starter_inventory_from_config(
                 slots = tuple(catalog.item_equipment_slots(template))
             except Exception:
                 continue
+            if 5 in slots:
+                template = starter_weapon_templates.get(
+                    str(class_name).casefold(), template,
+                )
+                if not template_ok(template):
+                    continue
+                slots = tuple(catalog.item_equipment_slots(template))
             if set(slots) & used_slots():
                 continue
             item = add_item(template, entry.get("item_level"), entry.get("rarity"))
@@ -1435,6 +1448,35 @@ def repair_unknown_inventory_items(inventory, static_database_path) -> tuple[int
     return tuple(sorted(unknown_ids))
 
 
+def remove_legacy_tutorial_starter_damage_enchantments(
+    inventory: InventoryInfo,
+) -> tuple[int, ...]:
+    """Remove the temporary concrete damage affix from old starter weapons."""
+
+    starter_weapons = {
+        "warrior_rh_sword_00_start",
+        "mage_rh_staff_00_start",
+        "ranger_rh_shortbow_00_start",
+        "dwarf_rh_pistol_00_start",
+    }
+    changed = []
+    for item in owned_inventory_items(inventory):
+        item_id = int(item.item_id)
+        template_id = str(item.template_id).casefold()
+        if template_id not in starter_weapons:
+            continue
+        cleaned = [
+            enchantment for enchantment in item.enchantments
+            if str(enchantment.template_id).casefold()
+            != "uncommon_rel_weapon_damage"
+        ]
+        if len(cleaned) != len(item.enchantments):
+            item.enchantments = cleaned
+            if item_id not in changed:
+                changed.append(item_id)
+    return tuple(changed)
+
+
 def normalize_ammunition_item_levels(
     inventory: InventoryInfo, static_database_path,
 ) -> tuple[int, ...]:
@@ -1512,10 +1554,22 @@ def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) ->
     for template in (part.strip() for part in str(row[0] or "").split(";")):
         if not template:
             continue
+        try:
+            slots = tuple(catalog.item_equipment_slots(template))
+        except Exception:
+            continue
+        if 5 in slots:
+            template = {
+                "warrior": "warrior_rh_sword_00_start",
+                "mage": "mage_rh_staff_00_start",
+                "ranger": "ranger_rh_shortbow_00_start",
+                "dwarf": "dwarf_rh_pistol_00_start",
+            }.get(str(class_name).casefold(), template)
+            slots = tuple(catalog.item_equipment_slots(template))
         item = ItemInfo(item_id=0x00F00100 + len(items), template_id=template,
                         item_level=max(1, int(item_level)), field_30=1, field_38=0,
                         field_18=0, field_08=0)
-        allocations[item.item_id] = catalog.item_equipment_slots(template)
+        allocations[item.item_id] = slots
         items.append(item)
     return InventoryInfo(
         items=items,
