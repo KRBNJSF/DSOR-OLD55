@@ -19,7 +19,10 @@ from functools import lru_cache, partial
 from dso_server.persistence.readonly_db import connect
 from dso_server.persistence.static_schema_compat import columns
 from dso_server.protocol.gameplay_protocol import Message, MessageArgument
-from dso_server.protocol.player_init_protocol import MESSAGE_COMMAND
+from dso_server.protocol.player_init_protocol import (
+    ITEM_INFO_COMMAND,
+    MESSAGE_COMMAND,
+)
 from dso_server.protocol.pvp_match_protocol import (
     ACHIEVEMENT_MODE_NAMES,
     MATCH_MODE_BEST_OF_3_1V1,
@@ -31,6 +34,7 @@ from dso_server.gameplay.pvp_objectives import (
     battleground_banned_status_effect_ids,
 )
 from dso_server.gameplay.battleground_effects import (
+    battleground_base_stats_inventory,
     group_talent_status_effect_ids,
     in_battleground,
     item_set_program_instances,
@@ -369,6 +373,44 @@ class BattlegroundService(BattlegroundObjectiveService):
         CharacterService._sync_group_aura_statuses(s)
         CharacterService._refresh_player_combat_vitals(
             s, inventory_changed=False,
+        )
+
+    @staticmethod
+    def _send_battleground_base_item_updates(s: Session) -> None:
+        """Keep the client's equipped PvP items free of socket bonuses.
+
+        Inventory and gem actions update the client's item objects in place.
+        In a battleground, follow those acknowledgements with compact updates
+        for equipped items from the socket-free client snapshot. Sending only
+        the equipped items avoids replaying the full item list during edits.
+        """
+
+        with s.flow_lock:
+            if not in_battleground(s):
+                return
+            inventory = battleground_base_stats_inventory(
+                getattr(s, "gameplay_inventory", None)
+            )
+        if inventory is None:
+            return
+
+        equipped_item_ids = {
+            int(item_id) for item_id in inventory.equipment_slots
+        }
+        actor_id = CharacterService._inventory_actor_id(s)
+        commands = tuple(
+            ServerCommand(ITEM_INFO_COMMAND, item, actor_id)
+            for item in inventory.items
+            if int(item.item_id) in equipped_item_ids
+        )
+        if not commands:
+            return
+
+        packet, packet_bits = encode_server_command_batch(
+            commands, include_terminator=True,
+        )
+        CharacterService._send_world_loot_state_batch(
+            s, packet, packet_bits, label="pvp-base-item-updates",
         )
 
     def _begin_match_round(self, match: PVPMatch) -> None:
