@@ -31,6 +31,7 @@ from dso_server.protocol.inventory_codec import (
     free_inventory_location,
     retain_inventory_storage_allocations,
 )
+from dso_server.gameplay.item_economy_values import is_ammunition_item
 from dso_server.protocol.player_init_protocol import CurrencyChanged
 from dso_server.protocol.shop_protocol import OFFER_RARITY_IDS, ShopOffer
 
@@ -419,7 +420,16 @@ def _new_item(
 ) -> ItemInfo:
     now = datetime.now(timezone.utc)
     resolved_level = definition.required_level
-    if definition.slot_types and item_level is not None:
+    is_ammunition = is_ammunition_item({
+        "ItemCategory": definition.item_category,
+        "SlotType": ",".join(definition.slot_types),
+    })
+    if is_ammunition:
+        # The client adds ItemLevelValueProgression to every unit in an
+        # ammunition stack. Keep essence at its authored level so a 999 stack
+        # does not inherit the buyer's character level as sale value.
+        resolved_level = max(1, int(definition.required_level))
+    elif definition.slot_types and item_level is not None:
         resolved_level = min(
             max(1, int(item_level)),
             definition.maximum_item_level,
@@ -525,10 +535,22 @@ def add_purchased_item(
         new_id = next_item_id
         next_item_id += 1
         new_amount = old_item.amount + added
+        is_ammunition = is_ammunition_item({
+            "ItemCategory": definition.item_category,
+            "SlotType": ",".join(definition.slot_types),
+        })
         new_item = replace(
             old_item,
             item_id=new_id,
             amount=new_amount,
+            item_level=(
+                max(1, int(definition.required_level))
+                if is_ammunition else old_item.item_level
+            ),
+            field_04=0 if is_ammunition else old_item.field_04,
+            upgrade_base_level=(
+                0 if is_ammunition else old_item.upgrade_base_level
+            ),
             field_18=new_id & 0xFFFF,
             field_30=(
                 max(0, int(definition.unit_vc_price)) * new_amount

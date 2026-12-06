@@ -1435,6 +1435,51 @@ def repair_unknown_inventory_items(inventory, static_database_path) -> tuple[int
     return tuple(sorted(unknown_ids))
 
 
+def normalize_ammunition_item_levels(
+    inventory: InventoryInfo, static_database_path,
+) -> tuple[int, ...]:
+    """Keep ammunition at its authored level so client sale prices stay low."""
+
+    from dso_server.gameplay.item_economy_values import is_ammunition_item
+    from dso_server.persistence.readonly_db import connect
+
+    items = tuple(owned_inventory_items(inventory))
+    template_ids = {str(item.template_id) for item in items}
+    if not template_ids:
+        return ()
+    templates = {}
+    with connect(static_database_path) as database:
+        for template_id in template_ids:
+            row = database.execute(
+                'SELECT "ItemCategory", "SlotType", "RequiredLevel" '
+                'FROM "_Template_Item" WHERE "Id"=? LIMIT 1',
+                (template_id,),
+            ).fetchone()
+            if row is not None:
+                templates[template_id] = {
+                    "ItemCategory": row[0],
+                    "SlotType": row[1],
+                    "RequiredLevel": row[2],
+                }
+
+    changed = []
+    for item in items:
+        row = templates.get(str(item.template_id))
+        if row is None or not is_ammunition_item(row):
+            continue
+        authored_level = max(1, int(row.get("RequiredLevel") or 1))
+        if (
+            int(item.item_level) != authored_level
+            or int(item.field_04) != 0
+            or int(getattr(item, "upgrade_base_level", 0)) != 0
+        ):
+            item.item_level = authored_level
+            item.field_04 = 0
+            item.upgrade_base_level = 0
+            changed.append(int(item.item_id))
+    return tuple(changed)
+
+
 def legacy_starter_inventory(actor_id: int, class_name: str, item_level: int) -> InventoryInfo:
     from dso_server.paths import (
         DEFAULT_STATIC_DB_PATH, DEFAULT_STARTER_CONFIG_PATH,

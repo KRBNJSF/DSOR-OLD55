@@ -21,6 +21,20 @@ NON_MELTABLE_SLOTS = frozenset(("AmmoSlot", "ConsumableSlot"))
 _MAX_ITEM_VC_VALUE = 0xFFFF_FFFF
 
 
+def is_ammunition_item(item_row: Mapping[str, Any]) -> bool:
+    """Whether an item uses the AmmoSlot level-independent essence rules."""
+
+    if str(item_row.get("ItemCategory") or "").casefold() == "ammunition":
+        return True
+    slots = {
+        token.strip().casefold()
+        for token in str(item_row.get("SlotType") or "")
+        .replace(";", ",").split(",")
+        if token.strip()
+    }
+    return "ammoslot" in slots
+
+
 def item_stack_vc_value(item: ItemInfo, item_row: Mapping[str, Any]) -> int:
     """Return the stack VC value representable by ``Game::ItemInfo``."""
 

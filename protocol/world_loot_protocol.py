@@ -53,7 +53,11 @@ from dso_server.protocol.item_categories import (
     is_equipment_item_category,
 )
 from dso_server.protocol.player_init_protocol import CurrencyChanged
-from dso_server.gameplay.item_economy_values import equipment_melt_value, item_stack_vc_value
+from dso_server.gameplay.item_economy_values import (
+    equipment_melt_value,
+    is_ammunition_item,
+    item_stack_vc_value,
+)
 
 
 NEW_ITEM_COMMAND = command_id("Commands::NewItemCommand", 0x002D)
@@ -3654,6 +3658,11 @@ def generate_monster_loot(
                 else 0
             )
             item_row = database.items_by_id.get(definition.template_id, {})
+            instance_level = max(1, int(item_level))
+            if is_ammunition_item(item_row):
+                instance_level = max(
+                    1, int(item_row.get("RequiredLevel") or 1)
+                )
             is_mercenary = (
                 definition.item_category in MERCENARY_EQUIPMENT_CATEGORIES
             )
@@ -3682,7 +3691,7 @@ def generate_monster_loot(
                 socket_count=socket_count,
                 field_18=generator.randrange(1, 0x8000),
                 field_28="none",
-                item_level=max(1, int(item_level)),
+                item_level=instance_level,
                 field_30=(
                     int(amount)
                     if definition.item_category in {"Currency", "InstantConsumable"}
@@ -3701,7 +3710,7 @@ def generate_monster_loot(
                         database,
                         definition,
                         class_name=class_name,
-                        item_level=max(1, int(item_level)),
+                        item_level=instance_level,
                         rarity=rarity,
                         enchantment_tier=enchantment_tier,
                         rng=generator,

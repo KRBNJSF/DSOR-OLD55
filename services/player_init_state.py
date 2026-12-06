@@ -40,6 +40,7 @@ from dso_server.protocol.inventory_codec import (
     free_inventory_location,
     owned_inventory_items,
     remove_unsupported_r225_starter_items,
+    normalize_ammunition_item_levels,
     repair_unknown_inventory_items,
     repair_r225_two_hand_weapon_allocations,
     repair_consumable_slot_allocations,
@@ -199,6 +200,7 @@ class PlayerInitializationState:
     inventory: Any = None
     rekeyed_next_item_id: int | None = None
     upgraded_item_levels_normalized: tuple[int, ...] = ()
+    ammunition_item_levels_normalized: tuple[int, ...] = ()
 
     # NewPlayer.
     game_currency_balances: Any = None
@@ -824,6 +826,15 @@ class PlayerInitializationStateService:
                 f"{len(repaired_unknown_items)} inventory item(s) with "
                 f"unknown templates on character {character.character_id}: "
                 f"{repaired_unknown_items}"
+            )
+        normalized_ammunition_ids = normalize_ammunition_item_levels(
+            inventory, self.static_database_path
+        )
+        state.ammunition_item_levels_normalized = normalized_ammunition_ids
+        if normalized_ammunition_ids:
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] normalized essence item levels "
+                f"for client sale prices: {normalized_ammunition_ids}"
             )
         from dso_server.protocol.item_upgrade_protocol import (
             normalize_server_upgraded_item_levels,
@@ -2232,9 +2243,12 @@ class PlayerInitializationStateService:
             )
         from dso_server.services.item_set_persistence import restore_persistent_item_set_effects
         restore_persistent_item_set_effects(s, state, self.static_database_path)
-        if state.upgraded_item_levels_normalized:
+        if (
+            state.upgraded_item_levels_normalized
+            or state.ammunition_item_levels_normalized
+        ):
             CharacterService._request_account_save(
                 s,
-                "normalized upgraded item levels",
+                "normalized item levels for client compatibility",
                 flush=True,
             )
