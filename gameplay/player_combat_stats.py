@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -1929,7 +1930,16 @@ def _calculate_vitality(
         operation = (
             modifier.arguments[1].casefold()
             if len(modifier.arguments) > 1
-            else "absolute"
+            # The client treats an unqualified MaxSkillResource modifier as
+            # relative. In particular, buff_large_resource_increase authors
+            # MaxSkillResource:$0 with a 0.24 value for a 24% pool increase.
+            # Reading that as +0.24 absolute leaves the server pool below the
+            # maximum shown by the client for every class.
+            else (
+                "relative"
+                if kind == "maxskillresource"
+                else "absolute"
+            )
         )
         if kind == "healthpointsregeneration":
             if operation == "relative":
@@ -2008,13 +2018,14 @@ def _calculate_vitality(
             f"set_multipliers={health_set_multipliers:.6f} "
             f"vitality={vitality_scale:.6f} max_health={maximum_health}"
         )
-    maximum_resource = max(
-        1,
-        int(round(
-            (database.base_resource(class_name, level) + resource_absolute)
-            * max(0.0, 1.0 + resource_relative)
-        )),
-    )
+    raw_resource = (
+        database.base_resource(class_name, level) + resource_absolute
+    ) * max(0.0, 1.0 + resource_relative)
+    # The client rounds the resource capacity up for its whole-point HUD.
+    # For example, the active 24% resource buff makes this mage's calculated
+    # capacity 319.2; rounding to nearest kept the server at 319 while the HUD
+    # showed 320.
+    maximum_resource = max(1, int(math.ceil(raw_resource)))
     return (
         maximum_health,
         maximum_resource,

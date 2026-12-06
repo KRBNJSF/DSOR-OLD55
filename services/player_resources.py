@@ -46,14 +46,30 @@ def _resource_popup_is_hit_flinch(definition) -> bool:
 
 def _reconciled_pool_value(
         previous_current: float, previous_maximum: float,
-        new_maximum: float, *, minimum: float) -> float:
-    """Preserve fullness across a max change; never turn a bonus into healing."""
+        new_maximum: float, *, minimum: float,
+        scale_with_maximum_growth: bool = False) -> float:
+    """Reconcile a live pool after its maximum changes.
+
+    Resource-cap increases preserve the current fill percentage, so a passive
+    that grants more maximum mana also increases the usable mana pool. Health
+    retains its existing behavior, and capacity decreases still clamp current
+    values without proportionally draining them.
+    """
 
     bounded_maximum = max(float(minimum), float(new_maximum))
     old_maximum = max(float(minimum), float(previous_maximum))
     old_current = max(float(minimum), float(previous_current))
     if old_current >= old_maximum:
         return bounded_maximum
+    if (
+        scale_with_maximum_growth
+        and old_maximum > 0.0
+        and bounded_maximum > old_maximum
+    ):
+        return min(
+            bounded_maximum,
+            old_current * bounded_maximum / old_maximum,
+        )
     return min(bounded_maximum, old_current)
 
 
@@ -434,6 +450,7 @@ class PlayerResourceService:
                     previous[3],
                     stats.maximum_resource,
                     minimum=0.0,
+                    scale_with_maximum_growth=True,
                 )
                 if rest_resource:
                     reconciled_resource = float(stats.maximum_resource)
