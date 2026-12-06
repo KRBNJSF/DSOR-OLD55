@@ -2719,6 +2719,7 @@ def generate_monster_loot(
     player_level: int,
     position: tuple[float, float, float],
     next_item_id: int,
+    monster_actor_id: int | None = None,
     monster_level: int | None = None,
     rng: random.Random | None = None,
     force_drops: bool = False,
