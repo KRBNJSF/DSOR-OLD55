@@ -24,6 +24,19 @@ MOUNTED = "boss_mortis_mounted"
 UNBOUND = "boss_mortis_unbound"
 LEGACY_PHASE1 = "boss_mortis_phase1"
 LEGACY_PHASE2 = "boss_mortis_phase2"
+LEGACY_PHASE_KNIGHT = "d3103_heroic_boss_add"
+LEGACY_SOUL_SPAWNER = "d3103_heroic_boss_soul_spawner"
+LEGACY_SOUL_TEMPLATES = frozenset({
+    "boss_05_weak_soul_template",
+    "boss_05_strong_soul_template",
+    "d3103_heroic_boss_weak_soul",
+    "d3103_heroic_boss_strong_soul",
+})
+LEGACY_SOUL_SUPPORT_TEMPLATES = frozenset({
+    LEGACY_SOUL_SPAWNER,
+    "boss_05_soul_spawner_template",
+    *LEGACY_SOUL_TEMPLATES,
+})
 FINAL_GEM_REWARDS = tuple(
     f"gem_{family}_n" for family in (
         "ruby", "onyx", "amethyst", "cyanit", "diamond",

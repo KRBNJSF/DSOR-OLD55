@@ -52,6 +52,10 @@ from dso_server.gameplay.local_map_state import (
     load_local_spawn_position,
     map_database_path,
 )
+from dso_server.gameplay.mortis_arena import (
+    LEGACY_SOUL_SUPPORT_TEMPLATES,
+    LEGACY_SOUL_TEMPLATES,
+)
 from dso_server.gameplay.map_collision_terrain import (
     CollisionTerrainError,
     MapCollisionTerrain,
@@ -1964,6 +1968,14 @@ def _load_monster(
         # used to make _load_monster reject the SpawnPoint, leaving the
         # arena without its damage-test targets.
         resistance_text = "0"
+    if (
+        not str(resistance_text).strip()
+        and str(template_id).casefold() in LEGACY_SOUL_SUPPORT_TEMPLATES
+    ):
+        # The Boss05 soul spawner and souls omit elemental resistances in
+        # static data. Treat omitted values as zero so these authored actors
+        # can be materialized by the legacy encounter.
+        resistance_text = "0"
     resistances = _parse_resistances(resistance_text)
     # ScaleMonsterForRank() unconditionally looks up these attributes. Retail
     # omits shield (8) and physical armor (20) from this particular snapshot
@@ -2710,7 +2722,8 @@ def _load_runtime_template(
     attack = attacks[0]
     static_strategies = {
         "staticstrategy", "noturnstaticstrategy",
-        "sleeplessstaticstrategy", "boss04strategy",
+        "noturnnotargetstaticstrategy", "sleeplessstaticstrategy",
+        "boss04strategy",
         "boss03strategy",
     }
     if activate_static_strategy:
@@ -2767,6 +2780,29 @@ def _load_runtime_definition(
         activate_static_strategy=activate_static_strategy,
     )
     if values is None:
+        if str(template_id).casefold() in LEGACY_SOUL_TEMPLATES:
+            # Mortis' souls have no combat skills. Their Boss05SoulStrategy
+            # sends them toward the boss, where the special progression
+            # counter consumes them. Keep them as moving actors so the arena
+            # controller can give them that scripted destination.
+            with _open_read_only(Path(static_database_path)) as database:
+                row = database.execute(
+                    "SELECT RunSpeed, AggroRange, EscapeRange, TravelDistance, "
+                    "CapsuleRadius FROM _Template_Monster WHERE Id=? LIMIT 1",
+                    (str(template_id),),
+                ).fetchone()
+            if row is not None:
+                return MonsterRuntimeDefinition(
+                    actor_id=int(actor_id),
+                    attack=_PLAYER_ONLY_ATTACK,
+                    run_speed=max(0.1, float(row[0] or 0.0)),
+                    aggro_range=max(0.0, float(row[1] or 0.0)),
+                    attack_interval=0.0,
+                    capsule_radius=max(0.1, float(row[4] or 0.3)),
+                    escape_range=max(0.0, float(row[2] or 0.0)),
+                    travel_distance=max(0.0, float(row[3] or 0.0)),
+                    attacks=(),
+                )
         # Damage dolls and mounted aura-only devices intentionally have no
         # Skills. Keep their authored actor/permanent effects in the world
         # without inventing movement or an autonomous attack.

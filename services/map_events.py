@@ -8814,6 +8814,8 @@ class MapEventService:
                 ready = viewer.gameplay_presence_ready
             if ready:
                 self._announce_runtime_group(viewer, combat, group)
+        if mortis is not None:
+            mortis.published(combat, monsters)
 
         scene_actor_ids = tuple(
             monster.actor_id

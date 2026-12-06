@@ -13,13 +13,27 @@ selection and late-viewer freeze filtering live in
    the resurrection animation can finish. The extracted map has no
    server-visible trigger volume for `BOSS_start_trigger`, so the encounter
    cannot depend on that client trigger arriving. Any later trigger signal is
-   idempotent.
+   idempotent. Its damage immunity is cleared before the startup lock is
+   recorded, so the statue gate is not restored after the resurrection. The
+   map also has no placements for Mortis' death knights, so
+   the controller spawns two authored D3103 knights beside him in each phase.
 2. When phase one dies, the controller waits for its authored four-second
    death animation, then spawns `boss_mortis_phase2` at the death position and
    facing. The active phase flag changes to `boss05_phase_2`. Its
    `Boss05Phase2KillAll` victory sequence is excluded from autonomous attacks;
    otherwise it repeatedly immobilizes the player and makes the boss drop
-   aggro.
+   aggro. The phase-two Nova also creates the authored 10-second, 4.25-metre
+   soulwater silence field at cast start, whose link is missing from the
+   static skill row. Its delayed damage hit no longer postpones the field.
+   The phase-two actor is explicitly released from any inherited damage gate;
+   its authored `BOSS_Immunity_ALL` effect protects against debuffs, not hits.
+   After the phase-two actor is published, the server applies the authored
+   `boss05_soul_target` status so the client draws the soul-absorption area.
+   The authored D3103 soul spawner creates weak and strong souls; scripted
+   movement guides them to Mortis, then a `SetDespawn` kill runs their
+   `soul_despawn` sequence and reports their absorption to the client-side
+   progression counter. Missing
+   resistance entries on these static support templates are treated as zero.
 3. Killing phase two switches to `boss05_phase_3`, retires any surviving arena
    adds, and leaves the authored `BOSS_death` and exit signals to complete the
    run.

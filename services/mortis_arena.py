@@ -10,15 +10,21 @@ import threading
 import time
 
 from dso_server.runtime import resident_content
+from dso_server.runtime.player_level import PLAYER_LEVEL_CAP
 from dso_server.gameplay.mortis_arena import (
     DRAGON, ADD_DRAGON, MOUNTED, UNBOUND, LEGACY_PHASE1, LEGACY_PHASE2,
+    LEGACY_PHASE_KNIGHT, LEGACY_SOUL_SPAWNER, LEGACY_SOUL_TEMPLATES,
     freeze_effect_ids,
     is_legacy_phase_map, is_mortis_map,
 )
 from dso_server.gameplay.map_event_state import GatedSpawnRow
 from dso_server.gameplay.local_monster_state import load_monster_permanent_status_effects
+from dso_server.protocol.combat_protocol import (
+    CombatBatch, Kill, KillServerCommand, encode_combat_batch,
+)
 from dso_server.protocol.gameplay_protocol import (
-    MonsterUpdate, StatusEffect, encode_monster_update, encode_status_effect,
+    MonsterSpawnBatch, MonsterUpdate, StatusEffect, StatusEffectEntry,
+    StatusEffectServerCommand, encode_monster_update, encode_status_effect,
 )
 
 LEGACY_PHASE1_STARTUP_SECONDS = 5.0
@@ -59,6 +65,43 @@ def _healing_aura(static_path):
     return "", 0.0
 
 
+@lru_cache(maxsize=8)
+def _soul_target_effect(static_path):
+    with sqlite3.connect(resident_content.resolved(static_path).as_uri() + "?mode=ro", uri=True) as db:
+        row = db.execute(
+            "SELECT rowid - 1, COALESCE(StatusEffectDuration, 0) "
+            "FROM _Template_StatusEffect WHERE Id='boss05_soul_target' "
+            "LIMIT 1",
+        ).fetchone()
+    if row is None:
+        return None
+    return int(row[0]), max(0, round(float(row[1]) * 25.0))
+
+
+def _soul_target_entry(static_path, actor_id):
+    definition = _soul_target_effect(static_path)
+    if definition is None:
+        return None
+    effect_id, duration_ticks = definition
+    return StatusEffectEntry(
+        effect_id=effect_id,
+        # Keep this outside the permanent-effect ordinal range (1..n).
+        field_04=((int(actor_id) & 0xFFFFFF) << 8) | 0xFF,
+        field_0c=0,
+        field_14=25,
+        field_08=0,
+        field_18=0,
+        field_10=duration_ticks,
+        field_1c=PLAYER_LEVEL_CAP,
+        field_20=int(actor_id),
+        field_25=False,
+        field_26=False,
+        field_39=True,
+        has_details=True,
+        values=(0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+
+
 def arena(server, runtime):
     if runtime is None or not is_mortis_map(runtime.map_id):
         return None
@@ -89,6 +132,9 @@ class MortisArena:
         self.phase2_due_at = None
         self.phase1_death_position = None
         self.phase1_death_yaw = 0.0
+        self.legacy_knight_actor_ids = set()
+        self.legacy_soul_arrivals = {}
+        self.legacy_soul_target_statuses = {}
         self.lifetimes = {}
         self.transforms = {}
         self.waking = set()
@@ -140,7 +186,11 @@ class MortisArena:
 
     def _schedule(self):
         scheduler = getattr(self.runtime, "scheduler", None)
-        if self.is_legacy and self.phase != "phase2_pending" and not self.awakening:
+        if (
+            self.is_legacy
+            and self.phase not in {"phase2_pending", "phase2"}
+            and not self.awakening
+        ):
             return
         if scheduler is not None and not self.completed and self.server._map_event_sessions(self.runtime):
             with self.lock:
@@ -190,7 +240,56 @@ class MortisArena:
         self.phase = "phase1"
         self._set_legacy_phase(1)
         self._wake(LEGACY_PHASE1)
+        _sessions, combat = self._context()
+        if combat is not None:
+            with combat.lock:
+                position = next((
+                    combat.monster_positions.get(actor, monster.position)
+                    for actor, monster in combat.monsters.items()
+                    if monster.template_id.casefold() == LEGACY_PHASE1
+                    and combat.monster_health.get(actor, 0) > 0
+                ), None)
+            if position is not None:
+                self._spawn(self._legacy_phase_support(position, phase=1))
         self._schedule()
+
+    @staticmethod
+    def _legacy_phase_support(position, *, phase):
+        x, y, z = position
+        # The extracted legacy maps have no SpawnPoint rows for these authored
+        # Boss05 helpers. Place a pair around Mortis so their native templates
+        # and strategies still participate in each phase.
+        entries = [
+            (
+                LEGACY_PHASE_KNIGHT,
+                (x + math.cos(angle) * 5.0, y, z + math.sin(angle) * 5.0),
+            )
+            for angle in (math.pi / 2.0, math.pi * 3.0 / 2.0)
+        ]
+        if int(phase) == 2:
+            entries.append((LEGACY_SOUL_SPAWNER, (x + 7.0, y, z + 3.0)))
+        return tuple(entries)
+
+    def _retire_legacy_actor_ids(self, actor_ids):
+        sessions, _combat = self._context()
+        actors = tuple(sorted({int(actor) for actor in actor_ids}))
+        if not sessions or not actors:
+            return
+        slots = []
+        with self.runtime.lock:
+            for actor in actors:
+                # One-off scripted retirement gets its own event-set row; the
+                # actors remain in -214 for normal encounter cleanup.
+                slot = -2_250_000 - actor
+                self.runtime.event_set_actor_ids.setdefault(slot, set()).add(actor)
+                slots.append(slot)
+        self.server._retire_event_monsters(self.runtime, sessions, tuple(slots))
+
+    def _retire_legacy_knights(self):
+        with self.lock:
+            actors = tuple(self.legacy_knight_actor_ids)
+            self.legacy_knight_actor_ids.clear()
+        self._retire_legacy_actor_ids(actors)
 
     def _spawn_legacy_phase2(self, *, force=False):
         with self.lock:
@@ -208,7 +307,11 @@ class MortisArena:
         if position is None:
             return
         self._set_legacy_phase(2)
-        self._spawn(((LEGACY_PHASE2, position, rotation),))
+        self._retire_legacy_knights()
+        self._spawn((
+            (LEGACY_PHASE2, position, rotation),
+            *self._legacy_phase_support(position, phase=2),
+        ))
 
     def _complete_legacy_boss(self):
         if self.completed:
@@ -222,6 +325,12 @@ class MortisArena:
             return
         with combat.lock:
             remaining = set(combat.alive_actor_ids)
+            for actor, monster in combat.monsters.items():
+                if monster.template_id.casefold() in LEGACY_SOUL_TEMPLATES:
+                    combat.scripted_monster_targets.pop(actor, None)
+        with self.lock:
+            self.legacy_knight_actor_ids.clear()
+            self.legacy_soul_arrivals.clear()
         if not remaining:
             return
         with self.runtime.lock:
@@ -257,6 +366,8 @@ class MortisArena:
                                 del self.awakening[actor]
                     if self.phase == "phase2_pending":
                         self._spawn_legacy_phase2()
+                    elif self.phase == "phase2":
+                        self._guide_legacy_souls(combat, now)
                 return
             if combat is not None:
                 now = time.perf_counter()
@@ -332,6 +443,12 @@ class MortisArena:
                 combat.mortis_released_actor_ids.add(actor)
                 combat.scripted_dormant_actor_ids.discard(actor)
                 combat.monster_spawn_started_at.pop(actor, None)
+                # Dormant Mortis actors are invulnerable while frozen. Clear
+                # that state before begin_monster_spawn snapshots it, so the
+                # entrance lock restores the intended vulnerable state.
+                combat.monsters[actor] = replace(
+                    combat.monsters[actor], invulnerable=False,
+                )
                 startup_overrides = (
                     {actor: LEGACY_PHASE1_STARTUP_SECONDS}
                     if self.is_legacy and template.casefold() == LEGACY_PHASE1
@@ -353,6 +470,57 @@ class MortisArena:
                 f"[mortis-arena] awakening {template}, actor={actor}; "
                 f"removed {removed_freeze} initial-freeze effect(s) from combat state"
             )
+
+    def _guide_legacy_souls(self, combat, now):
+        if self.phase != "phase2":
+            return
+        with combat.lock:
+            boss_position = next((
+                combat.monster_positions.get(actor, monster.position)
+                for actor, monster in combat.monsters.items()
+                if monster.template_id.casefold() == LEGACY_PHASE2
+                and combat.monster_health.get(actor, 0) > 0
+            ), None)
+            soul_positions = {}
+            for actor, monster in combat.monsters.items():
+                if monster.template_id.casefold() not in LEGACY_SOUL_TEMPLATES:
+                    continue
+                if combat.monster_health.get(actor, 0) <= 0:
+                    combat.scripted_monster_targets.pop(actor, None)
+                    continue
+                position = combat.monster_positions.get(actor, monster.position)
+                soul_positions[actor] = position
+                if boss_position is not None:
+                    # Boss05SoulStrategy is client-authored content; drive the
+                    # missing server AI toward Mortis so each soul reaches the
+                    # destination that advances the encounter's soul counter.
+                    combat.scripted_monster_targets[actor] = boss_position
+
+        if boss_position is None:
+            return
+        arrived = []
+        with self.lock:
+            for actor in tuple(self.legacy_soul_arrivals):
+                if actor not in soul_positions:
+                    del self.legacy_soul_arrivals[actor]
+            for actor, position in soul_positions.items():
+                if math.dist(position, boss_position) <= 1.5:
+                    deadline = self.legacy_soul_arrivals.setdefault(
+                        actor, now + 1.25,
+                    )
+                    if now >= deadline:
+                        arrived.append(actor)
+                else:
+                    self.legacy_soul_arrivals.pop(actor, None)
+        if not arrived:
+            return
+        self._absorb_legacy_souls(combat, arrived)
+        with combat.lock:
+            for actor in arrived:
+                combat.scripted_monster_targets.pop(actor, None)
+        with self.lock:
+            for actor in arrived:
+                self.legacy_soul_arrivals.pop(actor, None)
 
     def _spawn(self, entries):
         sessions, combat = self._context()
@@ -418,10 +586,185 @@ class MortisArena:
 
     def spawned(self, combat, monsters):
         now = time.perf_counter()
+        boss_position = None
+        if self.is_legacy and self.phase == "phase2":
+            with combat.lock:
+                boss_position = next((
+                    combat.monster_positions.get(actor, monster.position)
+                    for actor, monster in combat.monsters.items()
+                    if monster.template_id.casefold() == LEGACY_PHASE2
+                    and combat.monster_health.get(actor, 0) > 0
+                ), None)
         for monster in monsters:
             lifetime, despawn = _lifetime(str(combat.encounter.static_database_path), monster.template_id)
             if lifetime > 0:
                 self.lifetimes[monster.actor_id] = (now + lifetime, despawn)
+            if self.is_legacy:
+                template = monster.template_id.casefold()
+                if template == LEGACY_PHASE_KNIGHT:
+                    with self.lock:
+                        self.legacy_knight_actor_ids.add(int(monster.actor_id))
+                elif template == LEGACY_PHASE2:
+                    # Phase two has no authored damage immunity. Its permanent
+                    # BOSS_Immunity_ALL effect blocks debuffs only; make sure
+                    # a phase transition cannot carry over a damage gate.
+                    combat.set_monster_invulnerable(
+                        (int(monster.actor_id),), False,
+                    )
+                    entry = _soul_target_entry(
+                        combat.encounter.static_database_path,
+                        int(monster.actor_id),
+                    )
+                    if entry is not None:
+                        self.legacy_soul_target_statuses[
+                            int(monster.actor_id)
+                        ] = entry
+                        self._remember_legacy_soul_target_status(
+                            combat, int(monster.actor_id), entry,
+                        )
+                elif template in LEGACY_SOUL_TEMPLATES:
+                    with combat.lock:
+                        if boss_position is not None:
+                            combat.scripted_monster_targets[int(monster.actor_id)] = boss_position
+
+    def _remember_legacy_soul_target_status(
+            self, combat, actor_id, entry) -> None:
+        """Keep the target in future NewMonster snapshots for late viewers."""
+
+        command = StatusEffectServerCommand(
+            StatusEffect(False, (entry,)), int(actor_id),
+        )
+        with combat.lock:
+            groups = getattr(combat, "_runtime_spawn_groups", ())
+            for index, group in enumerate(groups):
+                if int(actor_id) not in group.actor_id_set:
+                    continue
+                already_present = any(
+                    isinstance(existing, StatusEffectServerCommand)
+                    and int(existing.actor_id) == int(actor_id)
+                    and any(
+                        int(effect.effect_id) == int(entry.effect_id)
+                        for effect in existing.value.entries
+                    )
+                    for existing in group.spawn_batch.commands
+                )
+                if already_present:
+                    return
+                combat._runtime_spawn_groups[index] = replace(
+                    group,
+                    spawn_batch=MonsterSpawnBatch(
+                        (*group.spawn_batch.commands, command),
+                    ),
+                )
+                return
+
+    def published(self, combat, monsters):
+        """Send phase-two target status after the actor's NewMonster packet."""
+
+        if not self.is_legacy:
+            return
+        sessions, _combat = self._context()
+        for monster in monsters:
+            actor = int(monster.actor_id)
+            entry = self.legacy_soul_target_statuses.get(actor)
+            if entry is None:
+                continue
+            packet = encode_status_effect(
+                StatusEffect(False, (entry,)), actor_id=actor,
+            )
+            sent = 0
+            for viewer in sessions:
+                with viewer.flow_lock:
+                    ready = (
+                        viewer.gameplay_combat_state is combat
+                        and actor in viewer.gameplay_spawned_monster_actor_ids
+                    )
+                if not ready:
+                    continue
+                viewer.send_reliable_ordered(
+                    packet, track=True, label="mortis-soul-target",
+                )
+                sent += 1
+            print(
+                f"[mortis-arena] published boss05_soul_target "
+                f"effect_id={entry.effect_id}, actor={actor}, viewers={sent}"
+            )
+
+    def _absorb_legacy_souls(self, combat, actor_ids):
+        """Finish arrived souls through their authored soul_despawn sequence."""
+
+        sessions, _combat = self._context()
+        static_path = str(combat.encounter.static_database_path)
+        despawn_ticks = max(1, round(_death_duration(
+            static_path, "d3103_heroic_boss_weak_soul",
+        ) * 25.0))
+        with combat.lock:
+            boss_actor = next((
+                int(actor)
+                for actor, monster in combat.monsters.items()
+                if monster.template_id.casefold() == LEGACY_PHASE2
+            ), 0)
+            absorb = tuple(
+                int(actor) for actor in actor_ids
+                if int(actor) in combat.monsters
+                and combat.monster_health.get(int(actor), 0) > 0
+            )
+            positions = {
+                actor: tuple(combat.monster_positions.get(
+                    actor, combat.monsters[actor].position,
+                ))
+                for actor in absorb
+            }
+            combat.retire_monsters(absorb)
+            for actor in absorb:
+                combat.scripted_monster_targets.pop(actor, None)
+        if not absorb:
+            return
+
+        with self.runtime.lock:
+            for registered in self.runtime.event_set_actor_ids.values():
+                registered.difference_update(absorb)
+
+        server_tick = max(
+            (
+                int(getattr(viewer, "gameplay_chase_server_tick", 0) or 0)
+                for viewer in sessions
+            ),
+            default=0,
+        ) & 0xFFFFFFFF
+        for viewer in sessions:
+            with viewer.flow_lock:
+                if viewer.gameplay_combat_state is not combat:
+                    continue
+                visible = set(viewer.gameplay_spawned_monster_actor_ids)
+            commands = tuple(
+                KillServerCommand(
+                    Kill(
+                        server_tick=server_tick,
+                        hit_tags=(),
+                        animation_time=despawn_ticks,
+                        field_4c=0,
+                        killer_actor_id=boss_actor,
+                        position=positions[actor],
+                        skill_id=0,
+                        projectile_id=0xFFFFFFFF,
+                        # SetDespawn runs the soul's authored soul_despawn
+                        # sequence instead of the missing default death clip.
+                        field_78=True,
+                    ),
+                    actor,
+                )
+                for actor in absorb if actor in visible
+            )
+            if commands:
+                viewer.send_reliable_ordered(
+                    encode_combat_batch(CombatBatch(commands)),
+                    track=True, label="mortis-soul-absorption",
+                )
+        print(
+            f"[mortis-arena] absorbed {len(absorb)} soul(s) with "
+            f"soul_despawn; killer={boss_actor}"
+        )
 
     def _expire_minions(self, combat, now):
         # Mortis' gate skeletons transform only if they survive their lifetime;
@@ -508,6 +851,11 @@ class MortisArena:
         if self.is_legacy:
             for monster in monsters:
                 template = str(monster.template_id).casefold()
+                with self.lock:
+                    self.legacy_knight_actor_ids.discard(int(monster.actor_id))
+                    self.legacy_soul_arrivals.pop(int(monster.actor_id), None)
+                with combat.lock:
+                    combat.scripted_monster_targets.pop(int(monster.actor_id), None)
                 if template == LEGACY_PHASE1 and self.phase == "phase1":
                     with combat.lock:
                         self.phase1_death_position = combat.monster_positions.get(

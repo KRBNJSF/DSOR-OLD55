@@ -3874,6 +3874,23 @@ class LocalCombatState:
                 if row is not None
                 else ()
             )
+            if (
+                row is not None
+                and str(row[0]).casefold() == "boss05phase2nova"
+            ):
+                from dso_server.gameplay.mortis_arena import is_legacy_phase_map
+
+                if is_legacy_phase_map(self.encounter.map_id):
+                    # The legacy phase-two Nova is missing its authored
+                    # LocationStatusEffects link, although the silence
+                    # puddle resources are present in static content. Reuse
+                    # the normal monster location-visual path so the
+                    # soulwater field renders and applies its silence aura.
+                    location_visual_effects += self._load_victim_status_effects(
+                        db,
+                        "boss05_silence_field_aura,C:1.0",
+                        default_trigger="skillstart",
+                    )
             # Normal Arachna's legacy summon omits the ground-pool entry
             # present in the newer encounter. Use the existing pool resource
             # for its visual at the caster's summon position.

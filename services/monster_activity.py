@@ -326,6 +326,20 @@ class MonsterActivityService:
                         location_delay = (
                             impact_ticks / SERVER_TICKS_PER_SECOND
                         )
+                        if (
+                            str(attack.definition.resource_id).casefold()
+                            == "boss05phase2nova"
+                            and any(
+                                str(effect.resource_id).casefold()
+                                == "boss05_silence_field_aura"
+                                for effect in location_visuals
+                            )
+                        ):
+                            # Nova's 85-frame hit delay is for its damage.
+                            # The legacy soulwater silence puddle belongs to
+                            # the cast start; waiting for impact can place it
+                            # after Mortis has already been killed.
+                            location_delay = 0.0
                         print(
                             f"[{GAMEPLAY_SERVICE_NAME}] scheduled monster "
                             f"location visual(s) actor="
