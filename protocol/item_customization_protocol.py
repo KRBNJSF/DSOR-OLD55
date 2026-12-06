@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from contextlib import closing
 from pathlib import Path
 import copy
-import math
 import sqlite3
 import struct
 
@@ -89,11 +88,6 @@ def apply_item_customizations(inventory, currency, changes, *, database_path,
             r, g, b, a = rgba
             return definition, (a << 24) | (r << 16) | (g << 8) | b, int(palette['ColorId'])
 
-        scaling = db.execute('SELECT VirtualCurrencyCostMultiplier FROM _Template_DynamicLevelCosts '
-                             'WHERE Level=?', (max(1, int(level)),)).fetchone()
-        if scaling is None:
-            raise ValueError('missing customization price level')
-        factor = float(scaling[0])
         for change in changes:
             slot = CUSTOMIZATION_SLOTS[change.slot_type]
             ids = [item_id for item_id, slots in builder.inventory.equipment_slots.items() if slot in slots]
@@ -121,7 +115,11 @@ def apply_item_customizations(inventory, currency, changes, *, database_path,
                         raise ValueError('stale skin selection')
                     if change.remove_skin:
                         old_row = row('_Template_EquipmentSkin', change.remove_skin)
-                        price += PurchasePrice(vc=math.floor(int(old_row['RemovePrice']) * factor + .5))
+                        # EquipmentSkin prices are flat authored amounts. The
+                        # customization UI quotes these values directly; the
+                        # dynamic level multiplier is for explicitly scaled
+                        # systems such as crafting, not appearance changes.
+                        price += PurchasePrice(vc=int(old_row['RemovePrice']))
                     if desired:
                         skin_row = row('_Template_EquipmentSkin', desired)
                         classes = str(skin_row['CharClass'] or '').split(';')
@@ -130,7 +128,7 @@ def apply_item_customizations(inventory, currency, changes, *, database_path,
                         if set(str(skin_row['SlotType']).split(',')) != set(str(item_row['SlotType']).split(',')):
                             raise ValueError('skin does not fit this equipment')
                         price += PurchasePrice(rc=int(skin_row['ApplyPriceRC']),
-                                               vc=math.floor(int(skin_row['ApplyPriceVC']) * factor + .5))
+                                               vc=int(skin_row['ApplyPriceVC']))
                     item.field_f8 = desired
             if change.apply_color or change.remove_color:
                 if item.field_3c:
