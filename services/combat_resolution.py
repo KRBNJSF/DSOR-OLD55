@@ -1105,17 +1105,27 @@ class CombatResolutionService:
             or bool(getattr(resolution, "blocked", False))
             or bool(getattr(resolution, "damage_immune", False))
             or bool(getattr(resolution, "killed", False))
+            or bool(getattr(resolution, "health_changed", False))
         ):
+            health_changed = bool(
+                getattr(resolution, "health_changed", False)
+            )
             resolution_damage = int(getattr(resolution, "damage", 0))
             summon_hit = getattr(
                 resolution, "life_leech_skill_index", None
             ) is not None
             hit_source_actor_id = (
-                resolution.source_actor_id
-                if resolution.source_actor_id is not None
-                else resolution.attacker_actor_id
+                0
+                if health_changed
+                else (
+                    resolution.source_actor_id
+                    if resolution.source_actor_id is not None
+                    else resolution.attacker_actor_id
+                )
             )
-            hit_attacker_actor_id = int(resolution.attacker_actor_id)
+            hit_attacker_actor_id = (
+                0 if health_changed else int(resolution.attacker_actor_id)
+            )
             if resolution_damage > 0 and summon_hit:
                 # R225 classifies outgoing damage text from Hit +0x5c. A
                 # summon's actor is not the local player, so attribute this
@@ -1124,9 +1134,10 @@ class CombatResolutionService:
                 # a positive value creates a separate AddCombatValue at +0x60
                 # (which looked like a heal on the dwarf in-game).
                 hit_attacker_actor_id = int(hit_source_actor_id)
-            hit_damage_type = _wire_hit_damage_type(
-                getattr(resolution, "hit_tags", ())
+            hit_tags = () if health_changed else getattr(
+                resolution, "hit_tags", ()
             )
+            hit_damage_type = _wire_hit_damage_type(hit_tags)
             if os.getenv("DSO_HIT_TRACE", "").strip().casefold() in {
                 "1", "true", "yes", "on",
             }:
@@ -1152,7 +1163,7 @@ class CombatResolutionService:
             commands.append(HitServerCommand(
                 Hit(
                     server_tick=resolution.server_tick,
-                    hit_tags=resolution.hit_tags,
+                    hit_tags=hit_tags,
                     field_48=bool(getattr(resolution, "blocked", False)),
                     # +0x49 is CriticalHit in the client handler, not a
                     # killed flag. Death is represented by KillCommand.
@@ -1161,7 +1172,10 @@ class CombatResolutionService:
                     maximum_health=resolution.maximum_health,
                     absorbed_damage=0,
                     shield_damage=0,
-                    damage=_wire_uint32(resolution.damage),
+                    damage=(
+                        0 if health_changed
+                        else _wire_uint32(resolution.damage)
+                    ),
                     damage_type=hit_damage_type,
                     attacker_actor_id=hit_attacker_actor_id,
                     source_actor_id=hit_source_actor_id,
@@ -1172,13 +1186,17 @@ class CombatResolutionService:
                     # Only set it when the target actually has damage immunity.
                     field_80=bool(getattr(resolution, "damage_immune", False)),
                     field_81=False,
-                    combat_text_type=_combat_text_type(
-                        resolution.hit_tags,
-                        periodic_damage=bool(resolution.periodic_damage),
-                    ) if not bool(
-                        getattr(resolution, "damage_immune", False)
-                    ) else (
-                        "DamageImmunityOther"
+                    combat_text_type=(
+                        "" if health_changed else (
+                            _combat_text_type(
+                                resolution.hit_tags,
+                                periodic_damage=bool(
+                                    resolution.periodic_damage
+                                ),
+                            ) if not bool(
+                                getattr(resolution, "damage_immune", False)
+                            ) else "DamageImmunityOther"
+                        )
                     ),
                 ),
                 resolution.target_actor_id,

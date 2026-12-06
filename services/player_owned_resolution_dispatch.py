@@ -65,6 +65,63 @@ class PlayerOwnedResolutionDispatchService:
         for application in applications:
             wearer = target_sessions.get(int(application.target_actor_id))
             if wearer is None:
+                if int(getattr(application, "healed_amount", 0)) > 0:
+                    combat = next(
+                        (
+                            viewer.gameplay_combat_state
+                            for viewer in target_sessions.values()
+                            if getattr(viewer, "gameplay_combat_state", None)
+                            is not None
+                        ),
+                        None,
+                    )
+                    target_actor_id = int(application.target_actor_id)
+                    if (
+                        combat is not None
+                        and target_actor_id in combat.monsters
+                    ):
+                        with combat.lock:
+                            monster_position = combat.monster_positions.get(
+                                target_actor_id,
+                                combat.monsters[target_actor_id].position,
+                            )
+                        resolution = DamageResolution(
+                            target_actor_id=target_actor_id,
+                            attacker_actor_id=int(application.source_actor_id),
+                            current_health=int(application.current_health),
+                            maximum_health=int(application.maximum_health),
+                            damage=0,
+                            killed=False,
+                            position=tuple(monster_position),
+                            server_tick=int(application.server_tick),
+                            hit_tags=(),
+                            skill_index=int(
+                                getattr(application, "source_skill_index", 0)
+                            ),
+                            victim_status_effects=tuple(
+                                application.status_effects
+                            ),
+                            source_actor_id=int(application.source_actor_id),
+                            health_changed=True,
+                        )
+                        for viewer in {
+                            id(value): value
+                            for value in target_sessions.values()
+                        }.values():
+                            if (
+                                viewer.gameplay_combat_state is combat
+                                and target_actor_id in getattr(
+                                    viewer,
+                                    "gameplay_spawned_monster_actor_ids",
+                                    set(),
+                                )
+                            ):
+                                CharacterService._send_combat_resolution(
+                                    viewer,
+                                    resolution,
+                                    label="monster-aura-heal",
+                                    include_item_set_procs=False,
+                                )
                 continue
             if application.remove:
                 CharacterService._remove_managed_player_aura_effects(wearer, application.status_effects)

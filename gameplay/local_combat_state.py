@@ -1828,6 +1828,9 @@ class DamageResolution:
     location_aura_hit: bool = False
     # Some location effects drive their receiver ticks at the aura's rate.
     victim_status_tick_interval: float | None = None
+    # A positive aura heal changed this actor's authoritative health pool.
+    # Publish a silent zero-damage Hit with the updated health pair.
+    health_changed: bool = False
 
 
 class _MonsterOccupancy:
@@ -2394,6 +2397,10 @@ class LocalCombatState:
         # Monster actor -> (construction actor, retaliation expiry). A
         # construction that damaged a monster is what the monster turns on.
         self.player_summon_threat: dict[int, tuple[int, float]] = {}
+        # Grimmag actor -> (player actor, retaliation expiry). Turrets can hit
+        # him beyond normal sight range, so he pursues the owner rather than
+        # the construction that dealt the damage.
+        self.grimmag_damage_threat: dict[int, tuple[int, float]] = {}
         # (summon actor, hidden skill index) -> when its CoolDown allows it.
         self.player_summon_hidden_skill_ready_at: dict[tuple[int, int], float] = {}
         self._hidden_skill_rows: dict[str, tuple[int, float] | None] = {}
@@ -3011,6 +3018,7 @@ class LocalCombatState:
                 if (actor_id in self.temporary_monster_summons
                         and self.monster_health.get(actor_id, 0) <= 0):
                     self._retired_monster_summon_actor_ids.add(actor_id)
+            self.grimmag_damage_threat.pop(actor_id, None)
             self.active_monster_actor_ids.discard(actor_id)
             if reset:
                 self.returning_home_actor_ids.discard(actor_id)
@@ -3531,6 +3539,7 @@ class LocalCombatState:
             return False
         if active:
             self.invalidate_monster_summons(actor_id)
+            self.grimmag_damage_threat.pop(actor_id, None)
             if reason:
                 cancelled_hits = sum(
                     pending.target_actor_id == actor_id
@@ -3679,6 +3688,14 @@ class LocalCombatState:
             MONSTER_STOP_DISTANCE,
             body_radius + 0.75,
         )
+        if LocalCombatState._is_grimmag_boss(monster):
+            # Long-range meteor and summon skills have a 60 m targeting
+            # radius, but that is not Grimmag's movement standoff. Use his
+            # ordinary attack reach so he follows players beyond it.
+            attack_reach = max(
+                0.0, float(monster.attack.attack_range)
+            )
+            return max(body_clearance, attack_reach)
         has_melee = any(
             attack.command_id in {SKILL_COMMAND, TARGET_SKILL_COMMAND}
             and attack.attack_range <= 8.0
@@ -7043,11 +7060,21 @@ class LocalCombatState:
                 float(now) + float(lifetime),
             )
 
-    def _retire_temporary_monster_summon(self, actor_id: int) -> None:
+    def _retire_monster_summon(
+        self, actor_id: int, *, caster_actor_id: int | None = None,
+    ) -> None:
+        actor_id = int(actor_id)
         record = self.temporary_monster_summons.pop(actor_id, None)
-        if record is None:
+        caster = (
+            int(record.caster_actor_id)
+            if record is not None
+            else (
+                None if caster_actor_id is None else int(caster_actor_id)
+            )
+        )
+        if caster is None:
             return
-        self.monster_summoned_actor_ids.get(record.caster_actor_id, set()).discard(actor_id)
+        self.monster_summoned_actor_ids.get(caster, set()).discard(actor_id)
         self._retired_monster_summon_actor_ids.add(actor_id)
         # A real combat death already owns its kill packet and rewards.
         if self.monster_health.get(actor_id, 0) > 0:
@@ -7055,10 +7082,11 @@ class LocalCombatState:
             self.pending_monster_summon_discards.add(actor_id)
 
     def invalidate_monster_summons(self, caster_actor_id: int) -> None:
-        """Cancel delayed casts and retire finite children on caster reset/death.
+        """Cancel queued summons and retire their children on reset/death.
 
         Called under the combat lock; wire publication is drained separately.
-        Existing unlimited-lifetime summon skills retain their prior behavior.
+        Leash resets retire only finite children. A dead caster also takes its
+        unlimited-lifetime fight summons with it.
         """
         caster = int(caster_actor_id)
         self._monster_summon_generations[caster] = self._monster_summon_generations.get(caster, 0) + 1
@@ -7068,8 +7096,12 @@ class LocalCombatState:
         self._delayed_monster_summons = [(at, r) for at, r in self._delayed_monster_summons
                                          if r.caster_actor_id != caster
                                          or r.survives_caster_death]
+        caster_dead = self.monster_health.get(caster, 0) <= 0
         for actor_id in tuple(self.monster_summoned_actor_ids.get(caster, ())):
-            self._retire_temporary_monster_summon(actor_id)
+            if caster_dead or int(actor_id) in self.temporary_monster_summons:
+                self._retire_monster_summon(
+                    actor_id, caster_actor_id=caster,
+                )
 
     def expire_monster_summons(self, *, now: float, retire_all: bool = False) -> None:
         for actor_id, record in tuple(self.temporary_monster_summons.items()):
@@ -7077,7 +7109,7 @@ class LocalCombatState:
                     or self.monster_health.get(record.caster_actor_id, 0) <= 0
                     or record.caster_generation != self._monster_summon_generations.get(record.caster_actor_id, 0)
                     or float(now) >= record.expires_at):
-                self._retire_temporary_monster_summon(actor_id)
+                self._retire_monster_summon(actor_id)
 
     def monster_activated_location_visuals(self, attack) -> tuple[
         tuple[tuple[VictimStatusEffectDefinition, ...],
@@ -8018,6 +8050,7 @@ class LocalCombatState:
             if (
                 self.monster_health.get(monster_id, 0) <= 0
                 or monster_id in self.returning_home_actor_ids
+                or self._is_grimmag_boss(self.monsters.get(monster_id))
                 # Wave defenders keep the target their authoring gave them.
                 or monster_id in self.holdground_targets
             ):
@@ -12864,12 +12897,103 @@ class LocalCombatState:
                     monster, invulnerable=bool(invulnerable),
                 )
 
-    def assign_monster_targets(self, actor_ids, candidates):
+    @staticmethod
+    def _is_grimmag_boss(monster) -> bool:
+        if monster is None:
+            return False
+        return (
+            "grimmag" in str(getattr(monster, "template_id", "")).casefold()
+            and (
+                bool(getattr(monster, "is_boss", False))
+                or is_boss_rank(getattr(monster, "rank_id", ""))
+            )
+        )
+
+    def note_grimmag_damage_threat(
+        self, monster_actor_id: int, attacker_actor_id: int, *, now: float,
+    ) -> None:
+        """Make Grimmag pursue the player behind a distant damaging hit."""
+
+        monster_actor_id = int(monster_actor_id)
+        monster = self.monsters.get(monster_actor_id)
+        if (
+            not self._is_grimmag_boss(monster)
+            or self.monster_health.get(monster_actor_id, 0) <= 0
+        ):
+            return
+        attacker_actor_id = int(attacker_actor_id)
+        summon = self.player_summons.get(attacker_actor_id)
+        if summon is not None:
+            attacker_actor_id = int(summon.owner_actor_id)
+        self.grimmag_damage_threat[monster_actor_id] = (
+            attacker_actor_id,
+            float(now) + PLAYER_SUMMON_AGGRO_SECONDS,
+        )
+
+    def grimmag_damage_threat_actor_ids(
+        self, *, now: float,
+    ) -> frozenset[int]:
+        """Return living Grimmag bosses with an active damage target."""
+
+        active = set()
+        for monster_actor_id, (player_actor_id, expires_at) in tuple(
+            self.grimmag_damage_threat.items()
+        ):
+            if (
+                float(expires_at) <= float(now)
+                or self.monster_health.get(monster_actor_id, 0) <= 0
+                or not self._is_grimmag_boss(
+                    self.monsters.get(monster_actor_id)
+                )
+            ):
+                self.grimmag_damage_threat.pop(monster_actor_id, None)
+                continue
+            health = self.player_health.get(int(player_actor_id))
+            if health is not None and int(health[0]) <= 0:
+                self.grimmag_damage_threat.pop(monster_actor_id, None)
+                continue
+            active.add(int(monster_actor_id))
+        return frozenset(active)
+
+    def engaged_grimmag_actor_ids(
+        self, player_actor_ids,
+    ) -> frozenset[int]:
+        """Keep Grimmag active while its living player target is in this map."""
+
+        player_ids = {int(actor_id) for actor_id in player_actor_ids}
+        active = set()
+        for monster_actor_id, target_actor_id in tuple(
+            self.monster_target_actor_ids.items()
+        ):
+            monster_actor_id = int(monster_actor_id)
+            target_actor_id = int(target_actor_id)
+            if (
+                monster_actor_id in self.returning_home_actor_ids
+                or self.monster_health.get(monster_actor_id, 0) <= 0
+                or target_actor_id not in player_ids
+                or not self._is_grimmag_boss(
+                    self.monsters.get(monster_actor_id)
+                )
+            ):
+                continue
+            health = self.player_health.get(target_actor_id)
+            if health is not None and int(health[0]) <= 0:
+                continue
+            if self.monster_hostile_to_player(
+                monster_actor_id, target_actor_id
+            ):
+                active.add(monster_actor_id)
+        return frozenset(active)
+
+    def assign_monster_targets(
+        self, actor_ids, candidates, *, forced_target_candidates=(), now=None,
+    ):
         """Choose a visible, living player per monster; keep nearby targets stable.
 
         Candidates contain (player actor ID, world position, visible monsters).
         Position conversion and session eligibility belong to the caller.
         """
+        current_time = time.perf_counter() if now is None else float(now)
         result = {}
         for actor_id in actor_ids:
             position = self.monster_positions[actor_id]
@@ -12880,6 +13004,53 @@ class LocalCombatState:
                 self.monster_target_actor_ids[actor_id] = defender_id
                 result[actor_id] = (defender_id, defender.position)
                 continue
+            threat = self.grimmag_damage_threat.get(int(actor_id))
+            if (
+                threat is not None
+                and threat[1] > current_time
+                and self._is_grimmag_boss(monster)
+            ):
+                target = next(
+                    (
+                        candidate
+                        for candidate in forced_target_candidates
+                        if int(candidate[0]) == int(threat[0])
+                    ),
+                    None,
+                )
+                if target is not None:
+                    player_id, world, _visible = target
+                    health = self.player_health.get(int(player_id))
+                    if (
+                        (health is None or int(health[0]) > 0)
+                        and self.monster_hostile_to_player(actor_id, player_id)
+                    ):
+                        self.monster_target_actor_ids[actor_id] = int(player_id)
+                        result[actor_id] = (int(player_id), world)
+                        continue
+            # A client can stop reporting a monster as visible before the
+            # player has left the arena. Preserve Grimmag's existing target
+            # from the full in-instance candidate list so stepping outside
+            # his attack range does not make him forget who to pursue.
+            current_target_id = self.monster_target_actor_ids.get(actor_id)
+            if self._is_grimmag_boss(monster) and current_target_id is not None:
+                target = next(
+                    (
+                        candidate
+                        for candidate in forced_target_candidates
+                        if int(candidate[0]) == int(current_target_id)
+                    ),
+                    None,
+                )
+                if target is not None:
+                    player_id, world, _visible = target
+                    health = self.player_health.get(int(player_id))
+                    if (
+                        (health is None or int(health[0]) > 0)
+                        and self.monster_hostile_to_player(actor_id, player_id)
+                    ):
+                        result[actor_id] = (int(player_id), world)
+                        continue
             choices = []
             for player_id, world, visible in candidates:
                 health = self.player_health.get(player_id)
@@ -13074,6 +13245,21 @@ class LocalCombatState:
                                 previous_yaw, False, int(server_tick) & 0xFFFFFFFF))
                         occupied.append(start)
                         continue
+            threat = self.grimmag_damage_threat.get(int(actor_id))
+            damage_chase = bool(
+                threat is not None
+                and threat[1] > current_time
+                and self._is_grimmag_boss(monster)
+                and targets_by_actor is not None
+                and (target := targets_by_actor.get(actor_id)) is not None
+                and int(target[0]) == int(threat[0])
+            )
+            grimmag_target_chase = bool(
+                self._is_grimmag_boss(monster)
+                and not returning_home
+                and targets_by_actor is not None
+                and (target := targets_by_actor.get(actor_id)) is not None
+            )
             if actor_id in mind_controlled_ids:
                 # Mind control turns it against its own kind for the effect's
                 # 10 s: it walks to the nearest uncontrolled monster within its
@@ -13288,7 +13474,10 @@ class LocalCombatState:
                 and actor_id not in self.holdground_targets
                 and home_distance > MONSTER_HOME_ARRIVAL_DISTANCE
                 and (
-                    direct_distance > monster.escape_range
+                    (
+                        direct_distance > monster.escape_range
+                        and not self._is_grimmag_boss(monster)
+                    )
                     or player_home_distance > reset_radius
                 )
             ):
@@ -13317,6 +13506,8 @@ class LocalCombatState:
                     player_home_distance > MONSTER_SIMULATION_RADIUS
                     or direct_distance > MONSTER_SIMULATION_RADIUS
                 )
+                and not damage_chase
+                and not grimmag_target_chase
             ):
                 self.monster_routes.pop(actor_id, None)
                 self.monster_moving[actor_id] = False
@@ -13358,6 +13549,8 @@ class LocalCombatState:
                 or actor_id in self.scripted_monster_targets
                 or actor_id in self.holdground_targets
                 or home_distance > MONSTER_HOME_ARRIVAL_DISTANCE
+                or damage_chase
+                or grimmag_target_chase
                 or direct_distance
                 <= min(
                     monster.aggro_range,
@@ -13396,6 +13589,51 @@ class LocalCombatState:
                 # a delayed worker must not integrate the time spent casting.
                 movement_elapsed = min(elapsed, max(0.0, current_time - motion_unblock_at))
                 self.monster_motion_unblock_at.pop(actor_id, None)
+
+            if (
+                not returning_home
+                and self._is_grimmag_boss(monster)
+                and direct_distance <= preferred_stop_distance
+            ):
+                # Grimmag attacks at range. Stay exactly where he is while
+                # the target is in reach; the generic separation correction
+                # below otherwise pushes him backwards to enforce standoff.
+                dx = player_position[0] - start[0]
+                dz = player_position[2] - start[2]
+                yaw = (
+                    math.atan2(-dx, -dz)
+                    if math.hypot(dx, dz) > 1e-6
+                    else previous_yaw
+                )
+                self.monster_yaws[actor_id] = yaw
+                self.monster_moving[actor_id] = False
+                self.monster_routes.pop(actor_id, None)
+                occupied.append(start)
+                yaw_changed = abs(
+                    math.atan2(
+                        math.sin(yaw - previous_yaw),
+                        math.cos(yaw - previous_yaw),
+                    )
+                ) > math.radians(1.0)
+                if (
+                    (was_moving or yaw_changed)
+                    and self._monster_movement_publish_due(
+                        actor_id,
+                        server_tick,
+                        moving=False,
+                        was_moving=was_moving,
+                        position=start,
+                    )
+                ):
+                    movements.append(MonsterMovement(
+                        actor_id,
+                        start,
+                        self.encounter.coordinate_frame.world_to_wire(start),
+                        yaw,
+                        False,
+                        int(server_tick) & 0xFFFFFFFF,
+                    ))
+                continue
 
             if returning_home:
                 goal = home
@@ -16408,6 +16646,11 @@ class LocalCombatState:
                         server_tick=attack.impact_tick,
                     ))
                 self.monster_health[target.actor_id] = current
+                self.note_grimmag_damage_threat(
+                    target.actor_id,
+                    summon.owner_actor_id,
+                    now=current_time,
+                )
                 if expired is None and not killed:
                     # The wound it just took is what turns it on the
                     # construction that dealt it.
@@ -16750,6 +16993,10 @@ class LocalCombatState:
             monster, previous, damage
         )
         self.monster_health[monster.actor_id] = current
+        if damage > 0:
+            self.note_grimmag_damage_threat(
+                monster.actor_id, self.player_actor_id, now=current_time,
+            )
         applied_effects = tuple(
             definition
             for definition in pending.victim_status_effects
@@ -17086,6 +17333,10 @@ class LocalCombatState:
             monster, previous, damage
         )
         self.monster_health[monster.actor_id] = current
+        if damage > 0:
+            self.note_grimmag_damage_threat(
+                monster.actor_id, pending.source_actor_id, now=current_time,
+            )
         traced_geometry = self._load_player_skill_geometry(pending.skill_index)
         if (
             traced_geometry is not None

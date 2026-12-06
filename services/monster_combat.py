@@ -982,6 +982,16 @@ class MonsterCombatService(
                 and not combat.pending_runtime_player_hits
                 and not combat.pending_monster_attacks
                 and not combat.pending_monster_projectile_attacks
+                # Grimmag's target may no longer report him in its client
+                # visibility set after leaving attack range. Keep simulating
+                # that pursuit while the target remains in this map.
+                and not combat.engaged_grimmag_actor_ids(
+                    actor_id for actor_id, _position, _viewer in combat_targets
+                )
+                # A turret or long-range hit can be the only event keeping
+                # an otherwise invisible Grimmag active. Do not take this
+                # idle shortcut before the forced target gets one sim tick.
+                and not combat.grimmag_damage_threat_actor_ids(now=now)
                 # Status effects can schedule the next encounter wave after
                 # the current pack is gone. Keep the empty-viewer fast path
                 # from skipping a due spawn; future timers can still wait at
@@ -1025,7 +1035,11 @@ class MonsterCombatService(
                     actor_id in combat.monsters
                     and combat.monster_health.get(actor_id, 0) > 0
                 )
-            }
+            } | set(combat.grimmag_damage_threat_actor_ids(now=now)) | set(
+                combat.engaged_grimmag_actor_ids(
+                    actor_id for actor_id, _position, _viewer in combat_targets
+                )
+            )
             inactive_actor_ids = (
                 set(combat.active_monster_actor_ids) - wanted_actor_ids
             )
@@ -1146,6 +1160,17 @@ class MonsterCombatService(
                     tuple((actor_id, combat.encounter.coordinate_frame.wire_to_world(position),
                            spawned_by_viewer.get(id(viewer), set()))
                           for actor_id, position, viewer in aggro_targets),
+                    forced_target_candidates=tuple(
+                        (
+                            int(actor_id),
+                            combat.encounter.coordinate_frame.wire_to_world(
+                                position
+                            ),
+                            spawned_by_viewer.get(id(viewer), set()),
+                        )
+                        for actor_id, position, viewer in combat_targets
+                    ),
+                    now=now,
                 )
                 for actor_id, scripted_target in tuple(
                     combat.scripted_monster_targets.items()
@@ -1841,6 +1866,55 @@ class MonsterCombatService(
             )
             with _post_commit_step("summon-support-status-effects"):
                 if target_session is None:
+                    if (
+                        int(application.target_actor_id) in combat.monsters
+                        and int(getattr(application, "healed_amount", 0)) > 0
+                    ):
+                        with combat.lock:
+                            monster_position = combat.monster_positions.get(
+                                int(application.target_actor_id),
+                                combat.monsters[
+                                    int(application.target_actor_id)
+                                ].position,
+                            )
+                        resolution = DamageResolution(
+                            target_actor_id=int(application.target_actor_id),
+                            attacker_actor_id=int(application.source_actor_id),
+                            current_health=int(application.current_health),
+                            maximum_health=int(application.maximum_health),
+                            damage=0,
+                            killed=False,
+                            position=tuple(monster_position),
+                            server_tick=int(application.server_tick),
+                            hit_tags=(),
+                            skill_index=int(
+                                getattr(application, "source_skill_index", 0)
+                            ),
+                            victim_status_effects=tuple(
+                                application.status_effects
+                            ),
+                            source_actor_id=int(application.source_actor_id),
+                            health_changed=True,
+                        )
+                        for viewer in {
+                            id(value): value
+                            for value in target_sessions.values()
+                        }.values():
+                            if (
+                                viewer.gameplay_combat_state is combat
+                                and int(application.target_actor_id)
+                                in getattr(
+                                    viewer,
+                                    "gameplay_spawned_monster_actor_ids",
+                                    set(),
+                                )
+                            ):
+                                CharacterService._send_combat_resolution(
+                                    viewer,
+                                    resolution,
+                                    label="monster-aura-heal",
+                                    include_item_set_procs=False,
+                                )
                     if application.target_actor_id in combat.player_summons:
                         for viewer in {id(v): v for v in target_sessions.values()}.values():
                             CharacterService._send_entity_status_effects(

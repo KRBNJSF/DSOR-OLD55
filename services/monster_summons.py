@@ -14,8 +14,8 @@ A template with a positive ``_Template_Monster.LifeTime`` (Khalys's bullet
 portals 3.9 s, illusions 24 s, Arachna's spiders 45 s) is temporary: its
 deadline is pinned at creation and ``MonsterSummonLifecycle`` retires it
 without a kill transaction (no XP, loot or quest credit) and discards it for
-every viewer. Its caster's death, leash reset or return home retires it
-early; ``LifeTime`` 0 summons keep their previous permanent behaviour.
+every viewer. A caster's death retires every fight summon; leash resets retire
+finite summons early. Authored ON:DIE summons retain their explicit exception.
 """
 
 from __future__ import annotations
@@ -292,7 +292,7 @@ class MonsterSummonService:
                         request.caster_actor_id, added, lifetime=lifetime,
                         now=time.perf_counter(),
                     )
-                if lifetime > 0 and combat.monster_summon_lifecycle is None:
+                if combat.monster_summon_lifecycle is None:
                     runtime = getattr(session, "gameplay_map_event_runtime", None)
                     scheduler = getattr(runtime, "scheduler", None) or getattr(session, "gameplay_deadline_scheduler", None)
                     combat.monster_summon_lifecycle = MonsterSummonLifecycle(self, combat, runtime, scheduler)
