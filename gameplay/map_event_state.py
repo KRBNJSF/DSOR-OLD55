@@ -2896,9 +2896,10 @@ class MapEventRuntime:
         it published only the normal amphora of a normal/golden pair
         (2026-10-28 capture). The elemental-lair lockpick family takes
         precedence over a co-located free/Clover chest; its variants are
-        equally weighted. Other amphorae are weighted by key cost. Picks are
-        stable per instance and spot. Cursed amphorae have no loot list, so
-        they are never published and never chosen.
+        equally weighted. Regular dungeons select only two or three eligible
+        lockpick spots per instance. Other amphorae are weighted by key cost.
+        Picks are stable per instance and spot. Cursed amphorae have no loot
+        list, so they are never published and never chosen.
         """
 
         selected = []
@@ -2930,19 +2931,50 @@ class MapEventRuntime:
         boss_spot_keys = {
             (entry[0], entry[1]) for entry in boss_spots
         }
-        for row, anchor, members in spots:
+        regular_dungeon = (
+            self.content.is_dungeon
+            and map_key(self.map_id) not in ELEMENTAL_SECRET_LAIR_MAP_IDS
+        )
+        lockpick_spot_indexes = [
+            index for index, (_row, _anchor, members) in enumerate(spots)
+            if any(
+                str(value.key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
+                for value in members
+            )
+        ] if regular_dungeon else []
+        chosen_lockpick_spot_indexes = set()
+        if lockpick_spot_indexes:
+            spot_rng = random.Random(
+                f"{self.instance_key}:lockpick-chest-spots"
+            )
+            desired_count = spot_rng.randint(2, 3)
+            chosen_lockpick_spot_indexes = set(spot_rng.sample(
+                lockpick_spot_indexes,
+                min(desired_count, len(lockpick_spot_indexes)),
+            ))
+        for spot_index, (row, anchor, members) in enumerate(spots):
             if (row, anchor) in boss_spot_keys:
                 # Filled as one family below: retail spawns a difficulty-sized
                 # subset of the boss room's spots, not one chest per spot.
-                continue
-            if len(members) == 1:
-                selected.append(members[0])
                 continue
             members.sort(key=lambda value: value.row_id)
             lockpick_members = [
                 value for value in members
                 if str(value.key_id).casefold() == _LOCKPICK_CHEST_KEY_ID
             ]
+            if regular_dungeon and lockpick_members:
+                if spot_index not in chosen_lockpick_spot_indexes:
+                    # These rows share a transform with the free chest; omit
+                    # the whole unused spot so the run has only 2–3 chests.
+                    continue
+                selected.append(random.Random(
+                    f"{self.instance_key}:lockpick-chest-tier:"
+                    f"{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
+                ).choice(lockpick_members))
+                continue
+            if len(members) == 1:
+                selected.append(members[0])
+                continue
             if (
                 lockpick_members
                 and map_key(self.map_id) in ELEMENTAL_SECRET_LAIR_MAP_IDS
@@ -2965,6 +2997,16 @@ class MapEventRuntime:
                 f"{self.instance_key}:chest:{row}:{anchor[0]:.1f}:{anchor[2]:.1f}"
             ).choices(members, weights=weights)[0])
         selected.extend(self._select_boss_reward_chests(boss_spots))
+        if regular_dungeon:
+            # A zero GUID makes PropInfo instantiate each selected lockpick
+            # chest instead of relying on the scene's overlapping variants.
+            selected = [
+                replace(definition, instance_guid=ZERO_GUID)
+                if str(definition.key_id).casefold()
+                == _LOCKPICK_CHEST_KEY_ID
+                else definition
+                for definition in selected
+            ]
         return tuple(selected)
 
     def _select_boss_reward_chests(
