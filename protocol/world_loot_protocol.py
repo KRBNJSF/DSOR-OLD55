@@ -80,6 +80,22 @@ ANDERMANT_ITEM_TEMPLATE = "money_rc"
 WISDOM_ITEM_TEMPLATE = "money_gc"
 REALM_FRAGMENT_ITEM_TEMPLATE = "e_item_teleport_change_01"
 MATERI_FRAGMENT_ITEM_TEMPLATE = "materi_fragment_01"
+TUTORIAL_WEAPON_TEMPLATE_BY_CLASS = {
+    "warrior": "warrior_rh_sword_00_tutorial",
+    "mage": "mage_rh_staff_00_tutorial",
+    "ranger": "ranger_rh_shortbow_00_tutorial",
+    "dwarf": "dwarf_rh_pistol_00_tutorial",
+}
+TUTORIAL_MAP_IDS = frozenset({
+    "a0001_start_tutorial_dun",
+    "a0003_start_garden_dun",
+    "a0004_start_tomb_dun",
+    "a0005_start_fortress_dun",
+})
+TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
+TUTORIAL_GRIMMAG_TEMPLATE_ID = (
+    "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
+)
 ANDERMANT_BASE_DROP_MULTIPLIER = 50
 CUSTOM_ELITE_REWARD_RANKS = frozenset(("guardian", "champion", "leader"))
 GENERIC_BONUS_DROP_CHANCE = 0.01
@@ -2690,6 +2706,7 @@ def generate_monster_loot(
     position: tuple[float, float, float],
     next_item_id: int,
     monster_level: int | None = None,
+    monster_actor_id: int | None = None,
     rng: random.Random | None = None,
     force_drops: bool = False,
     wisdom_eligible: bool = False,
@@ -2806,6 +2823,11 @@ def generate_monster_loot(
         additional_boss_loot = ()
         additional_boss_bonus_loot = ()
     equipment_item_level = profile.monster_level
+    tutorial_map = any(
+        str(candidate).strip().casefold() in TUTORIAL_MAP_IDS
+        for candidate in (map_id, map_access_id)
+        if candidate
+    )
     try:
         specifications: list[
             tuple[LootItemDefinition, int, int, str, int]
@@ -2861,13 +2883,19 @@ def generate_monster_loot(
             "_empty"
         )
         item_find_multiplier = 1.0 + max(0.0, float(item_find_bonus_percent)) / 100.0
-        if profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS and (
-            force_drops or (
-                main_enabled
-                and generator.random() <= min(
-                    1.0,
-                    profile.drop_chance * item_find_multiplier
-                    * reward_rates["map_reward"],
+        base_main_drop_chance = min(
+            1.0, profile.drop_chance * item_find_multiplier
+        )
+        main_drop_chance = (
+            base_main_drop_chance * reward_rates["map_reward"]
+        )
+        if (
+            not tutorial_map
+            and profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS
+            and (
+                force_drops or (
+                    main_enabled
+                    and generator.random() <= main_drop_chance
                 )
             )
         ):
@@ -2969,7 +2997,7 @@ def generate_monster_loot(
                         )
                     )
 
-        if force_drops or generator.random() <= profile.andermant_drop_chance:
+        if not tutorial_map and (force_drops or generator.random() <= profile.andermant_drop_chance):
             factor = _currency_factor(
                 database, profile.monster_level, int(player_level)
             )
@@ -3001,7 +3029,7 @@ def generate_monster_loot(
                     )
                 )
 
-        if profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS and wisdom_eligible and (
+        if not tutorial_map and profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS and wisdom_eligible and (
             force_drops or generator.random() <= BASE_WISDOM_DROP_CHANCE
         ):
             specifications.append(
@@ -3029,7 +3057,8 @@ def generate_monster_loot(
         }
         gem_count = 0
         if (
-            not guaranteed_gem_templates
+            not tutorial_map
+            and not guaranteed_gem_templates
             and profile.rank_kind not in CUSTOM_ELITE_REWARD_RANKS
         ):
             if is_elite_or_boss:
@@ -3063,7 +3092,7 @@ def generate_monster_loot(
         # reward roll instead of the old generic equipment/wisdom/gem rolls.
         # Other existing drops (health, Andermant, configured extra loot,
         # rank guarantees and the global Mystic Cube roll) remain independent.
-        if profile.rank_kind in CUSTOM_ELITE_REWARD_RANKS:
+        if not tutorial_map and profile.rank_kind in CUSTOM_ELITE_REWARD_RANKS:
             reward_roll = generator.random()
             if reward_roll < 0.25:
                 specifications.append((
@@ -3106,7 +3135,7 @@ def generate_monster_loot(
         # Boss and Worldboss kills receive their guaranteed high-rank bundle
         # in addition to the existing boss loot rules. Wisdom scales linearly
         # across the seven Normal..Infernal III map difficulties (29..200).
-        elif profile.rank_kind in {"boss", "worldboss"}:
+        elif not tutorial_map and profile.rank_kind in {"boss", "worldboss"}:
             difficulty_tier = min(6, max(0, int(map_difficulty)))
             wisdom_amount = max(
                 1,
@@ -3150,7 +3179,7 @@ def generate_monster_loot(
                 )
 
         # Small independent bonus rolls are available from every monster rank.
-        if force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE:
+        if not tutorial_map and (force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE):
             specifications.append((
                 LootItemDefinition(
                     WISDOM_ITEM_TEMPLATE, "Currency", "All", "0", "0", ""
@@ -3160,7 +3189,7 @@ def generate_monster_loot(
                 "",
                 0,
             ))
-        if force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE:
+        if not tutorial_map and (force_drops or generator.random() < GENERIC_BONUS_DROP_CHANCE):
             fragment_row = database.items_by_id.get(
                 REALM_FRAGMENT_ITEM_TEMPLATE
             )
@@ -3182,7 +3211,8 @@ def generate_monster_loot(
 
         # Jewel of Gem Fortune (extra_boss_gems)
         if (
-            profile.rank_kind in {"worldboss", "boss"}
+            not tutorial_map
+            and profile.rank_kind in {"worldboss", "boss"}
             and int(extra_boss_gems) > 0
         ):
             gem_rank = chr(
@@ -3198,7 +3228,7 @@ def generate_monster_loot(
         # Encounter rewards bypass normal loot probability and random gem
         # selection. Resolve exact templates so a requested tier never falls
         # back to a different rank, and add one of each outside event scaling.
-        for gem_template in dict.fromkeys(guaranteed_gem_templates):
+        for gem_template in (() if tutorial_map else dict.fromkeys(guaranteed_gem_templates)):
             row = database.items_by_id.get(gem_template)
             auto_pick = "None"
             if row is not None:
@@ -3222,7 +3252,7 @@ def generate_monster_loot(
         # difficulty-ladder bar pays the retail per-source, per-difficulty
         # stack. Scaling them again here multiplied the Undefeatable boss
         # rooms' 600 progress by 25 into 15000.
-        for template_id, amount in additional_instant_consumables:
+        for template_id, amount in (() if tutorial_map else additional_instant_consumables):
             row = database.items_by_id.get(str(template_id))
             if row is None:
                 raise ValueError(
@@ -3249,7 +3279,7 @@ def generate_monster_loot(
 
         # Event Loot-list rolls (christmas sugar beets) are ordinary items of
         # any category; the event already sized them per monster rank.
-        for template_id, amount in additional_event_loot:
+        for template_id, amount in (() if tutorial_map else additional_event_loot):
             if (
                 str(template_id).casefold().startswith("mystic_cube_diff_")
                 and not mystic_cube_eligible
@@ -3294,7 +3324,7 @@ def generate_monster_loot(
         )
 
         reward_map_ids = (map_id, map_access_id)
-        pw_fragment = roll_parallel_world_fragment(
+        pw_fragment = None if tutorial_map else roll_parallel_world_fragment(
             map_ids=reward_map_ids,
             rank=profile.rank_kind,
             difficulty=map_difficulty,
@@ -3310,7 +3340,7 @@ def generate_monster_loot(
                 rng=generator,
             )
         )
-        for reward in (pw_fragment, core_reward):
+        for reward in (() if tutorial_map else (pw_fragment, core_reward)):
             if reward is None:
                 continue
             guaranteed_template, amount = reward
@@ -3340,7 +3370,7 @@ def generate_monster_loot(
                 if rarity_name in EQUIPMENT_RARITIES else 0,
             ))
 
-        if profile.rank_kind in {"boss", "worldboss"} or "boss" in str(template_id).casefold():
+        if not tutorial_map and (profile.rank_kind in {"boss", "worldboss"} or "boss" in str(template_id).casefold()):
             if boss_drop_settings is None:
                 try:
                     from dso_server.gameplay.monster_loot_settings import read_monster_loot_config
@@ -3513,9 +3543,9 @@ def generate_monster_loot(
             guarantee_rank = "monster"
         configured_template_key = str(template_id).casefold()
         chance_reward_entries = []
-        for entry in (template_chance_drops or {}).get(
+        for entry in (() if tutorial_map else (template_chance_drops or {}).get(
             configured_template_key, ()
-        ):
+        )):
             try:
                 chance_percent = float(entry.get("chance_percent", 0))
             except (AttributeError, TypeError, ValueError):
@@ -3535,7 +3565,7 @@ def generate_monster_loot(
                     "template_id": item_template,
                     "amount": amount,
                 })
-        guaranteed_entries = (
+        guaranteed_entries = () if tutorial_map else (
             *(rank_guaranteed_drops or {}).get(guarantee_rank, ()),
             *(template_guaranteed_drops or {}).get(
                 configured_template_key, ()
@@ -3642,6 +3672,140 @@ def generate_monster_loot(
                     != FULL_MOON_VARGULF_CLAW_ITEM_ID.casefold()
                 ]
                 specifications.append((claw_definition, 1, 1, "", 0))
+
+        tutorial_weapon_item_template_id = ""
+        if tutorial_map:
+            # The tutorial uses a deliberately small reward set: common VC
+            # and only the authored level-1 gray equipment rewards. Drop-list
+            # IDs in the client DB do not carry
+            # their server-side contents, so resolve these three rewards from
+            # the local class/level eligible equipment templates.
+            specifications = [
+                specification for specification in specifications
+                if specification[0].template_id == "money_vc"
+            ]
+            if profile.loot_list_id and generator.random() <= min(
+                1.0, max(0.0, profile.drop_chance)
+            ):
+                amount = max(
+                    1,
+                    round(profile.monster_level * generator.uniform(2.5, 3.5)),
+                )
+                specifications.append((
+                    LootItemDefinition("money_vc", "Currency", "All", "0", "0", ""),
+                    amount, 1, "", 0,
+                ))
+
+            tutorial_template = str(template_id).casefold()
+            tutorial_slot = ""
+            if tutorial_template == "a0001_gen_anderworld_creature":
+                # This map's authored first generic creature receives the
+                # first fixed actor id (0x31000). Other copies keep the normal
+                # tutorial Common/money-only drop table.
+                first_tutorial_creature = (
+                    monster_actor_id is None
+                    or int(monster_actor_id) == 0x31000
+                )
+                if first_tutorial_creature:
+                    tutorial_slot = "weapon"
+            elif tutorial_template in {
+                "a0001_gen_anderworld_creature_1st_loot",
+                "a0001_gen_anderworld_creature_2nd_loot",
+            }:
+                tutorial_slot = "armor"
+            if tutorial_slot:
+                candidates = list(_eligible_equipment(database, class_name, 1))
+                if tutorial_slot == "weapon":
+                    tutorial_weapon_item_template_id = (
+                        TUTORIAL_WEAPON_TEMPLATE_BY_CLASS.get(
+                            str(class_name).casefold(), "",
+                        )
+                    )
+                    row = database.items_by_id.get(
+                        tutorial_weapon_item_template_id
+                    )
+                    if row is not None:
+                        definition = LootItemDefinition(
+                            template_id=tutorial_weapon_item_template_id,
+                            item_category=str(row.get("ItemCategory") or "Weapon"),
+                            auto_pick_up=str(row.get("AutoPickUp") or "None"),
+                            min_socket_count=str(row.get("MinSocketCount") or "0"),
+                            max_socket_count=str(row.get("MaxSocketCount") or "0"),
+                            appearance_collection=str(row.get("AppearanceCollection") or ""),
+                            slot_types=_tokens(row.get("SlotType")),
+                            char_classes=_tokens(row.get("CharClass")),
+                            base_enchantments=_resource_ids(row.get("BaseEnchantments")),
+                            enchantment_specification=str(row.get("Enchantments") or ""),
+                        )
+                    else:
+                        definition = None
+                else:
+                    candidates = [
+                        candidate for candidate in candidates
+                        if candidate.item_category.casefold() == "armor"
+                    ]
+                    definition = generator.choice(candidates) if candidates else None
+                if definition is not None:
+                    appearance = _appearance(
+                        database,
+                        definition.appearance_collection,
+                        1,
+                        generator,
+                        rarity="Common",
+                    )
+                    specifications.append((definition, 1, 1, appearance, 0))
+
+            map_candidates = {
+                str(candidate).strip().casefold()
+                for candidate in (map_id, map_access_id)
+                if candidate
+            }
+            if (
+                TUTORIAL_GRIMMAG_MAP_ID in map_candidates
+                and tutorial_template == TUTORIAL_GRIMMAG_TEMPLATE_ID
+            ):
+                eligible = _eligible_equipment(database, class_name, 5)
+                two_handed_weapons = [
+                    candidate for candidate in eligible
+                    if candidate.item_category.casefold() == "weapon"
+                    and {"righthandslot", "lefthandslot"}.issubset(
+                        {slot.casefold() for slot in candidate.slot_types}
+                    )
+                ]
+                if two_handed_weapons:
+                    weapon = generator.choice(two_handed_weapons)
+                    appearance = _appearance(
+                        database,
+                        weapon.appearance_collection,
+                        5,
+                        generator,
+                        rarity="Magic",
+                    )
+                    specifications.append((weapon, 1, 5, appearance, 2))
+
+                lowest_gems = database.gems_for_rank("a")
+                if lowest_gems:
+                    specifications.append((
+                        generator.choice(lowest_gems), 1, 1, "", 0,
+                    ))
+
+                green_equipment = _eligible_equipment(
+                    database, class_name, 5
+                )
+                if green_equipment:
+                    for green_item in generator.choices(
+                        green_equipment, k=2
+                    ):
+                        appearance = _appearance(
+                            database,
+                            green_item.appearance_collection,
+                            5,
+                            generator,
+                            rarity="Uncommon",
+                        )
+                        specifications.append((
+                            green_item, 1, 5, appearance, 1,
+                        ))
 
         positions = _scatter_positions(
             position,

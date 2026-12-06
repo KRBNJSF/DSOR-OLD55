@@ -4,11 +4,11 @@
       "item_find_bonus_percent": 1.0,
       "currency_stack_multiplier": null,
       "rarity_weights": {
-        "common": 39.0,
+        "common": 38.0,
         "uncommon": 38.0,
         "magic": 19.0,
         "rare": 4.0,
-        "epic": 0.0
+        "epic": 1.0
       }
     },
     "1": {

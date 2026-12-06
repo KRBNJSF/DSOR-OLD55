@@ -456,6 +456,7 @@ class LootPresenceService:
             class_name=class_name,
             player_level=max(1, int(player_level)),
             monster_level=max(1, int(monster.level)),
+            monster_actor_id=int(monster.actor_id),
             position=position,
             next_item_id=0,
             rng=generator,

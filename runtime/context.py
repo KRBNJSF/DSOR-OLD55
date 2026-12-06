@@ -722,10 +722,11 @@ COALESCED_ACCOUNT_SAVE_REASONS = frozenset({
 KILL_PROGRESS_BATCH_SECONDS = max(
     0.0, float(os.getenv('DSO_KILL_PROGRESS_BATCH_SECONDS', '0.25'))
 )
-# A healing sphere restores at least this fraction of maximum health (the
-# authored plain sphere restores 0.2; the _full variant stays a full heal).
+# A healing sphere restores at least this fraction of maximum health. Keep
+# the default aligned with the authored plain sphere's 20% value; the _full
+# variant still restores all health.
 HEALTH_GLOBE_MINIMUM_RESTORE_FRACTION = max(
-    0.0, min(1.0, float(os.getenv('DSO_HEALTH_GLOBE_RESTORE_FRACTION', '0.8')))
+    0.0, min(1.0, float(os.getenv('DSO_HEALTH_GLOBE_RESTORE_FRACTION', '0.2')))
 )
 COALESCED_ACCOUNT_SAVE_INTERVAL_SECONDS = max(
     0.0,
