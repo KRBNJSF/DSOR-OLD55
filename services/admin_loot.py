@@ -229,6 +229,18 @@ class LootRateAdministration:
                 if isinstance(values, dict)
             }
             overrides = {key: values for key, values in overrides.items() if values}
+            difficulty_overrides = document.get("difficulty_overrides", {})
+            if not isinstance(difficulty_overrides, dict):
+                difficulty_overrides = {}
+            difficulty_overrides = {
+                str(key): self._stored_rates(values)
+                for key, values in difficulty_overrides.items()
+                if isinstance(values, dict)
+            }
+            difficulty_overrides = {
+                key: values for key, values in difficulty_overrides.items()
+                if values
+            }
             if access_id:
                 current = dict(overrides.get(access_id, {}))
                 for key, value in access_rates.items():
@@ -240,7 +252,11 @@ class LootRateAdministration:
                     overrides[access_id] = current
                 else:
                     overrides.pop(access_id, None)
-            updated = {"defaults": defaults, "overrides": overrides}
+            updated = {
+                "defaults": defaults,
+                "difficulty_overrides": difficulty_overrides,
+                "overrides": overrides,
+            }
             self._write_config(updated, revision)
             new_revision = self._read_config()[1]
         changed = {

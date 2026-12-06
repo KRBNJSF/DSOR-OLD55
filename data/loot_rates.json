@@ -1,12 +1,17 @@
 {
   "defaults": {
-    "map_reward": 50.0,
+    "map_reward": 100.0,
     "unique_set": 100.0,
     "gem": 100.0,
     "rune": 100.0,
     "ingredient": 100.0,
     "elite_ingredient": 100.0,
     "jewel": 100.0
+  },
+  "difficulty_overrides": {
+    "0": {
+      "map_reward": 50.0
+    }
   },
   "overrides": {}
 }

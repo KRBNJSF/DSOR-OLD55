@@ -84,6 +84,22 @@ ANDERMANT_BASE_DROP_MULTIPLIER = 50
 CUSTOM_ELITE_REWARD_RANKS = frozenset(("guardian", "champion", "leader"))
 GENERIC_BONUS_DROP_CHANCE = 0.01
 INFERNAL_III_BOSS_WISDOM_AMOUNT = 200
+TUTORIAL_LOOT_MAP_IDS = frozenset((
+    "a0001_start_tutorial_dun",
+    "a0003_start_garden_dun",
+    "a0004_start_tomb_dun",
+    "a0005_start_fortress_dun",
+))
+TUTORIAL_WEAPON_TEMPLATE_BY_CLASS = {
+    "warrior": "warrior_rh_sword_00_start",
+    "mage": "mage_rh_staff_00_start",
+    "ranger": "ranger_rh_shortbow_00_start",
+    "dwarf": "dwarf_rh_pistol_00_start",
+}
+TUTORIAL_GRIMMAG_MAP_ID = "a0005_start_fortress_dun"
+TUTORIAL_GRIMMAG_TEMPLATE_ID = (
+    "a0005_champion_grimmag_01_q_waytogrimmagstone_03"
+)
 SECRET_LAIR_FIRST_INFERNAL_DIFFICULTY = 4
 SECRET_LAIR_UNIQUE_DROP_CHANCE = 0.05
 SECRET_LAIR_LESSER_RUNES = (
@@ -249,8 +265,10 @@ def _read_possible_reward_config(
     return document if isinstance(document, dict) else {}
 
 
-def possible_reward_rates(map_access_id: str = "") -> dict[str, float]:
-    """Return CMS rates as probabilities, with per-access overrides applied."""
+def possible_reward_rates(
+    map_access_id: str = "", map_difficulty: int = 0,
+) -> dict[str, float]:
+    """Return CMS rates as probabilities with difficulty and map overrides."""
 
     from dso_server.paths import DEFAULT_LOOT_RATES_CONFIG_PATH
 
@@ -264,12 +282,19 @@ def possible_reward_rates(map_access_id: str = "") -> dict[str, float]:
     except OSError:
         document = {}
     defaults = document.get("defaults", {})
+    difficulty_overrides = document.get("difficulty_overrides", {})
     overrides = document.get("overrides", {})
+    selected_difficulty = (
+        difficulty_overrides.get(str(int(map_difficulty)), {})
+        if isinstance(difficulty_overrides, dict) else {}
+    )
     selected = (
         overrides.get(str(map_access_id), {})
         if isinstance(overrides, dict) else {}
     )
-    for source in (defaults, selected):
+    # Apply the global difficulty adjustment first; a specific map-access
+    # override remains the most specific setting and can replace it.
+    for source in (defaults, selected_difficulty, selected):
         if not isinstance(source, dict):
             continue
         for key in POSSIBLE_REWARD_RATE_KEYS:
@@ -2750,7 +2775,12 @@ def generate_monster_loot(
 
     generator = rng if rng is not None else random.Random()
     # CMS "Possible Rewards" global multipliers (1.0 each by default).
-    reward_rates = possible_reward_rates(map_access_id)
+    reward_rates = possible_reward_rates(map_access_id, map_difficulty)
+    tutorial_map = any(
+        str(candidate).strip().casefold() in TUTORIAL_LOOT_MAP_IDS
+        for candidate in (map_id, map_access_id)
+        if candidate
+    )
     database = prime_world_loot_cache(static_database_path)
     try:
         profile = database.monster_profiles[str(template_id)]
