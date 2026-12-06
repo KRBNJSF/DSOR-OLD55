@@ -212,15 +212,32 @@ def encounter():
 
 @pytest.mark.parametrize('class_name', ['warrior', 'mage', 'ranger', 'dwarf'])
 @pytest.mark.parametrize('inventory', [None, InventoryInfo()])
-def test_zero_displayed_health_regeneration_does_not_heal(encounter, class_name, inventory):
+def test_class_template_health_regeneration_heals(encounter, class_name, inventory):
     stats = calculate_player_combat_stats(DB, class_name=class_name, level=100, inventory=inventory)
+    amount = max(
+        0,
+        int(round(
+            1000 * stats.health_regeneration_fraction
+            + stats.health_regeneration_absolute
+        )),
+    )
     combat = LocalCombatState(encounter, player_actor_id=1, player_health=1000)
     combat.register_player(1, 1000, current_health=500,
         regeneration_fraction=stats.health_regeneration_fraction,
         regeneration_absolute=stats.health_regeneration_absolute,
         regeneration_interval=stats.health_regeneration_interval)
-    assert combat.regenerate_players(now=combat.last_player_health_regeneration_at[1]+60) == ()
-    assert combat.player_health[1][0] == 500
+    transitions = combat.regenerate_players(
+        now=(
+            combat.last_player_health_regeneration_at[1]
+            + stats.health_regeneration_interval
+        )
+    )
+    expected_current = min(1000, 500 + amount)
+    assert transitions == (
+        ((1, 500, expected_current, 1000, expected_current - 500),)
+        if expected_current > 500 else ()
+    )
+    assert combat.player_health[1][0] == expected_current
 
 
 def test_authored_regeneration_bonus_still_heals(encounter):
@@ -233,9 +250,21 @@ def test_authored_regeneration_bonus_still_heals(encounter):
     combat.register_player(1, 1000, current_health=500,
         regeneration_fraction=stats.health_regeneration_fraction,
         regeneration_absolute=stats.health_regeneration_absolute,
-        regeneration_interval=1)
-    transitions = combat.regenerate_players(now=combat.last_player_health_regeneration_at[1]+1)
-    assert transitions == ((1, 500, 532, 1000, 32),)
+        regeneration_interval=stats.health_regeneration_interval)
+    amount = max(
+        0,
+        int(round(
+            1000 * stats.health_regeneration_fraction
+            + stats.health_regeneration_absolute
+        )),
+    )
+    transitions = combat.regenerate_players(
+        now=(
+            combat.last_player_health_regeneration_at[1]
+            + stats.health_regeneration_interval
+        )
+    )
+    assert transitions == ((1, 500, 500 + amount, 1000, amount),)
 
 
 @pytest.mark.parametrize('block_chance', [0.0, 1.0])

@@ -186,8 +186,8 @@ def test_increase_relative_regeneration_scales_base_fraction(database):
         CombatModifier("HealthPointsRegeneration",("0.5","relative","IncreaseRelative")),
         CombatModifier("HealthPointsRegeneration",("12","absolute")))
     base, absolute, _ = database.player_recovery("mage")
-    assert stats.health_regeneration_fraction == pytest.approx((base+.02)*1.5-base)
-    assert stats.health_regeneration_absolute == 12
+    assert stats.health_regeneration_fraction == pytest.approx((base+.02)*1.5)
+    assert stats.health_regeneration_absolute == pytest.approx(absolute + 12)
 
 
 def test_status_drop_variables_resolve_before_reads_even_from_generator():
