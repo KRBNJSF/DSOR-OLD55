@@ -1906,6 +1906,9 @@ class CommerceService:
             if transaction.field_80:
                 raise ValueError("unsupported transaction mode")
 
+            inventory_item_ids_at_transaction_start = {
+                int(item.item_id) for item in inventory.items
+            }
             offers_by_id = {
                 offer.resource_id: offer
                 for offer in open_offers.offers
@@ -1948,12 +1951,6 @@ class CommerceService:
             max_roll_item_ids = set()
             replaced_item_ids = []
             replacements = {}
-            timed_offers = []
-            now = datetime.now(timezone.utc)
-            timestamp = (
-                now.year, now.month, now.day,
-                now.hour, now.minute, now.second,
-            )
             timed_counts = dict(s.gameplay_timed_offer_purchases)
             expanded_storage = False
             for entry, offer, definition in purchases:
@@ -1998,16 +1995,14 @@ class CommerceService:
                 replaced_item_ids.extend(mutation.replaced_item_ids)
                 replacements.update(mutation.replacements)
                 if offer.timed_offer:
+                    # Persist the count here, but don't prepend a non-empty
+                    # TimedOffersInfo to this R225 transaction batch: that
+                    # command currently makes the client reject the batch.
                     count = timed_counts.get(offer.resource_id, 0) + entry.amount
                     timed_counts[offer.resource_id] = count
-                    timed_offers.append(
-                        TimedOffer(
-                            offer.resource_id, count, 0, timestamp
-                        )
-                    )
 
             changed_item_ids = tuple(
-                int(item.item_id) for item in changed_items
+                dict.fromkeys(int(item.item_id) for item in changed_items)
             )
             roll_difficulty = max(
                 (
@@ -2059,18 +2054,32 @@ class CommerceService:
                 int(item.item_id): item for item in inventory.items
             }
             changed_items = [
-                items_by_id[int(item.item_id)]
-                for item in changed_items
+                items_by_id[item_id] for item_id in changed_item_ids
             ]
 
             delta_inventory = clone_inventory_info(inventory, changed_items)
+            # InventoryInfo allocation maps are incremental on the R225
+            # client. Sending unchanged item slots again calls
+            # AddItemAtStorageSlot for slots the client already owns, which
+            # asserts that each destination is empty. Keep only allocations
+            # for the new/changed item records in this delta.
+            retain_inventory_storage_allocations(
+                delta_inventory,
+                (
+                    item_id for item_id in changed_item_ids
+                    if item_id not in inventory_item_ids_at_transaction_start
+                ),
+            )
             delta_inventory.changed_item_ids = list(replaced_item_ids)
             delta_inventory.field_158 = dict(replacements)
             delta_inventory.field_1e0 = True
             final_inventory = clone_inventory_info(inventory, ())
+            clear_inventory_storage_allocations(final_inventory)
             final_inventory.changed_item_ids = []
             final_inventory.field_158 = {}
             final_inventory.field_1e0 = False
+            # These are incremental views, as in other live commerce paths:
+            # neither view should replay the already-equipped items.
             delta_inventory.equipment_slots = {}
             final_inventory.equipment_slots = {}
 
@@ -2081,14 +2090,6 @@ class CommerceService:
                         UPDATE_PROGRESS_TIER_SPENDER_CHALLENGES_COMMAND,
                         UpdateProgressTierSpenderChallenges(total_price.rc),
                         0,
-                    )
-                )
-            if timed_offers:
-                commands.append(
-                    ServerCommand(
-                        TIMED_OFFERS_INFO_COMMAND,
-                        TimedOffersInfo(0, tuple(timed_offers)),
-                        actor_id,
                     )
                 )
             commands.extend((
@@ -2103,14 +2104,6 @@ class CommerceService:
                     actor_id,
                 ),
             ))
-            if game_currency_update is not None:
-                commands.append(
-                    ServerCommand(
-                        GAME_CURRENCY_CHANGED_COMMAND,
-                        game_currency_update,
-                        actor_id,
-                    )
-                )
             commands.extend((
                 ServerCommand(
                     INVENTORY_INFO_COMMAND,
@@ -2124,32 +2117,25 @@ class CommerceService:
                 ),
                 ServerCommand(
                     CURRENCY_CHANGED_COMMAND,
-                    currency,
+                    replace(currency, notify=True),
                     actor_id,
                 ),
             ))
-            refresh_live_inventory = any(
-                definition.item_category.strip().casefold()
-                in {"pet", "key", "travelitem"}
-                for _entry, _offer, definition in purchases
-            )
-            if refresh_live_inventory:
-                # The R225 client can keep these item categories cached after
-                # an ordinary delta/final pair. A complete authoritative bag
-                # snapshot makes newly bought pets, map keys and TravelItems
-                # visible to the open inventory and map-entry gates at once.
-                live_inventory_refresh = clone_inventory_info(inventory)
-                live_inventory_refresh.changed_item_ids = []
-                live_inventory_refresh.field_158 = {}
-                live_inventory_refresh.field_1e0 = False
-                commands.append(ServerCommand(
-                    INVENTORY_INFO_COMMAND,
-                    live_inventory_refresh,
-                    actor_id,
-                ))
             packet, packet_bits = encode_server_command_batch(
                 tuple(commands), include_terminator=True
             )
+            currency_followup_packet = None
+            if game_currency_update is not None:
+                # Keep this as its own ordered command, as in the earlier
+                # live wallet path; a bad non-empty TimedOffersInfo payload
+                # used to make the whole vendor batch fail in the R225 client.
+                currency_followup_packet = encode_server_command_batch((
+                    ServerCommand(
+                        GAME_CURRENCY_CHANGED_COMMAND,
+                        game_currency_update,
+                        actor_id,
+                    ),
+                ), include_terminator=True)
         except ValueError as exc:
             print(
                 f"[{GAMEPLAY_SERVICE_NAME}] rejected Transaction: {exc}"
@@ -2163,12 +2149,17 @@ class CommerceService:
             s.gameplay_next_item_id = next_item_id
             s.gameplay_timed_offer_purchases = timed_counts
         try:
-            s.send_reliable_ordered_split(
-                packet,
-                total_bit_length=packet_bits,
-                track=True,
-                label_prefix='vendor-purchase-vendor-purchase',
+            CharacterService._send_world_loot_state_batch(
+                s, packet, packet_bits, label='vendor-purchase-response',
             )
+            if currency_followup_packet is not None:
+                currency_packet, currency_bits = currency_followup_packet
+                CharacterService._send_world_loot_state_batch(
+                    s,
+                    currency_packet,
+                    currency_bits,
+                    label='vendor-purchase-wallet',
+                )
         finally:
             if expanded_storage:
                 CharacterService._persist_gameplay_session(
@@ -2176,12 +2167,16 @@ class CommerceService:
                 )
         if total_price.rc:
             self._credit_tier_spender_progress(s, total_price.rc)
+        response_command_ids = ",".join(
+            f"0x{int(command.command_id):04x}" for command in commands
+        )
         print(
             f"[{GAMEPLAY_SERVICE_NAME}] handled Transaction for "
             f"{transaction.shop_id!r}: delivered "
             f"{[(item.template_id, item.amount) for item in changed_items]} "
             f"with price={total_price.as_tuple()} "
-            f"({len(packet)} bytes/{packet_bits} bits)"
+            f"({len(packet)} bytes/{packet_bits} bits; commands="
+            f"{response_command_ids})"
         )
         if _transaction_touches_npc_gates(
             item.template_id for item in changed_items
