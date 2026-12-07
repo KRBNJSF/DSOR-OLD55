@@ -86,10 +86,12 @@ GENERIC_BONUS_DROP_CHANCE = 0.01
 INFERNAL_III_BOSS_WISDOM_AMOUNT = 200
 TUTORIAL_LOOT_MAP_IDS = frozenset((
     "a0001_start_tutorial_dun",
+    "a0002_start_hub",
     "a0003_start_garden_dun",
     "a0004_start_tomb_dun",
     "a0005_start_fortress_dun",
 ))
+TUTORIAL_APPEARANCE_REGION = "Duria_01"
 TUTORIAL_WEAPON_TEMPLATE_BY_CLASS = {
     "warrior": "warrior_rh_sword_00_tutorial",
     "mage": "mage_rh_staff_00_tutorial",
@@ -1392,9 +1394,16 @@ def _appearance(
     rng: random.Random,
     *,
     rarity: str = "Common",
+    drop_region: str = "",
 ) -> str:
     if not collection:
         return ""
+    region = str(drop_region).strip().casefold()
+    if region:
+        candidates = _regional_appearance_candidates(
+            database, collection, item_level, rarity, region,
+        )
+        return str(rng.choice(candidates)) if candidates else ""
     candidates = _appearance_candidates_cached(
         *_loot_cache_key(database),
         str(collection),
@@ -1638,6 +1647,115 @@ def _drop_region_appearances(
             for token in str(row.get("Region") or "").split(";")
         )
     ))
+
+
+@lru_cache(maxsize=4096)
+def _drop_region_appearances_cached(
+    database_path: str,
+    modified_ns: int,
+    file_size: int,
+    collection: str,
+    item_level: int,
+    rarity: str,
+    region: str,
+) -> tuple[str, ...]:
+    database = _load_static_loot_cache(
+        database_path, int(modified_ns), int(file_size)
+    )
+    return _drop_region_appearances(
+        database,
+        str(collection),
+        int(item_level),
+        str(rarity),
+        frozenset((str(region).casefold(),)),
+    )
+
+
+def _regional_appearance_candidates(
+    database: StaticLootCache,
+    collection: str,
+    item_level: int,
+    rarity: str,
+    region: str,
+) -> tuple[str, ...]:
+    # Generic monster loot may use the location's numbered base style, but
+    # must keep event, Parallel World, ghost and other special skins gated.
+    return tuple(
+        appearance_id
+        for appearance_id in _drop_region_appearances_cached(
+            *_loot_cache_key(database),
+            str(collection),
+            int(item_level),
+            str(rarity),
+            str(region).casefold(),
+        )
+        if re.fullmatch(r".*_\d{2}", appearance_id)
+    )
+
+
+def _equipment_with_regional_appearance(
+    database: StaticLootCache,
+    candidates,
+    *,
+    item_level: int,
+    region: str,
+) -> tuple[LootItemDefinition, ...]:
+    candidates = tuple(candidates)
+    if not region or not candidates:
+        return candidates
+    regional = tuple(
+        candidate for candidate in candidates
+        if _regional_appearance_candidates(
+            database,
+            candidate.appearance_collection,
+            item_level,
+            "Common",
+            region,
+        )
+    )
+    # Keep the existing pool on maps/slots with no authored regional skins.
+    return regional or candidates
+
+
+@lru_cache(maxsize=512)
+def _map_appearance_region_cached(
+    database_path: str,
+    modified_ns: int,
+    file_size: int,
+    map_id: str,
+    map_access_id: str,
+) -> str:
+    del modified_ns, file_size
+    candidates = {
+        str(candidate).strip().casefold()
+        for candidate in (map_id, map_access_id)
+        if candidate
+    }
+    if candidates.intersection(TUTORIAL_LOOT_MAP_IDS):
+        return TUTORIAL_APPEARANCE_REGION.casefold()
+    from dso_server.gameplay.monster_loot_settings import map_region
+
+    for candidate in (map_access_id, map_id):
+        if candidate:
+            region = map_region(database_path, candidate)
+            if region:
+                return str(region).strip().casefold()
+    return ""
+
+
+def _map_appearance_region(
+    database: StaticLootCache,
+    map_id: str,
+    map_access_id: str,
+) -> str:
+    modified_ns, file_size = database.database_revision
+    return _map_appearance_region_cached(
+        str(database.database_path),
+        int(modified_ns),
+        int(file_size),
+        str(map_id),
+        str(map_access_id),
+    )
 
 
 def _provided_affinities(
@@ -2643,10 +2761,16 @@ def _append_difficulty_equipment(
     count: int,
     generator: random.Random,
     rarity_weights: tuple[float, float, float, float, float] | None,
+    appearance_region: str = "",
 ) -> None:
     """Add separate class/level-eligible equipment rolls for a map tier."""
 
-    candidates = list(_eligible_equipment(database, class_name, item_level))
+    candidates = list(_equipment_with_regional_appearance(
+        database,
+        _eligible_equipment(database, class_name, item_level),
+        item_level=item_level,
+        region=appearance_region,
+    ))
     if not candidates or count <= 0:
         return
     generator.shuffle(candidates)
@@ -2676,6 +2800,7 @@ def _append_difficulty_equipment(
                 item_level,
                 generator,
                 rarity=rarity_name,
+                drop_region=appearance_region,
             ),
             rarity,
         ))
@@ -2783,6 +2908,9 @@ def generate_monster_loot(
         if candidate
     )
     database = prime_world_loot_cache(static_database_path)
+    appearance_region = _map_appearance_region(
+        database, map_id, map_access_id,
+    )
     try:
         profile = database.monster_profiles[str(template_id)]
     except KeyError:
@@ -2922,11 +3050,14 @@ def generate_monster_loot(
                     0,
                 )
             )
-            candidates = list(
+            candidates = list(_equipment_with_regional_appearance(
+                database,
                 _eligible_equipment(
                     database, class_name, equipment_item_level
-                )
-            )
+                ),
+                item_level=equipment_item_level,
+                region=appearance_region,
+            ))
             generator.shuffle(candidates)
             if force_drops:
                 if len(candidates) < len(ROLLED_EQUIPMENT_RARITIES):
@@ -2971,6 +3102,7 @@ def generate_monster_loot(
                                 equipment_item_level,
                                 generator,
                                 rarity=rarity,
+                                drop_region=appearance_region,
                             ),
                             EQUIPMENT_RARITIES.index(rarity),
                         )
@@ -3000,6 +3132,7 @@ def generate_monster_loot(
                                 equipment_item_level,
                                 generator,
                                 rarity=EQUIPMENT_RARITIES[rarity],
+                                drop_region=appearance_region,
                             ),
                             rarity,
                         )
@@ -3138,6 +3271,7 @@ def generate_monster_loot(
                         count=item_counts[profile.rank_kind],
                         generator=generator,
                         rarity_weights=rarity_weights,
+                        appearance_region=appearance_region,
                     )
         # Boss and Worldboss kills receive their guaranteed high-rank bundle
         # in addition to the existing boss loot rules. Wisdom scales linearly
@@ -3176,6 +3310,7 @@ def generate_monster_loot(
                 count=generator.randint(3, 5),
                 generator=generator,
                 rarity_weights=rarity_weights,
+                appearance_region=appearance_region,
             )
             if mystic_cube_eligible:
                 _append_mystic_cubes(
@@ -3633,6 +3768,7 @@ def generate_monster_loot(
                     item_level,
                     generator,
                     rarity=rarity_name,
+                    drop_region=appearance_region,
                 )
             max_stack = max(1, int(item_row.get("MaxStackSize") or 1))
             while remaining > 0:
@@ -3720,7 +3856,12 @@ def generate_monster_loot(
             }:
                 tutorial_slot = "armor"
             if tutorial_slot:
-                candidates = list(_eligible_equipment(database, class_name, 1))
+                candidates = list(_equipment_with_regional_appearance(
+                    database,
+                    _eligible_equipment(database, class_name, 1),
+                    item_level=1,
+                    region=appearance_region,
+                ))
                 if tutorial_slot == "weapon":
                     tutorial_weapon_item_template_id = (
                         TUTORIAL_WEAPON_TEMPLATE_BY_CLASS.get(
@@ -3758,6 +3899,7 @@ def generate_monster_loot(
                         1,
                         generator,
                         rarity="Common",
+                        drop_region=appearance_region,
                     )
                     specifications.append((definition, 1, 1, appearance, 0))
 
@@ -3770,7 +3912,12 @@ def generate_monster_loot(
                 TUTORIAL_GRIMMAG_MAP_ID in map_candidates
                 and tutorial_template == TUTORIAL_GRIMMAG_TEMPLATE_ID
             ):
-                eligible = _eligible_equipment(database, class_name, 5)
+                eligible = _equipment_with_regional_appearance(
+                    database,
+                    _eligible_equipment(database, class_name, 5),
+                    item_level=5,
+                    region=appearance_region,
+                )
                 two_handed_weapons = [
                     candidate for candidate in eligible
                     if candidate.item_category.casefold() == "weapon"
@@ -3786,6 +3933,7 @@ def generate_monster_loot(
                         5,
                         generator,
                         rarity="Magic",
+                        drop_region=appearance_region,
                     )
                     specifications.append((weapon, 1, 5, appearance, 2))
 
@@ -3798,6 +3946,12 @@ def generate_monster_loot(
                 green_equipment = _eligible_equipment(
                     database, class_name, 5
                 )
+                green_equipment = _equipment_with_regional_appearance(
+                    database,
+                    green_equipment,
+                    item_level=5,
+                    region=appearance_region,
+                )
                 if green_equipment:
                     for green_item in generator.choices(
                         green_equipment, k=2
@@ -3808,6 +3962,7 @@ def generate_monster_loot(
                             5,
                             generator,
                             rarity="Uncommon",
+                            drop_region=appearance_region,
                         )
                         specifications.append((
                             green_item, 1, 5, appearance, 1,
