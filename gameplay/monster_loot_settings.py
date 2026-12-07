@@ -20,6 +20,104 @@ DEFAULT_MONSTER_LOOT_CONFIG_PATH = Path(
 _LOCK = threading.RLock()
 
 
+# The extracted runtime MapConfig leaves several released maps without a
+# Region. Keep their physical-world association here so systems that use map
+# regions (including equipment appearance selection) behave consistently.
+MAP_REGION_OVERRIDES = {
+    # Tutorial and early Duria
+    "a0001_start_tutorial_dun": "Duria_01",
+    "a0002_start_hub": "Duria_01",
+    "a0003_start_garden_dun": "Duria_01",
+    "a0004_start_tomb_dun": "Duria_01",
+    "a0005_start_fortress_dun": "Duria_01",
+    "a0201_basicarena": "Duria_02",
+    "a0206_8ffa_dtf": "Duria_02",
+    "a0206_8ffa_lms": "Duria_02",
+    "a0206_tdm": "Duria_02",
+    "a0401_oldchapel": "Duria",
+    "b1102_dm": "Norselands",
+    "b1103_basicarena": "Norselands",
+    "c2103_ctf": "Atlantis",
+    "c2104_basicarena": "Atlantis",
+    "e_a0200_dun_hal_2012": "Duria_02",
+    "e_a0200_dun_tow_02": "Duria_02",
+    "e_a0300_citypastures_sar_01": "Duria_01",
+    "e_a0302_dun_sar_04": "Duria_02",
+    "e_a0306_dun_sar_04": "Duria_02",
+    "e_a0401_dun_tow_01": "Duria",
+    "e_a0500_dun_sar_05": "Teganswall",
+    "e_b1201_pve_sar_02": "Norselands",
+    "e_bos_02_dragan_01": "Duria_02",
+    "e_bos_02_gwenfara_01": "Duria_02",
+    "e_c2101_dun": "Atlantis",
+    "e_d3101_dun_ess_01": "Duria_02",
+    "e_d3101_dun_ess_02": "Duria_02",
+    "e_dra_03_dun_01": "Duria_02",
+    "e_dra_03_dun_boss_01": "Duria_02",
+    "e_dra_03_dun_dojo_01": "Duria_02",
+    "e_dra_03_dun_gloomypastures_01": "Duria_01",
+    "e_dra_03_dun_grave_01": "Duria_02",
+    "e_dra_03_dun_ironforestnight_01": "Duria_02",
+    "e_dra_03_dun_jail_01": "Duria_02",
+    "e_dra_03_dun_lab_01": "Duria_02",
+    "e_dra_03_dun_mystranight_01": "Duria_02",
+    "e_dra_03_dun_storage_01": "Duria_02",
+    "e_dra_03_dun_wildforestnight_01": "Duria_02",
+    "e_dra_dun_boss": "Duria_02",
+    "e_khs_01_dun_01": "Duria_02",
+    "e_merchant_cave_01": "Duria_02",
+    "e_newmoon_blakborg_black_dun": "Norselands",
+    "e_newmoon_blakborg_city_dun": "Norselands",
+    "e_newmoon_blakborg_white_dun": "Norselands",
+    "e_stego_arena_01": "Duria_02",
+    "e_time_01_goblin_land_dun": "Duria_01",
+    "e_time_01_hagastove_grotto_01_dun": "Duria_01",
+    "e_time_01_main_hub": "Duria_01",
+    "e_time_01_main_past_dun": "Duria_01",
+    "e_time_01_main_present_dun": "Duria_01",
+    "e_time_01_mine_boss": "Duria_01",
+    "e_time_01_pilgrimpath_dun": "Duria_01",
+    "e_tow_ellonidos_01": "Teganswall",
+    "e_tow_ellonidos_challenge_01": "Teganswall",
+    "e_tow_hognismine_01": "Norselands",
+    "e_tow_jarlshofn_01": "Norselands",
+    "e_tow_kingscity_01": "Duria_02",
+    "e_tow_prepmap_01": "Teganswall",
+    "e_tow_princecamp_01": "Teganswall",
+    "e_tow_yaltepetl_01": "qaizah",
+    "e_tow_yaltepetl_challenge_01": "qaizah",
+    "e_viscanium_submarine_01": "Atlantis",
+    "e_z0100_dun": "Norselands",
+    "e_z0101_dun": "Norselands",
+    "e_z0110_dun": "Duria_01",
+    "e_z0120_dun": "Norselands",
+    "e_z0121_dun_nightmare_ice": "Norselands",
+    "e_zah_01_dun_boss_01": "qaizah",
+    "e_zah_01_dun_desert_01": "qaizah",
+    "e_zah_01_dun_oasis_01": "qaizah",
+    "e_zah_01_dun_temple_01": "qaizah",
+    "e_a0305_dun_sar_01": "Duria",
+    "e_dra_dun_a0305": "Duria_02",
+    "f4103_atf": "Myrdosch",
+    "f4104_basicarena": "Myrdosch",
+    "g0000_lortac_starter_event_md_01": "lortac",
+    "pw200_village_dun": "Parallel_World",
+    # Non-world/prototype maps have no better physical association; keep them
+    # on the initial Duria style set instead of falling back to every style.
+    "a0000_char": "Duria_01",
+    "archon_prototype": "Duria_01",
+    "home": "Duria_01",
+    "preview": "Duria_01",
+    "pvp_prototype_01": "Duria_01",
+    "pvp_prototype_02": "Duria_01",
+    "pvp_prototype_03": "Duria_01",
+    "pvp_tdm_01": "Duria_01",
+    "test_testmap": "Duria_01",
+    "testmap_shrines": "Duria_01",
+    "z0401_easter": "Duria_01",
+}
+
+
 DEFAULT_DIFFICULTY_RARITY_WEIGHTS: dict[int, dict[str, float]] = {
     0: {"common": 39.0, "uncommon": 38.0, "magic": 19.0, "rare": 4.0, "epic": 0.0},
     1: {"common": 6.0, "uncommon": 58.0, "magic": 29.0, "rare": 6.0, "epic": 1.0},
@@ -471,6 +569,9 @@ def map_region(static_database_path: str | Path, map_id: str) -> str:
         ).fetchone()
         if row and row[0]:
             return str(row[0])
+        override = MAP_REGION_OVERRIDES.get(str(map_id).strip().casefold())
+        if override:
+            return override
         # Fallback partial matching if map_id has suffixes/prefixes or variations
         clean_id = str(map_id).strip()
         if clean_id:
